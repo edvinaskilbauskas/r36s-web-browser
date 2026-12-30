@@ -311,8 +311,8 @@ def playing(app, here):
         got, messages, took = play(here + name)
         check("plays at its own pace: " + name, steady(got) and not messages and 5 < took < 8 * SLOW, (got, messages, took))
     check("cookies stay out of it", all(c is None for p, _, c in ASKED if p.endswith(".mp4")))
-    got, _, took = play(here + "v.mp4", [(1, "a"), (3, "a"), (4.0, "b")])
-    check("pause and back", [n for n, _ in got] == ["red", "green"] and 3.4 < got[1][1] < 4.6 * SLOW and took < 5 * SLOW, (got, took))
+    got, _, took = play(here + "v.mp4", [(1, "a"), (3, "a"), (5.5, "b")])     # green is due at 4, blue at 6
+    check("pause and back", [n for n, _ in got] == ["red", "green"] and 3.4 < got[1][1] < 4.6 * SLOW and took < 6.5 * SLOW, (got, took))
     got, _, took = play(here + "v.mp4", [(0.5, "right"), (1.4, "left"), (3, "b")])
     check("jumps", [n for n, _ in got] == ["red", "blue", "red"], got)
     _, messages, _ = play(here + "bad.mp4")
