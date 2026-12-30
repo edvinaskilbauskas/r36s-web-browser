@@ -674,7 +674,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   define(image, 'complete', { get: () => true }); define(image, 'naturalWidth', { get: () => 64 }); define(image, 'naturalHeight', { get: () => 64 });
   method(image, 'decode', () => Promise.resolve());
   const canvas = proto('HTMLCanvasElement'); method(canvas, 'getContext', () => null); method(canvas, 'toDataURL', () => 'data:,');
-  for (const n of ['video', 'audio']) { const p = only(n); method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', () => ''); }
+  for (const n of ['video', 'audio']) { const p = only(n); method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
 
   const raw = ET.dispatchEvent;
   method(ET, 'dispatchEvent', function (ev) {
@@ -962,9 +962,7 @@ function install(o) {
   G.NodeFilter = G.NodeFilter || { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
   G.HTMLDocument = G.HTMLDocument || G.Document;
   G.Notification.permission = 'denied'; G.Notification.requestPermission = () => Promise.resolve('denied'); G.MediaSource.isTypeSupported = () => false;
-  for (const n of ['WebSocket', 'EventSource'])
-    G[n] = class { constructor(url) { this.url = String(url); this.readyState = 0; this.l = {}; G_setTimeout(() => { this.readyState = n === 'WebSocket' ? 3 : 2; for (const t of ['error', 'close']) { const e = { type: t, target: this, code: 1006, wasClean: false }; if (this['on' + t]) guard(this['on' + t], this, e); for (const f of this.l[t] || []) guard(f, this, e); } }, 1000); }
-      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3; send() {} close() {} addEventListener(t, f) { (this.l[t] ||= []).push(f); } removeEventListener() {} };
+  for (const [n, C] of Object.entries({ WebSocket, EventSource, CloseEvent })) G[n] = C;
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
   G.FileReader = class { readAsText(b) { b.text().then(s => { this.result = s; this.onload && guard(this.onload, this, { target: this }); }); } addEventListener(t, f) { this['on' + t] = f; } };
@@ -1090,10 +1088,88 @@ host.step = () => {
   return Math.max(0, wait);
 };
 
+// ---------------------------------------------------------------- lines that stay open
+// browser.py holds the connection; here is what the page sees of it.
+const lines = new Map();
+let lineId = 0;
+class Line {
+  static CONNECTING = 0; static OPEN = 1;
+  CONNECTING = 0; OPEN = 1;
+  readyState = 0; onopen = null; onmessage = null; onerror = null;
+  #l = new Map();
+  addEventListener(t, f, o) { if (f) (this.#l.get(t) || this.#l.set(t, []).get(t)).push([f, !!(o && o.once)]); }
+  removeEventListener(t, f) { this.#l.set(t, (this.#l.get(t) || []).filter(x => x[0] !== f)); }
+  dispatchEvent(e) {
+    if (typeof this['on' + e.type] === 'function') guard(this['on' + e.type], this, e);
+    for (const [f, once] of [...this.#l.get(e.type) || []]) { if (once) this.removeEventListener(e.type, f); guard(f, this, e); }
+    return true;
+  }
+  _fire(type, more) { const e = new (type === 'close' ? CloseEvent : window.Event)(type); for (const [k, v] of Object.entries({ target: this, currentTarget: this, ...more })) Object.defineProperty(e, k, { value: v, configurable: true }); this.dispatchEvent(e); }
+}
+class CloseEvent { constructor(type, o = {}) { this.type = type; this.code = o.code || 0; this.reason = o.reason || ''; this.wasClean = !!o.wasClean; } preventDefault() {} stopPropagation() {} }
+class WebSocket extends Line {
+  static CLOSING = 2; static CLOSED = 3; CLOSING = 2; CLOSED = 3;
+  onclose = null; protocol = ''; extensions = ''; bufferedAmount = 0; binaryType = 'blob';
+  #n = ++lineId;
+  constructor(url, protocols = []) {
+    super();
+    let u;
+    try { u = new URL(url, base); } catch { throw new G.DOMException('Not an address: ' + url, 'SyntaxError'); }
+    this.url = u.href.replace(/^http/, 'ws').replace(/#.*/, '');
+    if (!/^wss?:/.test(this.url)) throw new G.DOMException('Not a WebSocket address: ' + url, 'SyntaxError');
+    lines.set(this.#n, this);
+    send({ t: 'line', do: 'open', kind: 'socket', n: this.#n, url: this.url, protocols: [].concat(protocols).map(String) });
+  }
+  send(d) {
+    if (this.readyState === 0) throw new G.DOMException('Still connecting', 'InvalidStateError');
+    if (this.readyState !== 1) return;
+    const m = { t: 'line', do: 'send', n: this.#n };
+    if (d instanceof Blob) m.data = d._s;
+    else if (d && d.byteLength !== undefined) { const b = d.buffer ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); m.bytes = G.btoa(s); }
+    else m.data = String(d);
+    send(m);
+  }
+  close(code, reason) {
+    if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new G.DOMException('Not a code to close with: ' + code, 'InvalidAccessError');
+    if (this.readyState > 1) return;
+    this.readyState = 2;
+    send({ t: 'line', do: 'close', n: this.#n, code, reason });
+  }
+  _hear(m) {
+    if (m.what === 'open') { if (this.readyState) return; this.readyState = 1; this.protocol = m.protocol || ''; this._fire('open'); }
+    else if (m.what === 'message') {
+      if (this.readyState !== 1) return;
+      let data = m.data;
+      if (m.bytes !== undefined) { const b = Uint8Array.from(G.atob(m.bytes), c => c.charCodeAt(0)); data = this.binaryType === 'arraybuffer' ? b.buffer : new Blob([b]); }
+      this._fire('message', { data, origin: new URL(this.url).origin });
+    } else if (m.what === 'error') this._fire('error');
+    else if (m.what === 'close') { this.readyState = 3; lines.delete(this.#n); this._fire('close', { code: m.code, reason: m.reason || '', wasClean: m.code !== 1006 }); }
+  }
+}
+class EventSource extends Line {
+  static CLOSED = 2; CLOSED = 2;
+  #n = ++lineId;
+  constructor(url, o = {}) {
+    super();
+    this.url = absolute(url); this.withCredentials = !!o.withCredentials;
+    lines.set(this.#n, this);
+    send({ t: 'line', do: 'open', kind: 'events', n: this.#n, url: this.url, credentials: this.withCredentials });
+  }
+  close() { if (this.readyState === 2) return; this.readyState = 2; lines.delete(this.#n); send({ t: 'line', do: 'close', n: this.#n }); }
+  _hear(m) {
+    if (this.readyState === 2) return;
+    if (m.what === 'open') { this.readyState = 1; this._fire('open'); }
+    else if (m.what === 'message') this._fire(m.event || 'message', { data: m.data, lastEventId: m.id || '', origin: new URL(this.url).origin });
+    else if (m.what === 'again') { this.readyState = 0; this._fire('error'); }
+    else if (m.what === 'close') { this.readyState = 2; lines.delete(this.#n); this._fire('error'); }
+  }
+}
+
 function handle(m) {
   if (m.cookies !== undefined) cookies = m.cookies;
   if (m.id && waiting.has(m.id)) { const f = waiting.get(m.id); waiting.delete(m.id); guard(f, null, m); return; }
   if (m.t === 'load') begin(m);
+  else if (m.t === 'line') { const line = lines.get(m.n); if (line) line._hear(m); }
   else if (m.t === 'took') reading = m.ms;
   else if (m.t === 'boxes') measured(m);
   else if (m.t === 'scroll') scrolled(m.y);

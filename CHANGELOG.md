@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.8.0
+
+- Websites show in their own fonts, and icon fonts show icons (WOFF2, WOFF and TrueType, also variable ones).
+  Only the files with letters that are on the page are fetched. Start > Settings > Website fonts turns them off
+- Headers that a site keeps at the top of the screen stay there, if they are small enough for this one
+- Live streams and videos in pieces (HLS, .m3u8) play, in the version that suits the screen
+- WebSockets and server events work, for pages that update by themselves
+
 ## 0.7.0
 
 - GIF pictures move. They can be stopped under Start > Settings > Moving pictures

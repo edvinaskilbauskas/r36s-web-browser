@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
 import browser  # noqa: E402
 import net  # noqa: E402
+import hls  # noqa: E402
 import video  # noqa: E402
 from page import Link, Page  # noqa: E402
 
@@ -265,6 +266,58 @@ def make(name, *args):
         return fh.read()
 
 
+def streams(here, play, steady):
+    """Videos in pieces: in one file, with the sound apart, and what we refuse."""
+    whole = os.path.join(TMP, "v.mp4")
+    folder = os.path.join(TMP, "hls")
+    os.makedirs(folder)
+    cut = ["-c", "copy", "-hls_time", "1", "-hls_list_size", "0"]
+    for args in (["-i", whole, "-bsf:v", "h264_mp4toannexb"] + cut + ["all.m3u8"],
+                 ["-i", whole, "-map", "0:v"] + cut + ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "v0.mp4", "v.m3u8"],
+                 ["-i", whole, "-map", "0:a"] + cut + ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "a0.mp4", "a.m3u8"]):
+        subprocess.check_call(["ffmpeg", "-loglevel", "error", "-y"] + args, cwd=folder)
+    for name in os.listdir(folder):
+        with open(os.path.join(folder, name), "rb") as fh:
+            FILES["/" + name] = "video/x", fh.read()
+    FILES["/main.m3u8"] = "video/x", b"""#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="s",NAME="en",DEFAULT=YES,URI="a.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="s"
+huge.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x240,CODECS="avc1.640028,mp4a.40.2",AUDIO="s"
+v.m3u8
+"""
+    for name in ("all.m3u8", "main.m3u8"):
+        got, messages, took = play(here + name)
+        check("a stream: " + name, steady(got) and not messages and 5 < took < 9 * SLOW, (got, messages, took))
+    check("in the size for this screen", not any("huge" in p for p, _, _ in ASKED))
+    got, _, _ = play(here + "all.m3u8", [(0.5, "right"), (1.4, "left"), (3, "b")])
+    check("jumps in a stream", [n for n, _ in got] == ["red", "blue", "red"], got)
+    FILES["/locked.m3u8"] = "video/x", b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF:1,\nall0.ts\n#EXT-X-ENDLIST\n'
+    _, messages, _ = play(here + "locked.m3u8")
+    check("a protected one: a message", len(messages) == 1 and "protected" in messages[0], messages)
+    try:
+        hls.Stream("https://site.test/v.m3u8", "https://site.test/").get("http://192.168.1.1/x.ts", 100)
+        check("a stream may not reach into the home network", False)
+    except net.FetchError as exc:
+        check("a stream may not reach into the home network", "home network" in str(exc), exc)
+    # Live: three pieces at a time, and the list moves on.
+    pieces = sorted((n for n in FILES if n.startswith("/all") and n.endswith(".ts")), key=lambda n: int(n[4:-3]))
+    now = [0]
+
+    def load(url, cancelled=None):
+        now[0] = min(now[0] + 1, len(pieces) - 2)
+        text = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:%d\n" % now[0]
+        return text + "".join("#EXTINF:1,\n%s\n" % p for p in pieces[now[0]:now[0] + 3]) + ("#EXT-X-ENDLIST" if now[0] == len(pieces) - 2 else ""), here
+    track = hls.Track(here, load)
+    track.read()
+    stream, (r, w), asked = hls.Stream(here, here), os.pipe(), []
+    stream.piece = lambda item, head, cancelled: asked.append(item[1]) or b"x"
+    stream.feed(track, 0, w, lambda: True)
+    with os.fdopen(r, "rb") as pipe:
+        count = len(pipe.read())
+    check("a live one goes on, piece by piece", count == len(asked) == len(set(asked)) == len(pieces) - 1, (count, asked))
+
+
 def playing(app, here):
     # Red for two seconds, then green, then blue.
     colors = ["-f", "lavfi", "-i", "color=red:s=320x240:r=20:d=2[a];color=lime:s=320x240:r=20:d=2[b];color=blue:s=320x240:r=20:d=2[c];[a][b][c]concat=n=3"]
@@ -315,6 +368,7 @@ def playing(app, here):
     check("pause and back", [n for n, _ in got] == ["red", "green"] and 3.4 < got[1][1] < 4.6 * SLOW and took < 6.5 * SLOW, (got, took))
     got, _, took = play(here + "v.mp4", [(0.5, "right"), (1.4, "left"), (3, "b")])
     check("jumps", [n for n, _ in got] == ["red", "blue", "red"], got)
+    streams(here, play, steady)
     _, messages, _ = play(here + "bad.mp4")
     check("a broken file: a message", len(messages) == 1 and "cannot play" in messages[0], messages)
     _, messages, _ = play(here + "none.mp4")

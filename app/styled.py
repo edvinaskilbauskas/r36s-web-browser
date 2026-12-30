@@ -31,6 +31,10 @@ MAX_CSS = 3 * 1024 * 1024
 MAX_PICTURES = 160              # per page
 MAX_GIF = 8 * 1024 * 1024       # one moving picture
 MAX_GIFS = 24 * 1024 * 1024     # all of a page
+MAX_FONT = 600 * 1024           # one font file; those with Chinese or Japanese letters are larger
+MAX_FONTS = 1536 * 1024         # all of a page
+# Google Fonts goes by the name of the browser, and sends unknown ones files five times the size.
+WOFF2_AGENT = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 HandheldBrowser/1.0"
 PLAYING = 3                     # so many move at the same time
 MAX_PIXELS = 48 * 1024 * 1024   # bytes of decoded pictures per page
 
@@ -58,7 +62,7 @@ class Cache:
                 self.size -= len(self.items.popitem(last=False)[1])
 
 
-CSS, PICTURES = Cache(6 * 1024 * 1024), Cache(16 * 1024 * 1024)
+CSS, PICTURES, FONTS = Cache(6 * 1024 * 1024), Cache(16 * 1024 * 1024), Cache(4 * 1024 * 1024)
 
 
 def command():
@@ -79,6 +83,7 @@ class Rect:
 
 class StyledLayout:
     lines = ()
+    bars = ()                           # [(Rect, top, end)]: headers that stay in sight, see Painter.stuck
     measured = None                     # (zoom, width, height, page height, [[number, x, y, w, h]]), for scripts
 
     def __init__(self, page, height, targets, anchors, ready=True, zoom=0):
@@ -90,7 +95,8 @@ class StyledLayout:
 class Painter:
     """One visited page. Loads can be repeated, when scripts change the page."""
 
-    def __init__(self, url, screen, body, pictures, motion=True):
+    def __init__(self, url, screen, body, pictures, motion=True, fonts=True):
+        self.fonts, self.font_bytes = fonts, 0      # the ones a site brings along
         self.motion = motion                # GIF pictures move
         self.movies = {}                    # number -> [time of the next frame, of the last one, asked, where it was not seen from, where we asked]
         self.movie_bytes = 0
@@ -116,6 +122,10 @@ class Painter:
         self.measured = None                # from the last layout, see StyledLayout
         self.sent = self.took = 0.0         # time of the last load, and how long it took
         self.epoch = 0                      # goes up with every new layout
+        self.page_bars = ()                 # from the last layout, see StyledLayout
+        self.bars = {}                      # number -> (texture, w, h, epoch)
+        self.fresh_bars = queue.Queue()
+        self.asked_bars = {}                # number -> epoch
         self.strips = OrderedDict()         # number -> (texture, h, epoch)
         self.asked = {}                     # number -> epoch
         self.pixels = 0
@@ -163,6 +173,11 @@ class Painter:
     def collect(self):
         """Turn painted strips into textures. True if there were any."""
         fresh = self.collect_frames()
+        while not self.fresh_bars.empty():
+            n, w, h, pixels, epoch = self.fresh_bars.get_nowait()
+            if epoch >= self.ghost_epoch:
+                self.drop_bar(n)
+                self.bars[n], fresh = (self.scr.strip(w, h, pixels), w, h, epoch), True
         self.ask_frames()
         while True:
             try:
@@ -250,6 +265,8 @@ class Painter:
         self.drop_ghost()
         for number in list(self.frames):
             self.drop_frame(number)
+        for number in list(self.bars):
+            self.drop_bar(number)
         self.ghost, self.ghost_epoch = (self.strips, scroll, factor), self.epoch
         self.strips, self.asked = OrderedDict(), {}
 
@@ -267,7 +284,7 @@ class Painter:
             if end > 0 and y < self.body:
                 self.scr.picture(tex, mid_x - mid_x * factor, top + int(y), self.scr.w * factor, int(end) - int(y))
 
-    def draw(self, top, scroll, height):
+    def draw(self, top, scroll, height, bars=()):
         """Draw what is painted, ask for what is not, then for what comes next."""
         if scroll != self.scroll:
             with self.turn:
@@ -292,6 +309,32 @@ class Painter:
                 self.send(b"T", struct.pack("<iii", n * STRIP, self.scr.w, STRIP))
         if not self.ghost:
             self.draw_frames(top, scroll)
+            self.draw_bars(top, scroll, bars)
+
+    # ------------------------------------------------------------ headers that stay
+    @staticmethod
+    def stuck(bars, scroll):
+        """[(number, y on the screen, how far from its place on the page)] of the bars that do not scroll now."""
+        out = []
+        for n, (box, top, end) in enumerate(bars):
+            y = min(max(box.y - scroll, top), end - box.h - scroll)
+            if y > box.y - scroll + 0.5 and y + box.h > 0:
+                out.append((n, int(round(y)), y + scroll - box.y))
+        return out
+
+    def draw_bars(self, top, scroll, bars):
+        for n, y, _ in self.stuck(bars, scroll):
+            if self.asked_bars.get(n) != self.epoch:
+                self.asked_bars[n] = self.epoch
+                self.send(b"B", struct.pack("<I", n))
+            bar = self.bars.get(n)
+            if bar and bar[0]:
+                self.scr.picture(bar[0], int(bars[n][0].x), top + y, bar[1], bar[2])
+
+    def drop_bar(self, n):
+        old = self.bars.pop(n, None)
+        if old and old[0]:
+            sdl.DestroyTexture(old[0])
 
     def complete(self, scroll):
         return all((self.strips.get(n) or (0, 0, -1))[2] == self.epoch
@@ -309,6 +352,8 @@ class Painter:
         self.drop_ghost()
         for number in list(self.frames):
             self.drop_frame(number)
+        for number in list(self.bars):
+            self.drop_bar(number)
         for tex, _, _ in self.strips.values():
             sdl.DestroyTexture(tex)
         self.strips.clear()
@@ -348,10 +393,18 @@ class Painter:
                 elif kind == b"m":
                     number, *sizes = struct.unpack_from("<Iffff", body)
                     self.measured = number, sizes + [[list(b) for b in struct.iter_unpack("<Iffff", body[20:])]]
+                elif kind == b"b":
+                    self.page_bars = [(Rect(*b[:4]), b[4], b[5]) for b in struct.iter_unpack("<ffffff", body)]
+                elif kind == b"p":
+                    n, w, h = struct.unpack_from("<Iii", body)
+                    if 0 < w <= 4096 and 0 < h <= 1024 and len(body) == 12 + w * h * 4:
+                        self.fresh_bars.put((n, w, h, body[12:], self.epoch))
                 elif kind == b"f":
                     self.frame(body)
                 elif kind == b"c":
                     threading.Thread(target=self.answer_sheet, args=(body,), daemon=True).start()
+                elif kind == b"w":
+                    threading.Thread(target=self.answer_font, args=(body,), daemon=True).start()
                 elif kind == b"i":
                     self.want_picture(body)
                 elif kind == b"l":
@@ -408,6 +461,7 @@ class Painter:
             self.turn.notify_all()
         self.epoch += 1
         layout = StyledLayout(page, height, targets, anchors, zoom=zoom)
+        layout.bars = self.page_bars
         if self.measured and self.measured[0] == serial:
             layout.measured = self.measured[1]
         self.layouts.put(layout)
@@ -418,9 +472,9 @@ class Painter:
             raise net.FetchError("blocked: a website may not reach into your home network")
         return url
 
-    def get(self, url, accept, limit):
+    def get(self, url, accept, limit, agent=None):
         return cache.get(self.check(url), engine.origin(self.url), accept, limit, self.url, 12,
-                         engine.same_site(self.url, url), lambda: not self.alive, self.check)
+                         engine.same_site(self.url, url), lambda: not self.alive, self.check, agent)
 
     def sheet(self, url):
         """Text of a style sheet. Several threads may ask; one fetches."""
@@ -433,7 +487,8 @@ class Painter:
         try:
             held = CSS.get(url)
             if held is None:
-                raw, ctype, final = self.get(url, "text/css,*/*;q=0.1", MAX_CSS)
+                raw, ctype, final = self.get(url, "text/css,*/*;q=0.1", MAX_CSS,
+                                             WOFF2_AGENT if urllib.parse.urlsplit(url).hostname == "fonts.googleapis.com" else None)
                 if "html" in ctype:
                     raise net.FetchError("not a style sheet")
                 found = re.match(rb'@charset "([\w-]+)"', raw)
@@ -460,6 +515,30 @@ class Painter:
             if url and url.startswith("http"):
                 _, text, final = self.sheet(url)
         self.send(b"C", final.encode("utf-8", "replace") + b"\0" + text.replace("\0", "").encode("utf-8", "replace"))
+
+    def answer_font(self, body):
+        """Fetch a font file. pagehost checks and unpacks it, behind its lock."""
+        base, _, src = body[4:].decode("utf-8", "replace").partition("\0")
+        raw = b""
+        try:
+            if self.fonts and src.startswith("data:"):
+                raw = data_url(src) or b""
+            elif self.fonts:
+                url = resolve(base, src)
+                if url and url.startswith("http"):
+                    raw = FONTS.get(url)
+                    if raw is None:
+                        raw = self.get(url, "font/woff2,font/woff,*/*;q=0.1", MAX_FONT)[0]
+                        FONTS.put(url, raw)
+            with self.turn:
+                self.font_bytes += len(raw)
+                if len(raw) >= MAX_FONT or self.font_bytes > MAX_FONTS:
+                    print("font too large:", src[:200], len(raw))
+                    raw = b""
+        except Exception as exc:                # any site, any failure
+            print("font failed:", src[:200], exc)
+            raw = b""
+        self.send(b"W", body[:4] + raw)
 
     def want_picture(self, body):
         number = struct.unpack_from("<I", body)[0]

@@ -48,11 +48,51 @@ FILES = {
 }
 
 
+def woff(ttf):
+    """The same font as a WOFF file."""
+    count = struct.unpack(">H", ttf[4:6])[0]
+    at, heads, body = 44 + 20 * count, b"", b""
+    for i in range(count):
+        tag, total, start, size = struct.unpack(">4sIII", ttf[12 + 16 * i:28 + 16 * i])
+        raw = ttf[start:start + size]
+        packed = min(zlib.compress(raw), raw, key=len)
+        heads += struct.pack(">4sIIII", tag, at + len(body), len(packed), size, total)
+        body += packed + bytes(-len(packed) % 4)
+    return struct.pack(">4s4sIHHIHHIIIII", b"wOFF", ttf[:4], at + len(body), count, 0, len(ttf), 1, 0, 0, 0, 0, 0, 0) + heads + body
+
+
+def woff2(ttf):
+    """The same font as a WOFF2 file, in Brotli's form for what does not get smaller."""
+    def base128(n):
+        out = [n & 127]
+        while n > 127:
+            n >>= 7
+            out.insert(0, n & 127 | 128)
+        return bytes(out)
+    count = struct.unpack(">H", ttf[4:6])[0]
+    heads, body = b"", b""
+    for i in range(count):
+        tag, _, start, size = struct.unpack(">4sIII", ttf[12 + 16 * i:28 + 16 * i])
+        heads += bytes([63 | (0xc0 if tag in (b"glyf", b"loca") else 0)]) + tag + base128(size)
+        body += ttf[start:start + size]
+    # Window of 16 MB, one piece with five digits of length, stored as it is, then the end.
+    assert 1 << 16 < len(body) <= 1 << 20
+    bits = 0xf | 0 << 4 | 1 << 5 | (len(body) - 1) << 7 | 1 << 27
+    packed = struct.pack("<I", bits) + body + b"\x03"
+    pad = bytes(-(48 + len(heads) + len(packed)) % 4)
+    size = 48 + len(heads) + len(packed + pad)
+    return struct.pack(">4s4sIHHIIHHIIIII", b"wOF2", ttf[:4], size, count, 0, len(ttf), len(packed), 1, 0, 0, 0, 0, 0, 0) + heads + packed + pad
+
+
+FETCHED = []
+
+
 class Server(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        FETCHED.append(self.path)
         ctype, body = FILES.get(self.path, ("text/plain", b""))
         self.send_response(200 if self.path in FILES else 404)
         self.send_header("Content-Type", ctype)
@@ -174,6 +214,39 @@ class Shown:
 
 def close(a, b, by=6):
     return all(abs(x - y) <= by for x, y in zip(a, b))
+
+
+def fonts(here):
+    with open(os.path.join(styled.HERE, "fonts", "LiberationMono-Regular.ttf"), "rb") as fh:
+        mono = fh.read()
+    for name, raw in (("m.ttf", mono), ("m.woff", woff(mono)), ("m.woff2", woff2(mono)), ("bad.woff2", woff2(mono)[:5000]),
+                      ("big.ttf", mono + bytes(700000))):
+        FILES["/" + name] = "font/x", raw
+    css = "@font-face{font-family:'My  Font';src:local(Nothing),url(m.%s)%s} body{font:20px My Font,sans-serif}"
+
+    def width(style, text="iiiiiiiiii", **more):
+        s = Shown(here, "<html><head><style>%s</style></head><body><a href=/x>%s</a></body></html>" % (style, text), **more)
+        s.p.stop()
+        return s.rect(lambda t: True).w
+    narrow, wide = width("body{font:20px sans-serif}"), width("body{font:20px monospace}")
+    check("two fonts to tell apart", wide > narrow * 2, (narrow, wide))
+    for kind in ("ttf", "woff", "woff2"):
+        got = width(css % (kind, ""))
+        check("a site's font: " + kind, close([got], [wide], 1), got)
+    del FETCHED[:]
+    styled.FONTS.items.clear()
+    got = width("@font-face{font-family:F;src:url(none1);unicode-range:U+0400-04FF,U+1C8?}@font-face{font-family:F;src:url(m.woff2);unicode-range:U+0-FF, U+131}"
+                "@font-face{font-family:F;font-weight:700;src:url(none2)}body{font:20px F,sans-serif}")
+    asked = {f for f in FETCHED if f.startswith(("/none", "/m."))}
+    check("only the files that the page needs", close([got], [wide], 1) and asked == {"/m.woff2"}, (got, asked))
+    for name in ("bad.woff2", "big.ttf", "missing.woff2"):
+        got = width("@font-face{font-family:F;src:url(%s)}body{font:20px F,sans-serif}" % name)
+        check("falls back: " + name, close([got], [narrow], 1), got)
+    keep = styled.Painter.__init__.__defaults__
+    styled.Painter.__init__.__defaults__ = (True, False)
+    del FETCHED[:]
+    check("can be turned off", close([width(css % ("ttf", ""))], [narrow], 1) and "/m.ttf" not in FETCHED, FETCHED)
+    styled.Painter.__init__.__defaults__ = keep
 
 
 def main():
@@ -302,6 +375,7 @@ def main():
             app.collect()
             app.draw_page()
         return until()
+    fonts(here)
     app.go("about:home")
     check("the app shows it", spin(lambda: app.layout.ready and app.painter.complete(0)) and not app.plain)
     told, tell = [], styled.Painter.set_field

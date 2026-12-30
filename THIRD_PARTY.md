@@ -12,6 +12,7 @@ these projects, under their own terms:
 | [Gumbo](https://github.com/google/gumbo-parser), as part of litehtml | HTML parser | Apache 2.0 |
 | [nanosvg](https://github.com/memononen/nanosvg) | SVG icons | zlib |
 | [FreeType](https://freetype.org) | drawing text | FreeType License |
+| [Brotli](https://github.com/google/brotli), the decoder | unpacking fonts of websites | MIT |
 | DejaVu and Liberation fonts | text | [DejaVu](app/fonts/LICENSE-DejaVu.txt), [OFL 1.1](app/fonts/LICENSE-Liberation.txt) |
 
 Full license texts: [app/js/LICENSES.txt](app/js/LICENSES.txt),

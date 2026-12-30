@@ -63,6 +63,11 @@ PAGES["/feed"] = """<title>-</title><style>body{margin:0}.p{height:300px}</style
  add(4);
  new IntersectionObserver(l => { if (l[0].isIntersecting) add(4); }, { rootMargin: '50px' }).observe(document.getElementById('more'));</script>"""
 
+PAGES["/bar"] = """<html><head><style>body{margin:0;background:#fff}header{position:sticky;top:0;height:50px;background:#c00000}
+ #tall{position:sticky;top:0;height:300px;width:100%}section{height:700px}#sub{position:sticky;top:50px;height:30px;background:#0000c0}
+ a{display:block}</style></head><body><header><a href="/home" style="width:200px">home</a></header><div style="height:400px"><a href="/under">under</a></div>
+ <section><div id=sub>chapter</div><a href="/one">one</a></section><div id=tall></div><h2 id=there>there</h2><div style="height:3000px"></div></body></html>"""
+
 
 def main():
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -114,6 +119,33 @@ def main():
     check("and more when the reader gets there", spin(lambda: int(app.view.page.title) > int(few)), app.view.page.title)
     spin(lambda: False, 1.5)
     check("but still not everything", int(app.view.page.title) <= int(few) + 12, app.view.page.title)
+
+    app.go(here + "/bar")
+    spin(lambda: len(app.layout.bars) == 2 and app.painter.complete(0))
+    check("headers that stay, nothing tall", [int(b[0].h) for b in app.layout.bars] == [50, 30] and app.stuck() == [], app.stuck())
+
+    def colors(*heights):
+        spin(lambda: app.painter.complete(app.view.scroll) and not app.loading(), 3)
+        spin(lambda: False, 0.4)
+        raw, w = app.scr.pixels(), app.scr.w
+        return ["rgbw"[[(192, 0, 0), None, (0, 0, 192), (255, 255, 255)].index(tuple(raw[((browser.TOP + y) * w + 500) * 3:][:3]))] for y in heights]
+    app.scroll_to(300)
+    got = colors(5, 45, 60, 155, 200)
+    check("the first is there after scrolling", got == ["r", "r", "w", "b", "w"], got)
+    app.pointed = time.time()
+    check("its links can be pressed", app.layout.targets[app.target_at(60, browser.TOP + 12)][0].url.endswith("/home"))
+    check("but not what it hides", app.target_at(500, browser.TOP + 45) is None)
+    app.scroll_to(600)
+    got = colors(5, 60, 100)
+    check("the second below it", got == ["r", "b", "w"] and app.covered() == 80, (got, app.covered()))
+    app.scroll_to(1100)
+    got = colors(5, 60)
+    check("and gone with its chapter", got == ["r", "w"] or app.covered() < 80, (got, app.covered()))
+    app.jump("there")
+    y = app.layout.anchors["there"] - app.view.scroll
+    check("jumps end below them", app.covered() <= y <= app.covered() + 12, (y, app.covered()))
+    app.scroll_to(0)
+    check("in its own place at the top", app.stuck() == [] and colors(5, 60) == ["r", "w"])
 
     picture = icons.png(64, 64, bytes((10, 200, 30, 255)) * 4096)
     PAGES["/app.png"] = picture

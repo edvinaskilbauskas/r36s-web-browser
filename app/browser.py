@@ -48,6 +48,7 @@ DEFAULTS = {
     "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
     "motion": True,             # GIF pictures move
+    "fonts": True,              # letters and icons that a website brings along
     "javascript": True,
     "ads": False,               # ad and tracking scripts cost more than most pages
     "styled": True,             # pages as their makers meant them, not just text
@@ -679,7 +680,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.data["styled"] and styled.command() and not getattr(visit, "raw", None):
             try:
                 self.painter = styled.Painter(visit.url, self.scr, self.body, self.data["images"],
-                                              self.data["motion"])
+                                              self.data["motion"], self.data["fonts"])
                 if visit.goal is None and visit.scroll:
                     visit.goal = visit.scroll
                 self.plain = False
@@ -961,7 +962,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         y = self.layout.anchors.get(urllib.parse.unquote(name)) if name else 0
         if y is not None:
             self.view.focus = None
-            self.scroll_to(y - 6)
+            self.scroll_to(y - 6 - self.covered(y))
 
     def skip_menus(self):
         """Straight to the content, past the navigation every site starts with."""
@@ -969,9 +970,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         for name in ("\0main", "\0h1"):
             if marks.get(name, 0) > self.view.scroll + 40:
                 self.view.focus = None
-                self.scroll_to(marks[name] - 6)
+                self.scroll_to(marks[name] - 6 - self.covered(marks[name]))
                 return
-        self.scroll_to(self.view.scroll + self.body - 40)
+        self.scroll_to(self.view.scroll + self.body - 40 - self.covered())
 
     def image_size(self, url):
         if not self.data["images"] and not getattr(self.view, "raw", None):
@@ -1149,12 +1150,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if factor != 1:
             self.painter.draw_scaled(self.painter.strips, TOP, view.scroll, factor)
             return
-        self.painter.draw(TOP, view.scroll, self.layout.height)
+        self.painter.draw(TOP, view.scroll, self.layout.height, self.layout.bars)
         if self.painter.ghost:
             return
         if view.focus is not None:
             for b in self.layout.targets[view.focus][1]:
-                x, y = max(2, b.x - 2), b.y + off - 2
+                x, y = max(2, b.x - 2), b.y + off - 2 + self.shift(b)
                 w, h = min(b.w + 4, s.w - x - 2), b.h + 4
                 if y < s.h - BOTTOM and y + h > TOP:
                     s.round(x, y, w, h, 7, FOCUS_BG, 70)
@@ -1175,8 +1176,23 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                self.fit(text.replace("\n", " "), px, b.w - (18 if button else 6)), px, color)
 
     # ------------------------------------------------------------ moving around
+    def stuck(self, scroll=None):
+        """The site's headers that stay in sight: [(their place on the page, y on the screen, how far they moved)]"""
+        bars = getattr(self.layout, "bars", ())
+        return [(bars[n][0], y, moved) for n, y, moved in
+                styled.Painter.stuck(bars, self.view.scroll if scroll is None else scroll)]
+
+    def covered(self, scroll=None):
+        """How much of the top those take."""
+        return max([0] + [int(y + bar.h) for bar, y, _ in self.stuck(scroll)])
+
+    def shift(self, b):
+        """How far a box moved along with such a header."""
+        return next((moved for bar, _, moved in self.stuck() if
+                     bar.y <= b.y + b.h / 2 <= bar.y + bar.h and bar.x <= b.x + b.w / 2 <= bar.x + bar.w), 0)
+
     def on_screen(self, n):
-        top, bottom = self.view.scroll, self.view.scroll + self.body
+        top, bottom = self.view.scroll + self.covered(), self.view.scroll + self.body
         return any(b.y >= top - 2 and b.y + min(b.h, 60) <= bottom + 2
                    for b in self.layout.targets[n][1])
 
@@ -1225,10 +1241,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 for b in boxes:
                     for row in range(int(b.y - SNAP) // 128, int(b.y + min(b.h, 20000) + SNAP) // 128 + 1):
                         self.rows.setdefault(row, []).append((n, b))
-        y += self.view.scroll - TOP
+        over = next(((bar, moved) for bar, top, moved in reversed(self.stuck())
+                     if bar.x <= x <= bar.x + bar.w and top <= y - TOP <= top + bar.h), None)
+        y += self.view.scroll - TOP - (over[1] if over else 0)
         best = None
         for n, b in self.rows.get(int(y) // 128, ()):
             away = max(b.x - x, x - b.x - b.w, 0) + max(b.y - y, y - b.y - b.h, 0)
+            if over and not over[0].y <= b.y + b.h / 2 <= over[0].y + over[0].h:
+                continue                        # what the header lies on
             if away <= SNAP and (best is None or (away, b.w * b.h) < best[0]):
                 best = ((away, b.w * b.h), n)
         return best and best[1]
@@ -1433,6 +1453,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     switch("Left stick", "pointer", "jumps between links", "mouse pointer"),
                     switch("Pictures", "images", "off", "on"),
                     switch("Moving pictures", "motion", "off", "on"),
+                    switch("Website fonts", "fonts", "off", "on"),
                     switch("Page style", "styled", "simple text", "full"),
                     switch("JavaScript", "javascript", "off", "on"),
                     switch("Ads and trackers", "ads", "skipped", "allowed"),
@@ -1450,7 +1471,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         if view.url.startswith("http") and changed & {"javascript", "ads"}:
             self.go(view.url, view.data, view.referer, replace=True)
-        elif changed & {"images", "motion", "styled"}:
+        elif changed & {"images", "motion", "fonts", "styled"}:
             view.goal = view.scroll
             self.open_visit(view)
         elif view.url in ("about:home", "about:history") and changed & {"engine", "history"}:
@@ -1672,7 +1693,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         host = urllib.parse.urlsplit(res.url).hostname or ""
         note = "%s\n%s, from %s" % (res.name, size, host)
         zipped = res.name.lower().endswith(".zip")
-        if res.data is None and res.name.lower().endswith((".mp4", ".m4v", ".webm", ".mov")):
+        if res.data is None and res.name.lower().endswith((".mp4", ".m4v", ".webm", ".mov", ".m3u8")):
             pick = self.menu("Video", ["Play", "Download", "Cancel"], note)
             if pick == 0:
                 self.watch(res.url)
@@ -1776,7 +1797,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif key == "select":
             self.skip_menus()
         elif key in ("l1", "r1"):
-            self.scroll_to(view.scroll + (self.body - 40) * (1 if key == "r1" else -1))
+            self.scroll_to(view.scroll + (self.body - 40 - self.covered()) * (1 if key == "r1" else -1))
         elif key in ("l2", "r2"):
             self.zoom(1 if key == "r2" else -1)
         elif key == "r3":

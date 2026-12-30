@@ -21,6 +21,7 @@ import urllib.parse
 
 import cache
 import net
+import sockets
 from page import Page, clean_url
 
 JS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "js")
@@ -107,6 +108,7 @@ class Engine:
         self.seq = 0
         self.finished = 0
         self.build = build()
+        self.lines = {}                 # number -> open WebSocket or EventSource
         self.keys = set()               # names of scripts it may send back compiled
         self.jobs = queue.Queue()       # requests of the page
         self.letters = queue.Queue()    # messages to it; on their own, so a click never waits for a download
@@ -144,6 +146,8 @@ class Engine:
 
     def stop(self):
         self.alive = False
+        for line in list(self.lines.values()):
+            line.close()
         try:
             self.proc.kill()
         except OSError:
@@ -267,6 +271,14 @@ class Engine:
             if origin(new) == self.origin:
                 self.url = new
                 self.events.put((kind, dict(m, url=new)))
+        elif kind == "line":
+            line = self.lines.get(int(m["n"]))
+            if m.get("do") == "open":
+                sockets.begin(self, m)
+            elif line and m.get("do") == "send":
+                line.send(m)
+            elif line and m.get("do") == "close":
+                line.close(m)
         elif kind == "scroll":
             self.events.put((kind, float(m["y"])))
         elif kind in ("nav", "back"):
@@ -284,6 +296,12 @@ class Engine:
             box[str(m["k"])] = str(m["v"])
 
     # ------------------------------------------------------------ requests
+    def same_site(self, url):
+        return same_site(self.url, url)
+
+    def elsewhere(self, url):
+        return origin(url) != self.origin
+
     def check(self, url):
         url = clean_url(str(url))
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):

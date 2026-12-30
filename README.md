@@ -131,13 +131,13 @@ It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built
 Good for reading, searching, wikis, forums, project pages and downloads. This is a small
 browser on a small console, so some things are out of reach:
 
-- Videos play full screen if they are plain MP4 or WebM files, best at 480p or less. The first one installs
+- Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first one installs
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space. **No** YouTube or other streaming sites
-- **No** browser games, file uploads or WebSockets
+- **No** browser games or file uploads
 - **No** big web apps such as YouTube or Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google search
   is one of them; DuckDuckGo, Bing and Brave can be chosen in the settings
-- GIF pictures move, but web fonts and other animations are not shown, and parts that would stick to the screen scroll along
+- GIF pictures move, but other animations are not shown. Headers stay at the top if they are small; other parts that would stick to the screen scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.
 The settings can allow them, but ads themselves are never shown, so a site that insists on

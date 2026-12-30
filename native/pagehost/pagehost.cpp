@@ -39,6 +39,8 @@
 #include FT_ADVANCES_H
 #include FT_OUTLINE_H
 #include FT_SYNTHESIS_H
+#include FT_MULTIPLE_MASTERS_H
+#include FT_TRUETYPE_TABLES_H
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVG_ALL_COLOR_KEYWORDS
 #include "nanosvg.h"
@@ -212,6 +214,52 @@ struct Face
     int size = 0;
     std::unordered_map<uint32_t, uint32_t> glyphs;          // code point -> glyph index
     std::unordered_map<uint32_t, float> advances;           // glyph -> width in em
+    struct Join { std::vector<uint32_t> rest; uint32_t into; };
+    std::unordered_map<uint32_t, std::vector<Join>> joins;  // first glyph -> what it makes with the ones after it
+    /** Icon fonts that are written as words, such as "shopping_cart": read which letters make which picture. */
+    void read_joins()
+    {
+        uint32_t a = glyph('a');
+        if(!a || FT_Load_Glyph(ft, a, FT_LOAD_NO_SCALE)) return;
+        FT_BBox seen{};
+        if(ft->glyph->outline.n_points) FT_Outline_Get_CBox(&ft->glyph->outline, &seen);
+        if(seen.xMax > seen.xMin && seen.yMax > seen.yMin) return;         // its letters can be seen
+        FT_ULong size = 0;
+        if(FT_Load_Sfnt_Table(ft, FT_MAKE_TAG('G', 'S', 'U', 'B'), 0, nullptr, &size) || size < 10 || size > 4u << 20) return;
+        std::vector<uint8_t> t(size);
+        if(FT_Load_Sfnt_Table(ft, FT_MAKE_TAG('G', 'S', 'U', 'B'), 0, t.data(), &size)) return;
+        auto u16 = [&](size_t i) { return i + 2 <= t.size() ? uint32_t(t[i] << 8 | t[i + 1]) : 0u; };
+        size_t total = 0, list = u16(8);
+        for(uint32_t l = 0; l < min(u16(list), 200u); l++)
+        {
+            size_t lookup = list + u16(list + 2 + 2 * l);
+            for(uint32_t n = 0; n < min(u16(lookup + 4), 200u); n++)
+            {
+                size_t sub = lookup + u16(lookup + 6 + 2 * n);
+                uint32_t type = u16(lookup);
+                if(type == 7) type = u16(sub + 2), sub += size_t(u16(sub + 4)) << 16 | u16(sub + 6);
+                if(type != 4 || u16(sub) != 1) continue;
+                std::vector<uint32_t> firsts;
+                size_t cover = sub + u16(sub + 2);
+                for(uint32_t i = 0; i < u16(cover + 2) && firsts.size() < 5000; i++)
+                    if(u16(cover) == 1) firsts.push_back(u16(cover + 4 + 2 * i));
+                    else for(uint32_t g = u16(cover + 4 + 6 * i); g <= u16(cover + 6 + 6 * i) && firsts.size() < 5000; g++) firsts.push_back(g);
+                for(uint32_t s = 0; s < min(u16(sub + 4), uint32_t(firsts.size())); s++)
+                {
+                    size_t set = sub + u16(sub + 6 + 2 * s);
+                    for(uint32_t i = 0; i < u16(set) && total < 20000; i++, total++)
+                    {
+                        size_t one = set + u16(set + 2 + 2 * i);
+                        Join j{{}, u16(one)};
+                        for(uint32_t c = 1; c < min(u16(one + 2), 80u); c++) j.rest.push_back(u16(one + 2 + 2 * c));
+                        joins[firsts[s]].push_back(std::move(j));
+                    }
+                }
+            }
+        }
+        for(auto& j : joins)        // the longest name first
+            std::stable_sort(j.second.begin(), j.second.end(), [](auto& x, auto& y) { return x.rest.size() > y.rest.size(); });
+    }
     uint32_t glyph(uint32_t cp)
     {
         auto it = glyphs.find(cp);
@@ -252,8 +300,69 @@ static void open_face(const std::string& path, bool bold = false, bool italic = 
     if(f->ft || faces.size() < SPARE) faces.push_back(std::move(f));
 }
 
+/** A font file of the page. Kept while the reader stays on it, however often scripts change it. */
+struct WebFont
+{
+    enum { NEW, ASKED, READY, FAILED } state = NEW;
+    uint32_t id = 0;
+    std::string from, bytes;                                // address and base; the file
+    std::vector<std::pair<int, std::unique_ptr<Face>>> cuts;     // weight, face. More than one if the file can do all weights
+    Face* cut(int weight, bool bold, bool italic)
+    {
+        for(auto& c : cuts) if(c.first == weight || c.first == 0) return c.second.get();
+        if(cuts.size() >= 3)
+        {
+            auto best = std::min_element(cuts.begin(), cuts.end(), [=](auto& a, auto& b) { return abs(a.first - weight) < abs(b.first - weight); });
+            return best->second.get();
+        }
+        std::unique_ptr<Face> f(new Face);
+        f->italic = italic;
+        if(FT_New_Memory_Face(ft, reinterpret_cast<const FT_Byte*>(bytes.data()), FT_Long(bytes.size()), 0, &f->ft)) return nullptr;
+        if(!FT_IS_SCALABLE(f->ft) || !f->ft->units_per_EM) { FT_Done_Face(f->ft); return nullptr; }
+        bool varies = false;
+        FT_MM_Var* mm = nullptr;
+        if(!FT_Get_MM_Var(f->ft, &mm))
+        {
+            std::vector<FT_Fixed> at(mm->num_axis);
+            for(FT_UInt i = 0; i < mm->num_axis; i++)
+            {
+                const FT_Var_Axis& axis = mm->axis[i];
+                at[i] = axis.def;
+                if(axis.tag == FT_MAKE_TAG('w', 'g', 'h', 't')) varies = true, at[i] = min(max(FT_Fixed(weight) << 16, axis.minimum), axis.maximum);
+            }
+            if(varies) FT_Set_Var_Design_Coordinates(f->ft, mm->num_axis, at.data());
+            FT_Done_MM_Var(ft, mm);
+        }
+        f->bold = varies ? weight >= 600 : bold;
+        f->read_joins();
+        cuts.emplace_back(varies ? weight : 0, std::move(f));
+        return cuts.back().second.get();
+    }
+};
+static std::vector<std::unique_ptr<WebFont>> web_fonts;     // index = id - 1
+static std::unordered_map<std::string, WebFont*> web_index;
+static int web_asked;
+constexpr int MAX_WEB_FONTS = 10;
+
+struct Choice                       // one file that a Font may take letters from
+{
+    WebFont* file;
+    bool bold, italic;              // what the file is
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    bool has(uint32_t cp) const
+    {
+        if(ranges.empty()) return true;
+        for(auto& r : ranges) if(cp >= r.first && cp <= r.second) return true;
+        return false;
+    }
+};
+
 struct Font
 {
+    std::vector<Choice> web;        // these first
+    uint8_t start[128] = {};        // of web, for the most common letters
+    int weight = 400;
+    bool words = false;             // for icons written as words, which nobody should see before the font is here
     int base = 0;                   // preferred face
     bool bold = false, italic = false;
     float size = 16;                // CSS px
@@ -279,8 +388,31 @@ static bool unseen(uint32_t c)      // takes no room: joiners, marks for emoji, 
     return c < 32 || (c >= 0x200b && c <= 0x200f) || c == 0xad || c == 0xfeff || (c >= 0xfe00 && c <= 0xfe0f) ||
            (c >= 0xe000 && c <= 0xf8ff) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2064);
 }
+static bool private_icon(uint32_t c) { return (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000; }
+static bool skipped(const Font& f, uint32_t c) { return unseen(c) && !(private_icon(c) && !f.web.empty()); }
+static void ask_font(WebFont& w)
+{
+    w.state = WebFont::FAILED;
+    if(web_asked >= MAX_WEB_FONTS) return;
+    web_asked++;
+    w.state = WebFont::ASKED;
+    std::string m;
+    put<uint32_t>(m, w.id);
+    say('w', m + w.from);
+}
 static Face* pick_face(const Font& f, uint32_t cp, uint32_t& g)
 {
+    for(size_t i = cp < 128 ? f.start[cp] : 0; i < f.web.size(); i++)
+    {
+        const Choice& c = f.web[i];
+        if(c.file->state == WebFont::FAILED || !c.has(cp)) continue;
+        if(c.file->state == WebFont::NEW && cp != ' ') ask_font(*c.file);
+        if(c.file->state == WebFont::ASKED) break;          // another file may not be needed
+        if(c.file->state != WebFont::READY) continue;
+        Face* face = c.file->cut(f.weight, c.bold, c.italic);
+        if(face && (g = face->glyph(cp))) return face;
+    }
+    if(private_icon(cp)) return nullptr;
     Face* first = faces[size_t(f.base)].get();
     if(first->ft && (g = first->glyph(cp))) return first;
     for(size_t i = SPARE; i < faces.size(); i++)
@@ -289,16 +421,38 @@ static Face* pick_face(const Font& f, uint32_t cp, uint32_t& g)
     g = 0;
     return first->ft && cp < 0x2000 ? first : nullptr;      // no empty boxes where pictures were meant
 }
+/** Joins g with the letters that follow, if the font makes one picture of them. */
+static void join(Face* face, const char*& s, uint32_t& g)
+{
+    auto it = face->joins.find(g);
+    if(it == face->joins.end()) return;
+    for(auto& j : it->second)
+    {
+        const char* at = s;
+        size_t n = 0;
+        while(n < j.rest.size() && *at && face->glyph(next_cp(at)) == j.rest[n]) n++;
+        if(n == j.rest.size()) { s = at; g = j.into; return; }
+    }
+}
+/** True for the name of an icon whose font is not here (yet). */
+static bool nameless(const char* s, const Font& f)
+{
+    uint32_t g;
+    if(!f.words || !*s) return false;
+    pick_face(f, next_cp(s), g);            // asks for it
+    return f.web.empty() || f.web[0].file->state != WebFont::READY;
+}
 static float text_width(const char* s, const Font& f)
 {
     float w = 0;
+    if(nameless(s, f)) return f.size;
     while(*s)
     {
         uint32_t cp = next_cp(s), g;
         if(cp == '\t') { w += 4 * f.size * 0.28f; continue; }
-        if(unseen(cp)) continue;
+        if(skipped(f, cp)) continue;
         if(cp == 0xa0) cp = ' ';
-        if(Face* face = pick_face(f, cp, g)) w += face->advance(g);
+        if(Face* face = pick_face(f, cp, g)) join(face, s, g), w += face->advance(g);
     }
     return w * f.size;
 }
@@ -598,16 +752,49 @@ class Container : public lh::document_container
     const Matrix& now() const { return matrices.back(); }
 
     // -------------------------------------------------------- fonts
+    /** The files of a family that suit a weight and style best; several if they share out the characters. */
+    bool choose(Font& f, const std::string& family)
+    {
+        std::vector<std::pair<int, const lh::font_file*>> found;
+        int best = 1 << 20;
+        for(auto& file : lh::font_files)
+        {
+            if(file.family != family) continue;
+            int above = file.weight_from - f.weight, below = f.weight - file.weight_to, k = 0;
+            if(above > 0) k = f.weight > 500 || (f.weight >= 400 && file.weight_from <= 500) ? above : 2000 + above;
+            else if(below > 0) k = f.weight < 400 ? below : 1000 + below;
+            if(file.italic != f.italic) k += 10000;
+            found.emplace_back(k, &file);
+            best = min(best, k);
+        }
+        std::reverse(found.begin(), found.end());       // of two for the same letters, the later one counts
+        for(auto& [k, file] : found)
+        {
+            if(k != best) continue;
+            const std::string from = (file->baseurl.empty() ? base : file->baseurl) + '\0' + file->url;
+            WebFont*& w = web_index[from];
+            if(!w)
+            {
+                web_fonts.emplace_back(w = new WebFont);
+                w->id = uint32_t(web_fonts.size());
+                w->from = from;
+            }
+            f.web.push_back({w, file->weight_from >= 600, file->italic, file->ranges});
+        }
+        return !found.empty();
+    }
     lh::uint_ptr create_font(const lh::font_description& d, const lh::document* doc, lh::font_metrics* fm) override
     {
         auto f = new Font;
         f->size = max(1.f, d.size.value());
         f->bold = d.weight >= 600;
+        f->weight = max(100, min((int(d.weight) + 50) / 100 * 100, 900));
         f->italic = d.style == lh::font_style_italic;
         std::string all = d.family;
         for(char& ch : all) ch = char(tolower(ch));
         // First family we have a likeness of.
         size_t i = 0;
+        int like = -1;              // what a font of the page looks like by its name, until it is here
         f->base = -1;
         while(i <= all.size() && f->base < 0)
         {
@@ -615,16 +802,27 @@ class Container : public lh::document_container
             if(e == std::string::npos) e = all.size();
             std::string n = all.substr(i, e - i);
             i = e + 1;
+            const size_t n0 = n.find_first_not_of(" \"'"), n1 = n.find_last_not_of(" \"'");
+            n = n0 == std::string::npos ? std::string() : n.substr(n0, n1 - n0 + 1);
+            if(n.find("material icons") == 0 || n.find("material symbols") == 0) f->words = true;
+            const bool ours = !lh::font_files.empty() && choose(*f, n);
             auto has = [&n](const char* w) { return n.find(w) != std::string::npos; };
             if(has("mono") || has("courier") || has("consol") || has("menlo") || has("terminal")) f->base = MONO + f->bold;
             else if(has("sans") || has("arial") || has("helvetica") || has("verdana") || has("system") || has("segoe") ||
                     has("roboto") || has("tahoma") || has("inter") || has("ubuntu")) f->base = SANS;
             else if(has("serif") || has("times") || has("georgia") || has("garamond") || has("palatino") || has("cambria") || has("charter"))
                 f->base = SERIF + f->bold;
+            if(ours && f->base >= 0) { if(like < 0) like = f->base; f->base = -1; }
         }
+        if(f->base < 0) f->base = like;
+        for(uint32_t cp = 0; cp < 128 && !f->web.empty(); cp++)
+            while(f->start[cp] < min(f->web.size(), size_t(255)) && !f->web[f->start[cp]].has(cp)) f->start[cp]++;
         if(f->base <= SANS) f->base = SANS + f->bold + 2 * f->italic;
         if(!faces[size_t(f->base)]->ft) f->base = SANS;
         FT_Face ff = faces[size_t(f->base)]->ft;
+        for(auto& c : f->web)       // the first one that is here sets the height of the lines
+            if(c.file->state == WebFont::READY && (c.has('x') || !f->web[0].has('x')))
+                if(Face* face = c.file->cut(f->weight, c.bold, c.italic)) { ff = face->ft; break; }
         float em = ff && ff->units_per_EM ? f->size / float(ff->units_per_EM) : f->size / 1000;
         f->ascent = ff ? float(ff->ascender) * em : f->size * 0.9f;
         f->descent = ff ? float(-ff->descender) * em : f->size * 0.22f;
@@ -665,14 +863,16 @@ class Container : public lh::document_container
         Surface& out = surface();
         if(by - size * 1.5f > float(c.y1) || by + size < float(c.y0)) return;
         bool whole = c.rounds.empty();
+        if(nameless(s, f)) return;
         while(*s)
         {
             uint32_t cp = next_cp(s), g;
             if(cp == '\t') { x += 4 * size * 0.28f; continue; }
-            if(unseen(cp)) continue;
+            if(skipped(f, cp)) continue;
             if(cp == 0xa0) cp = ' ';
             Face* face = pick_face(f, cp, g);
             if(!face) continue;
+            join(face, s, g);
             float step = face->advance(g) * size * ratio;
             if(cp != ' ' && x < float(c.x1) && x + step + size > float(c.x0))
             {
@@ -1217,6 +1417,13 @@ static uint32_t load_serial;
 static std::unordered_map<int, lh::element::ptr> fields;
 static std::set<int> flows;             // pictures whose own size decides where things go
 static std::unordered_map<int, std::vector<lh::position>> spots;       // where pictures are seen
+struct Bar                              // a header that stays when the page scrolls
+{
+    std::weak_ptr<lh::render_item> item;
+    lh::position box;                   // where it is on the page
+    float top, end;                     // where it stops on the screen, and where on the page it has to stay behind
+};
+static std::vector<Bar> bars;
 static double layout_ms;                // how long the last layout took
 
 static double now_ms()
@@ -1342,6 +1549,38 @@ static void measure(const lh::element::ptr& el, std::string& out, Rects& r, int 
     for(auto& c : el->children()) measure(c, out, r, depth + 1);
 }
 
+/** Finds the bars at the top that stay in sight. Nothing tall: the screen is small. */
+static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
+{
+    if(depth > 500 || el->is_text() || bars.size() >= 2) return;
+    const auto& css = el->css();
+    if(css.get_display() == lh::display_none || css.get_opacity() < 0.5f) return;
+    const bool fixed = css.get_position() == lh::element_position_fixed, sticky = css.get_position() == lh::element_position_sticky;
+    if((fixed || (sticky && !inside)) && css.get_visibility() == lh::visibility_visible && !css.get_offsets().top.is_predefined() && !el->renders().empty())
+        if(auto r = el->renders().front().lock())
+        {
+            std::vector<lh::position> l;
+            r->get_rendering_boxes([&](const lh::position& p) { l.push_back(p); }, false);
+            const float most = box.view_h * 0.25f;
+            if(l.size() == 1 && l[0].width.value() >= page_w * 0.5f && l[0].height.value() >= 8 && l[0].x.value() > -1)
+            {
+                Bar b{r, l[0], doc->to_pixels(css.get_offsets().top, css.get_font_metrics(), box.view_h).value(), page_h};
+                if(fixed) b.top = b.box.y.value();
+                else if(auto parent = el->parent())
+                {
+                    std::vector<lh::position> around;
+                    if(!parent->renders().empty())
+                        if(auto pr = parent->renders().front().lock())
+                            pr->get_rendering_boxes([&](const lh::position& p) { around.push_back(p); }, false);
+                    if(around.size() == 1) b.end = around[0].bottom().value();
+                }
+                if(b.top > -1 && b.top + b.box.height.value() <= most) { bars.push_back(b); return; }
+            }
+        }
+    if(css.get_overflow_y() != lh::overflow_visible && el->tag() != lh::_html_ && el->tag() != lh::_body_) inside = true;
+    for(auto& c : el->children()) find_bars(c, inside, depth + 1);
+}
+
 /** Backgrounds and pictures of a set size can arrive without moving anything. */
 static void find_flows(const lh::element::ptr& el, int depth = 0)
 {
@@ -1399,6 +1638,15 @@ static void report()
     if(scripts_ask && doc->root()) measure(doc->root(), m, r);
     say('m', m);
     m.clear();
+    bars.clear();
+    if(doc->root()) find_bars(doc->root(), false);
+    for(auto& b : bars)
+    {
+        r.rect(m, b.box);
+        put<float>(m, b.top * box.zoom); put<float>(m, b.end * box.zoom);
+    }
+    say('b', m);
+    m.clear();
     put<uint32_t>(m, load_serial);
     put<uint32_t>(m, uint32_t(min(ceilf(page_h * box.zoom), 400000.f)));
     put<uint32_t>(m, r.count);
@@ -1419,6 +1667,7 @@ static void open_page(const std::string& body, const std::string& master)
     laid_width = 0;
     box.sheets = 0;
     lh::registered_properties.clear();
+    lh::font_files.clear();
     std::string source = r.rest();
     scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
     doc = lh::document::createFromString(lh::estring(source, lh::encoding::utf_8), &box, master, extra);
@@ -1448,13 +1697,27 @@ static bool take_picture(const std::string& body)
     for(Px& q : p.data) if(q >> 24 != 255) q = px(q >> 16 & 255, q >> 8 & 255, q & 255, q >> 24);
     return moves;
 }
-/** Paints part of the page, in screen pixels, into box.layers[0]. */
-static Surface& paint_part(int x, int y, int w, int h)
+/** A font file came. True if the page has to be laid out again for it. */
+static bool take_font(const std::string& body)
+{
+    Reader r{body};
+    uint32_t id = r.get<uint32_t>();
+    if(id < 1 || id > web_fonts.size()) return false;
+    WebFont& w = *web_fonts[id - 1];
+    if(w.state != WebFont::ASKED) return false;
+    w.bytes = r.rest();
+    w.state = WebFont::READY;
+    if(w.bytes.size() < 100 || !w.cut(400, false, false)) { w.state = WebFont::FAILED; w.bytes.clear(); return false; }
+    w.cuts.clear();                 // made with its real weight and style when needed
+    return true;
+}
+/** Gets box.layers[0] ready for part of the page, in screen pixels. Returns that part in CSS pixels. */
+static lh::position start_surface(int x, int y, int w, int h, Px color)
 {
     box.layers.clear();
     box.opacities.clear();
     box.masks.clear();
-    box.layers.emplace_back(new Surface(w, h, 0xffffffff));
+    box.layers.emplace_back(new Surface(w, h, color));
     Matrix m;
     m.sx = m.sy = box.zoom;
     m.x = float(-x);
@@ -1465,6 +1728,11 @@ static Surface& paint_part(int x, int y, int w, int h)
     clip.y = float(y) / box.zoom;
     clip.width = float(w) / box.zoom;
     clip.height = float(h) / box.zoom;
+    return clip;
+}
+static Surface& paint_part(int x, int y, int w, int h)
+{
+    lh::position clip = start_surface(x, y, w, h, 0xffffffff);
     doc->draw(0, 0, 0, &clip);
     return *box.layers[0];
 }
@@ -1477,6 +1745,38 @@ static void paint(const std::string& body)
     std::string head;
     put<int32_t>(head, y); put<int32_t>(head, w); put<int32_t>(head, h);
     say('t', head, s.data.data(), s.data.size() * 4);
+}
+/** What is behind everything: the color of the page itself. */
+static Px backdrop()
+{
+    lh::element::ptr root = doc->root(), at = root;
+    while(at)
+    {
+        lh::web_color c = at->css().get_bg().m_color;
+        if(c.alpha == 255) return px(c);
+        if(at != root) break;
+        at = nullptr;
+        for(auto& e : root->children()) if(e->tag() == lh::_body_) at = e;
+    }
+    return 0xffffffff;
+}
+/** One bar by itself, solid, to be shown over the page. */
+static void paint_bar(const std::string& body)
+{
+    Reader r{body};
+    uint32_t n = r.get<uint32_t>();
+    if(!doc || n >= bars.size()) return;
+    Bar& b = bars[n];
+    auto item = b.item.lock();
+    int x = int(floorf(b.box.x.value() * box.zoom)), y = int(floorf(b.box.y.value() * box.zoom));
+    int w = min(int(ceilf(b.box.right().value() * box.zoom)), int(ceilf(box.view_w * box.zoom))) - x, h = int(ceilf(b.box.bottom().value() * box.zoom)) - y;
+    if(!item || w < 1 || h < 1 || w > 4096 || h > 1024) return;
+    lh::position clip = start_surface(x, y, w, h, backdrop()), place = item->get_placement();
+    lh::draw_element_layer(item, 0, place.x - item->pos().x, place.y - item->pos().y, &clip, nullptr, nullptr, nullptr, nullptr);
+    std::string head;
+    put<uint32_t>(head, n); put<int32_t>(head, w); put<int32_t>(head, h);
+    Surface& s = *box.layers[0];
+    say('p', head, s.data.data(), s.data.size() * 4);
 }
 /** The file of a picture that is already here, in case it moves. */
 static void take_gif(const std::string& body)
@@ -1580,7 +1880,7 @@ int main(int argc, char** argv)
     const std::string master = std::string(lh::master_css) +
         "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden]{display:none}"
         "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}";
-    bool stale = false, moved = false;
+    bool stale = false, moved = false, restyle = false;
     double first = 0, last = 0;         // when pictures came since the last layout
     for(;;)
     {
@@ -1594,9 +1894,10 @@ int main(int argc, char** argv)
             pollfd p{0, POLLIN, 0};
             if(box.later.empty() && (left <= 0 || poll(&p, 1, int(left) + 1) <= 0))
             {
-                if(moved) lay_out();
+                if(restyle) doc->fonts_changed();
+                if(moved || restyle) lay_out();
                 report();
-                stale = moved = false;
+                stale = moved = restyle = false;
                 continue;
             }
         }
@@ -1608,15 +1909,22 @@ int main(int argc, char** argv)
         } else hear(type, body);
         switch(type)
         {
-        case 'L': open_page(body, master); stale = moved = false; break;
+        case 'L': open_page(body, master); stale = moved = restyle = false; break;
+        case 'W':
         case 'I':
-            if(take_picture(body)) moved = true;
+            if(type == 'W')
+            {
+                if(!take_font(body)) break;
+                moved = restyle = true;
+            }
+            else if(take_picture(body)) moved = true;
             if(!doc) break;
             last = now_ms();
             if(!stale) first = last;
             stale = true;
             break;
         case 'T': paint(body); break;
+        case 'B': paint_bar(body); break;
         case 'G': take_gif(body); break;
         case 'N': play(body); break;
         case 'V': set_field(body); break;

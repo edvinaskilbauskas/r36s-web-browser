@@ -106,10 +106,12 @@ def _fresh(info):
 
 
 def get(url, site, accept, limit, referer=None, timeout=25, cookies=True,
-        cancelled=lambda: False, check=lambda url: url):
+        cancelled=lambda: False, check=lambda url: url, agent=None):
     """(bytes, content type, final address), from the card if possible."""
     held = path = None
     headers = {"Accept": accept, "Accept-Encoding": "gzip"}
+    if agent:
+        headers["User-Agent"] = agent
     if FOLDER:
         path = _path(url, site)
         held = _load(path)

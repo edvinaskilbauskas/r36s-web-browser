@@ -17,6 +17,8 @@ QUICKJS=v0.19.0
 QUICKJS_SHA=755a7a2f1c432402e31d7b7e903be09ce30d73a3be6ed4c9f219e1c0621946c7
 FREETYPE=VER-2-13-3
 FREETYPE_SHA=bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103
+BROTLI=1.1.0
+BROTLI_SHA=e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
 LITEHTML=d0b271ac52e619d462342562d96e2a7919172126
 ZIGLANG=0.17.1                  # the C and C++ compiler, for both CPUs
 GLIBC=2.28                      # oldest system the helpers have to run on
@@ -50,6 +52,10 @@ fi
 if [ ! -d "freetype-$FREETYPE" ]; then
   fetch "https://github.com/freetype/freetype/archive/refs/tags/$FREETYPE.tar.gz" "$FREETYPE_SHA" freetype.tar.gz
   tar xzf freetype.tar.gz
+fi
+if [ ! -d "brotli-$BROTLI" ]; then      # what WOFF2 fonts are packed with
+  fetch "https://github.com/google/brotli/archive/refs/tags/v$BROTLI.tar.gz" "$BROTLI_SHA" brotli.tar.gz
+  tar xzf brotli.tar.gz
 fi
 if ! cmp -s "$SRC/pagehost/litehtml.patch" litehtml.applied; then
   rm -rf litehtml.new && git init -q litehtml.new
@@ -89,7 +95,7 @@ FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
 FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )
 H
 
-export ZIG WORK SINGLE="$SRC/pagehost/single.h" LH="$WORK/litehtml" FT="$WORK/freetype-$FREETYPE"
+export ZIG WORK SINGLE="$SRC/pagehost/single.h" LH="$WORK/litehtml" FT="$WORK/freetype-$FREETYPE" BR="$WORK/brotli-$BROTLI/c"
 for ARCH in "${ARCHS[@]}"; do
   case "$ARCH" in
     aarch64) CPU=cortex_a35 ;;
@@ -110,7 +116,9 @@ for ARCH in "${ARCHS[@]}"; do
       '"$ZIG" cc $FLAGS $SPLIT -I"$LH/src/gumbo/include" -I"$LH/src/gumbo/src" -c "$1" -o "$OUT/g_$(basename "$1").o"' _ {}
     printf '%s\0' "$FT"/src/{base/{ftsystem,ftinit,ftdebug,ftbase,ftbbox,ftglyph,ftbitmap,ftsynth,ftmm},truetype/truetype,cff/cff,sfnt/sfnt,psnames/psnames,pshinter/pshinter,smooth/smooth,autofit/autofit,psaux/psaux,gzip/ftgzip}.c |
       xargs -0 -P "$JOBS" -I{} sh -c \
-      '"$ZIG" cc $FLAGS $SPLIT -DFT2_BUILD_LIBRARY -I"$WORK/conf" -I"$FT/include" -c "$1" -o "$OUT/f_$(basename "$1").o"' _ {}
+      '"$ZIG" cc $FLAGS $SPLIT -DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_USE_BROTLI -I"$BR/include" -I"$WORK/conf" -I"$FT/include" -c "$1" -o "$OUT/f_$(basename "$1").o"' _ {}
+    printf '%s\0' "$BR"/{common,dec}/*.c | xargs -0 -P "$JOBS" -I{} sh -c \
+      '"$ZIG" cc $FLAGS $SPLIT -I"$BR/include" -c "$1" -o "$OUT/b_$(basename "$1").o"' _ {}
     printf '%s\0' "$LH"/src/*.cpp | xargs -0 -P "$JOBS" -I{} sh -c \
       '"$ZIG" c++ $FLAGS $SPLIT -std=c++17 -include "$SINGLE" -I"$LH/include" -I"$LH/include/litehtml" -I"$LH/src/gumbo/src" -c "$1" -o "$OUT/l_$(basename "$1").o"' _ {}
   }

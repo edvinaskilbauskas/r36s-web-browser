@@ -199,14 +199,14 @@ def settings(app, base, play, check):
     app.scr.show = lambda: shown.append(dict(app.data)) or real()
     app.open_visit = lambda view: opened.append(view) or visit(view)
     was = dict(app.data)
-    done = press("down", "right", "down", "a", "down", "down", "left", "left", "right", "up", "b")
+    done = press("down", "right", "down", "a", "down", "down", "down", "left", "left", "right", "up", "b")
     app.scr.show, app.open_visit = real, visit
-    check("settings stay open until B", done and len(shown) == 11, len(shown))
+    check("settings stay open until B", done and len(shown) == 12, len(shown))
     check("left, right and A change a setting", app.data["pointer"] != was["pointer"] and app.data["images"] != was["images"]
           and app.data["styled"] != was["styled"], app.data)
     check("which is saved", app.load_data() == app.data)
     check("the page opens again once, at the end", len(opened) == 1, len(opened))
-    press("down", "a", "down", "a", "down", "down", "a", "start")
+    press("down", "a", "down", "a", "down", "down", "down", "a", "start")
     check("and back", app.data == was, app.data)
     play()
     press("right", "right", "left", "b")

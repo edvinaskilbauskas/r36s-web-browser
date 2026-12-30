@@ -72,10 +72,10 @@ index ce1604a..1509e70 100644
          bool parse(const std::string& text, document_mode mode);
          void calc_specificity();
 diff --git a/include/litehtml/document.h b/include/litehtml/document.h
-index 042f972..55a1952 100644
+index 042f972..3e2a8c4 100644
 --- a/include/litehtml/document.h
 +++ b/include/litehtml/document.h
-@@ -305,6 +305,14 @@ namespace litehtml
+@@ -305,9 +305,18 @@ namespace litehtml
          std::shared_ptr<render_item>   root_render();
          void                           get_fixed_boxes(position::vector& fixed_boxes);
          void                           add_fixed_box(const position& pos);
@@ -90,6 +90,10 @@ index 042f972..55a1952 100644
          void                           add_media_list(const media_query_list_list::ptr& list);
          bool                           media_changed();
          bool                           lang_changed();
++        void fonts_changed(); // the container knows more fonts now
+         bool                           match_lang(const std::string& lang);
+         std::shared_ptr<const element> get_over_element() const
+         {
 diff --git a/include/litehtml/element.h b/include/litehtml/element.h
 index 62f6a29..a24dd2a 100644
 --- a/include/litehtml/element.h
@@ -115,7 +119,7 @@ index bd4ea95..f6bba7e 100644
          // Declarations produced by presentational attributes (width/height, size, rows/cols, ...).
          // They are kept apart from m_style so refresh_styles() can re-apply them with the same
 diff --git a/include/litehtml/string_id.h b/include/litehtml/string_id.h
-index d5c7380..a8b0082 100644
+index d5c7380..f1bc956 100644
 --- a/include/litehtml/string_id.h
 +++ b/include/litehtml/string_id.h
 @@ -170,7 +170,13 @@ namespace litehtml
@@ -129,15 +133,15 @@ index d5c7380..a8b0082 100644
 +        _prefers_color_scheme_, _light_, _dark_, _prefers_reduced_motion_, _reduce_, _no_preference_,
 +        _prefers_contrast_, _more_, _less_, _custom_, _prefers_reduced_transparency_, _forced_colors_,
 +        _display_mode_, _browser_, _standalone_, _fullscreen_, _scripting_, _property_, _translate_, _scale_,
-+        _rotate_, )
++        _rotate_, _font_face_, )
  #undef STRING_ID
      extern const string_id empty_id; // _id("")
      extern const string_id star_id;  // _id("*")
 diff --git a/include/litehtml/stylesheet.h b/include/litehtml/stylesheet.h
-index fc447e6..f1092c6 100644
+index fc447e6..19da3f3 100644
 --- a/include/litehtml/stylesheet.h
 +++ b/include/litehtml/stylesheet.h
-@@ -137,6 +137,38 @@ namespace litehtml
+@@ -137,6 +137,49 @@ namespace litehtml
          bool         m_built = false;
      };
  
@@ -149,6 +153,17 @@ index fc447e6..f1092c6 100644
 +        bool             inherits    = true;
 +    };
 +    inline std::unordered_map<string_id, registered_property> registered_properties;
++
++    // One file of a font, from @font-face: https://drafts.csswg.org/css-fonts-4/#font-face-rule
++    struct font_file
++    {
++        std::string                                family; // lower case
++        std::string                                url, baseurl;
++        int                                        weight_from = 400, weight_to = 400;
++        bool                                       italic = false;
++        std::vector<std::pair<uint32_t, uint32_t>> ranges; // of characters; none means all
++    };
++    inline std::vector<font_file> font_files;
 +
 +    // r36s-web-browser: a page is opened anew whenever its scripts have changed it, mostly with the same style
 +    // sheets. A parsed sheet is therefore kept for the next document. Only one document at a time may be styled
@@ -176,7 +191,7 @@ index fc447e6..f1092c6 100644
      class css
      {
          css_selector::vector m_selectors;
-@@ -171,10 +203,19 @@ namespace litehtml
+@@ -171,10 +214,20 @@ namespace litehtml
  
          void sort_selectors();
  
@@ -193,6 +208,7 @@ index fc447e6..f1092c6 100644
 +                                const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
 +                                css_layer* layer, const css_token_vector& selector);
 +        void parse_property_rule(const raw_rule::ptr& rule);
++        void parse_font_face_rule(const raw_rule::ptr& rule, const std::string& baseurl);
          bool parse_style_rule(const raw_rule::ptr& rule, const std::string& baseurl,
                                const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
                                css_layer* layer, const css_token_vector* parent_selector = nullptr);
@@ -300,7 +316,7 @@ index f0cf112..0c0e7e3 100644
      {
          if(op.type == transform_translate)
 diff --git a/src/document.cpp b/src/document.cpp
-index 3e60d40..3cccdb3 100644
+index 3e60d40..afb37ff 100644
 --- a/src/document.cpp
 +++ b/src/document.cpp
 @@ -329,26 +329,21 @@ namespace litehtml
@@ -335,6 +351,30 @@ index 3e60d40..3cccdb3 100644
              // Sort css selectors using CSS rules.
              {
                  LITEHTML_PERF_SCOPE("parse: sort_selectors");
+@@ -3193,6 +3188,23 @@ namespace litehtml
+         return false;
+     }
+ 
++    void document::fonts_changed()
++    {
++        if(!m_root)
++        {
++            return;
++        }
++        fonts_map old;
++        old.swap(m_fonts);
++        m_root->compute_styles();
++        resolve_generated_quotes();
++        rebuild_render_tree();
++        for(auto& font : old)
++        {
++            m_container->delete_font(font.second.font);
++        }
++    }
++
+     bool document::lang_changed()
+     {
+         if(m_root)
 diff --git a/src/el_link.cpp b/src/el_link.cpp
 index f210e5c..284f41c 100644
 --- a/src/el_link.cpp
@@ -615,7 +655,7 @@ index 165b2ff..1264edd 100644
              parse_transform_origin(value, important);
              return;
 diff --git a/src/stylesheet.cpp b/src/stylesheet.cpp
-index 3873c64..1eb42f1 100644
+index 3873c64..1a5835d 100644
 --- a/src/stylesheet.cpp
 +++ b/src/stylesheet.cpp
 @@ -38,7 +38,9 @@ namespace litehtml
@@ -629,7 +669,7 @@ index 3873c64..1eb42f1 100644
              return true;
          }
          // everything but a block is not a <supports-in-parens> at all
-@@ -287,6 +289,13 @@ namespace litehtml
+@@ -287,6 +289,18 @@ namespace litehtml
                      break;
                  }
  
@@ -640,10 +680,15 @@ index 3873c64..1eb42f1 100644
 +                import_allowed = false;
 +                break;
 +
++            case _font_face_:
++                parse_font_face_rule(rule, baseurl);
++                import_allowed = false;
++                break;
++
              default:
                  css_parse_error("unrecognized rule @" + rule->name);
              }
-@@ -614,7 +623,7 @@ namespace litehtml
+@@ -614,7 +628,7 @@ namespace litehtml
          {
              if(nested->type != raw_rule::qualified)
              {
@@ -652,7 +697,7 @@ index 3873c64..1eb42f1 100644
                  continue;
              }
              parse_style_rule(nested, baseurl, doc, media, layer, &selector_tokens);
-@@ -622,6 +631,186 @@ namespace litehtml
+@@ -622,6 +636,308 @@ namespace litehtml
          return true;
      }
  
@@ -751,8 +796,125 @@ index 3873c64..1eb42f1 100644
 +        registered_properties[_id(token.name())] = std::move(property);
 +    }
 +
++    void css::parse_font_face_rule(const raw_rule::ptr& rule, const std::string& baseurl)
++    {
++        if(rule->block.type != CURLY_BLOCK || font_files.size() >= 600)
++        {
++            return;
++        }
++        raw_declaration::vector decls;
++        raw_rule::vector        nested;
++        css_parser::borrow_tokens(rule->block.value).consume_style_block_contents(decls, nested);
++        font_file file;
++        file.baseurl = baseurl;
++        for(auto& decl : decls)
++        {
++            const auto  name = lowcase(decl.name);
++            std::string text = get_repr(decl.value);
++            if(name == "font-family")
++            {
++                file.family.clear();
++                for(char c : text)
++                {
++                    if(c != '"' && c != '\'' && !(c == ' ' && !file.family.empty() && file.family.back() == ' '))
++                    {
++                        file.family += char(c >= 'A' && c <= 'Z' ? c + 32 : c);
++                    }
++                }
++                trim(file.family);
++            } else if(name == "font-weight")
++            {
++                int from = 0, to = 0;
++                if(text.find("bold") != std::string::npos)
++                {
++                    from = 700;
++                } else if(sscanf(text.c_str(), " %d %d", &from, &to) < 1)
++                {
++                    from = 400;
++                }
++                file.weight_from = from;
++                file.weight_to   = to > from ? to : from;
++            } else if(name == "font-style")
++            {
++                file.italic = text.find("italic") != std::string::npos || text.find("oblique") != std::string::npos;
++            } else if(name == "unicode-range")
++            {
++                // U+26, U+0-7F, U+4??
++                for(size_t at = 0; (at = text.find_first_of("uU", at)) != std::string::npos && file.ranges.size() < 400;)
++                {
++                    at++;
++                    if(at >= text.size() || text[at] != '+')
++                    {
++                        continue;
++                    }
++                    uint32_t from = 0, to = 0;
++                    for(at++; at < text.size() && (isxdigit(static_cast<unsigned char>(text[at])) || text[at] == '?'); at++)
++                    {
++                        const bool     any   = text[at] == '?';
++                        const char     c     = char(text[at] | 32);
++                        const uint32_t digit = any ? 0 : uint32_t(c <= '9' ? c - '0' : c - 'a' + 10);
++                        from                 = from << 4 | digit;
++                        to                   = to << 4 | (any ? 15 : digit);
++                    }
++                    if(at < text.size() && text[at] == '-')
++                    {
++                        to = uint32_t(strtoul(text.c_str() + at + 1, nullptr, 16));
++                    }
++                    file.ranges.emplace_back(from, to);
++                }
++            } else if(name == "src")
++            {
++                // The best kind of file we can read. Our own fonts stand in for local() ones.
++                std::string later_url;
++                int         best = 0;
++                for(auto& item : parse_comma_separated_list(normalize(decl.value, f_componentize | f_remove_whitespace)))
++                {
++                    std::string url, hint;
++                    for(auto& token : item)
++                    {
++                        if(token.type == URL || token.type == CV_FUNCTION)
++                        {
++                            const auto fn = token.type == URL ? std::string("url") : lowcase(token.name());
++                            if(fn == "url" || fn == "src")
++                            {
++                                css_token copy = token;
++                                parse_url(copy, url);
++                            } else if(fn == "format")
++                            {
++                                hint = lowcase(get_repr(token.value, 0, -1, true));
++                            }
++                        }
++                    }
++                    auto has = [&](const char* word) {
++                        return hint.find(word) != std::string::npos ||
++                               (hint.empty() && lowcase(url.substr(0, url.find('?'))).find(word) != std::string::npos);
++                    };
++                    if(url.empty() || has("svg") || has("eot") || has("embedded") || has("collection"))
++                    {
++                        continue;
++                    }
++                    const int rank = has("woff2") ? 3 : has("woff") ? 2 : 1;
++                    if(rank > best)
++                    {
++                        best      = rank;
++                        later_url = url;
++                    }
++                }
++                if(best)
++                {
++                    file.url = later_url;
++                }
++            }
++        }
++        if(!file.family.empty() && !file.url.empty())
++        {
++            font_files.push_back(std::move(file));
++        }
++    }
++
 +    struct parsed_sheet
 +    {
++        std::vector<font_file>                             fonts;
 +        css                                                sheet;
 +        std::vector<css_layer*>                            layers; // of each selector, within this sheet
 +        media_query_list_list::vector                      media;
@@ -801,11 +963,15 @@ index 3873c64..1eb42f1 100644
 +            // What parsing leaves outside the sheet is noted down too.
 +            auto others = std::move(registered_properties);
 +            registered_properties.clear();
++            auto other_fonts = std::move(font_files);
++            font_files.clear();
 +            const size_t before = doc->media_lists().size();
 +            parsed->sheet.parse_css_stylesheet(text, baseurl, doc, list);
 +            parsed->media.assign(doc->media_lists().begin() + std::ptrdiff_t(before), doc->media_lists().end());
 +            parsed->properties    = std::move(registered_properties);
 +            registered_properties = std::move(others);
++            parsed->fonts         = std::move(font_files);
++            font_files            = std::move(other_fonts);
 +            for(const auto& selector : parsed->sheet.m_selectors)
 +            {
 +                parsed->layers.push_back(selector->m_layer);
@@ -822,6 +988,7 @@ index 3873c64..1eb42f1 100644
 +                doc->add_media_list(list);
 +            }
 +        }
++        font_files.insert(font_files.end(), parsed->fonts.begin(), parsed->fonts.end());
 +        for(const auto& [name, property] : parsed->properties)
 +        {
 +            registered_properties[name] = property;
@@ -839,7 +1006,7 @@ index 3873c64..1eb42f1 100644
      void css::sort_selectors()
      {
          // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the
-@@ -725,6 +914,28 @@ namespace litehtml
+@@ -725,6 +1041,28 @@ namespace litehtml
          for(std::uint32_t index = 0; index < static_cast<std::uint32_t>(selectors.size()); ++index)
          {
              const css_selector& selector = *selectors[index];

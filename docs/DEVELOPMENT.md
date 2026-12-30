@@ -37,6 +37,8 @@ flowchart LR
     B --> P["page.py<br>simple text pages"]
     B --> U["update.py<br>online updates"]
     B --> V["video.py<br>videos, through ffmpeg"]
+    V --> H["hls.py<br>streams in pieces"]
+    E --> W["sockets.py<br>WebSocket, EventSource"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
     E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.bin"]
     S <-->|pipe| R["pagehost (sandboxed)<br>litehtml + FreeType"]
@@ -64,7 +66,8 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
 | `test_speed.py` | kept connections, files and compiled scripts kept on the card, order of the pictures |
 | `test_video.py` | moving pictures, videos, and installing ffmpeg with a made-up `apt-get`; plays only if ffmpeg is there |
-| `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, site icons |
+| `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers that stay, site icons |
+| `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |
 | `test_install.sh` | the installers, against a made-up card |
 
 They use local servers only, never the internet.

@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 
+import hls
 import net
 import sdl
 
@@ -119,7 +120,7 @@ def clock(seconds):
 class Decoder:
     """One run of ffmpeg, from some place in the video on."""
 
-    def __init__(self, url, referer, start, size, rate, sound):
+    def __init__(self, url, referer, start, size, rate, sound, stream=None):
         self.start, self.rate = start, rate
         self.size = size[0] * size[1] * 3 // 2
         self.pictures = queue.Queue(AHEAD)      # (time, YUV bytes), then None
@@ -128,21 +129,30 @@ class Decoder:
         fit = "fps=%.3f,scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear," \
               "pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1" % ((rate,) + size + size)
         pipes = [os.pipe() for _ in range(2 if sound else 1)]
-        cmd = [ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"] + source(url, referer)
-        cmd += (["-ss", "%.2f" % start] if start else []) + ["-i", url]
-        cmd += ["-map", "0:v:0", "-vf", fit, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:%d" % pipes[0][1]]
+        cmd = [ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"]
+        feeds, skip = [], []
+        if stream:                              # we bring the pieces; it starts with a whole one
+            feeds = [os.pipe() for _ in stream.tracks]
+            for r, _ in feeds:
+                cmd += ["-protocol_whitelist", "pipe", "-i", "pipe:%d" % r]
+            skip = ["-ss", "%.2f" % max(0, start - stream.begins(start))]
+        else:
+            cmd += source(url, referer) + (["-ss", "%.2f" % start] if start else []) + ["-i", url]
+        cmd += skip + ["-map", "0:v:0", "-vf", fit, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:%d" % pipes[0][1]]
         if sound:
-            cmd += ["-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "s16le", "pipe:%d" % pipes[1][1]]
+            cmd += skip + ["-map", "%d:a:0" % (len(feeds) > 1), "-ac", "2", "-ar", str(RATE), "-f", "s16le", "pipe:%d" % pipes[1][1]]
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.PIPE, pass_fds=[w for _, w in pipes], cwd="/")
+                                         stderr=subprocess.PIPE, pass_fds=[w for _, w in pipes] + [r for r, _ in feeds], cwd="/")
         except OSError:
-            for r, _ in pipes:
-                os.close(r)
+            for end in [r for r, _ in pipes] + [w for _, w in feeds]:
+                os.close(end)
             raise
         finally:
-            for _, w in pipes:
-                os.close(w)
+            for end in [w for _, w in pipes] + [r for r, _ in feeds]:
+                os.close(end)
+        for track, (_, w) in zip(stream.tracks if stream else (), feeds):
+            stream.feed(track, start, w, lambda: self.alive)
         jobs = [(self.read_pictures, os.fdopen(pipes[0][0], "rb")), (self.read_errors, self.proc.stderr)]
         if sound:
             jobs.append((self.read_sound, os.fdopen(pipes[1][0], "rb")))
@@ -196,15 +206,23 @@ class Player:
         self.decoder = self.texture = self.speaker = None
         self.length, self.rate, self.paused, self.shown = 0.0, 0.0, False, 0
         self.place = 0.0                    # where we are, in seconds
+        self.stream = hls.Stream(url, referer) if hls.is_stream(url) else None
         self.next = None                    # a picture whose time has not come
 
     def look(self, cancelled):
         """Ask ffmpeg what this is."""
-        proc = subprocess.Popen([ffmpeg(), "-hide_banner", "-nostdin"] + source(self.url, self.referer) + ["-i", self.url],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd="/")
+        sample = None
+        if self.stream:
+            self.stream.open(cancelled)
+            sample = self.stream.sample(cancelled)
+        what = ["-protocol_whitelist", "pipe", "-i", "pipe:0"] if self.stream else source(self.url, self.referer) + ["-i", self.url]
+        proc = subprocess.Popen([ffmpeg(), "-hide_banner"] + what,
+                                stdin=subprocess.PIPE if self.stream else subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd="/")
         out = []
         reader = threading.Thread(target=lambda: out.append(proc.stderr.read()), daemon=True)
         reader.start()
+        if self.stream:
+            threading.Thread(target=self.hand_over, args=(proc.stdin, sample), daemon=True).start()
         end = time.time() + 45
         while reader.is_alive():
             if cancelled() or time.time() > end:
@@ -215,11 +233,21 @@ class Player:
         proc.wait()
         text = b"".join(out).decode("utf-8", "replace")
         self.length, rate, sound = describe(text)
+        if self.stream:
+            self.length, sound = self.stream.length, sound or self.stream.separate
         if not rate:
             print("video: not playable\n" + text[-1000:])
             raise net.FetchError("ffmpeg cannot play this video")
         self.rate = min(FASTEST, max(1.0, rate))
         return sound
+
+    @staticmethod
+    def hand_over(pipe, data):
+        try:
+            with pipe:
+                pipe.write(data)
+        except OSError:                     # it has seen enough
+            pass
 
     # ------------------------------------------------------------ time
     def begin(self, at):
@@ -228,7 +256,7 @@ class Player:
         if self.speaker:
             sdl.PauseAudio(self.speaker, 1)
             sdl.ClearAudio(self.speaker)
-        self.decoder = Decoder(self.url, self.referer, at, self.size, self.rate, bool(self.speaker))
+        self.decoder = Decoder(self.url, self.referer, at, self.size, self.rate, bool(self.speaker), self.stream)
         self.place, self.next, self.waiting, self.ended = at, None, True, False
         self.fed, self.silent, self.ticked = 0, not self.speaker, time.time()
         self.sounding = False

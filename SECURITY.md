@@ -10,8 +10,11 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   (`pagehost`). Both drop their rights at start: a seccomp filter leaves them no way
   to open files, start programs or use the network, and their memory is limited.
 - The app makes requests on behalf of scripts. It applies the same-origin policy and
-  refuses access from websites to devices in your home network.
-- Videos are played by `ffmpeg`, which is **not** sandboxed: it reads the file from the network itself. It starts
+  refuses access from websites to devices in your home network. The same goes for WebSockets and server
+  events: at most six per page, closed when you leave it.
+- Fonts that websites bring along are unpacked and drawn inside `pagehost`, behind its lock. They are limited to
+  600 KB each, and can be turned off.
+- Videos are played by `ffmpeg`, which is **not** sandboxed: it reads the file from the network itself. Only for streams in pieces (HLS) does the browser fetch them, with its usual checks. It starts
   only when you press play, is limited to web addresses, and has certificates checked. If the console has no
   `ffmpeg`, the browser installs it with `apt-get` as root, from the servers the system is set up with. It stops if
   that would replace or remove any other package.
