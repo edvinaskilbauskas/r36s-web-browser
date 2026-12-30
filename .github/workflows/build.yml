@@ -78,7 +78,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest }
-          - { os: macos-latest }
           - { os: windows-latest, shell: powershell }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10

@@ -67,6 +67,8 @@ irm https://raw.githubusercontent.com/edvinaskilbauskas/r36s-web-browser/main/in
 curl -fsSL https://raw.githubusercontent.com/edvinaskilbauskas/r36s-web-browser/main/install.sh | bash
 ```
 
+The macOS side has not been tried on a real Mac yet. If it gives trouble, unpack the zip below by hand.
+
 The installer finds the card, asks before it writes, and checks every file afterwards.
 Your games, saves and other ports are not touched. You can read it first:
 [install.sh](install.sh), [install.ps1](install.ps1).

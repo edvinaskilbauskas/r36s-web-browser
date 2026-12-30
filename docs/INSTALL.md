@@ -36,6 +36,9 @@ Open a terminal and paste:
 curl -fsSL https://raw.githubusercontent.com/edvinaskilbauskas/r36s-web-browser/main/install.sh | bash
 ```
 
+The script is tested on Linux. It is written for macOS too, but has not been tried on a Mac yet:
+please [report](https://github.com/edvinaskilbauskas/r36s-web-browser/issues) how it goes.
+
 macOS may ask whether Terminal can use files on a removable volume. Allow it.
 
 ## What the installer does
