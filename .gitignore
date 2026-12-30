@@ -10,6 +10,8 @@
 /app/data.json.tmp
 /app/log.txt
 /app/cache/
+/app/history.json
+/app/history.json.tmp
 
 __pycache__/
 *.pyc

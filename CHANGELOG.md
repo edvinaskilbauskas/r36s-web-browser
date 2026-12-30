@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.4.0
+
+- New start page: continue where you left off, recently visited sites, and bookmarks as tiles
+- History: pages open again at the place where you stopped reading
+- Suggestions above the keyboard, from earlier searches, history and bookmarks
+- The search box on the start page also takes addresses
+- Choose the search engine: DuckDuckGo, Bing or Brave
+- When Google asks for its robot check, the same search can be opened with your search engine
+
 ## 0.3.0
 
 - Mouse pointer on the left stick: it slows down over links and scrolls at the edges

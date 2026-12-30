@@ -18,6 +18,7 @@ import html
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,7 @@ import zipfile
 
 import cache
 import engine
+import history
 import net
 import sdl
 import styled
@@ -36,7 +38,8 @@ from page import Field, Layout, Link, Page, clean_url, form_request
 
 APP_DIR = os.path.dirname(os.path.realpath(__file__))
 DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
-SEARCH = "https://html.duckduckgo.com/html/?q="
+ENGINES = [("DuckDuckGo", "https://html.duckduckgo.com/html/?q="), ("Bing", "https://www.bing.com/search?q="),
+           ("Brave", "https://search.brave.com/search?q=")]
 DEFAULTS = {
     "zoom": 18,
     "pointer": True,            # the left stick moves a mouse pointer
@@ -44,6 +47,8 @@ DEFAULTS = {
     "javascript": True,
     "ads": False,               # ad and tracking scripts cost more than most pages
     "styled": True,             # pages as their makers meant them, not just text
+    "engine": "DuckDuckGo",     # one of ENGINES
+    "history": True,            # remember visited pages and searches
     "cache": True,              # keep style sheets, scripts and pictures on the card
     "updates": True,            # look for a new version now and then
     "checked": 0,               # when that last worked
@@ -91,11 +96,13 @@ class Browser:
         self.inp = sdl.Input(self.scr)
         self.data = self.load_data()
         self.use_cache()
+        self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
+        self.past.on, self.noted = self.data["history"], time.time()
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
         self.roots = [root]
         if root == "/roms" and os.path.ismount("/roms2"):
             self.roots.append("/roms2")
-        self.history = []
+        self.history = []           # to go back through
         self.view = None            # current Visit
         self.layout = None
         self.images = {}            # url -> (texture, w, h) or False when it failed
@@ -255,15 +262,22 @@ class Browser:
     def confirm(self, title, text, yes="Yes", no="No"):
         return self.menu(title, [yes, no], text) == 0
 
-    def keyboard(self, title, value="", secret=False):
-        """On-screen keyboard. Returns the text, or None when cancelled."""
+    def keyboard(self, title, value="", secret=False, suggest=None):
+        """On-screen keyboard. Returns the text, or None when cancelled.
+
+        suggest(text) offers [(shown, side note, text)]; they are above the keys.
+        """
         pages = [["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._/"],
                  ["!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM:?="],
                  ["1234567890", "~`|\\{}[]<>", "+-=_;:'\",.", "!?@#$%&*/^"]]
         extra = ["Shift", "Space", ".com", "Delete", "Done"]
         mode, row, col = 0, 1, 0
+        offers, asked = [], None
         while True:
-            x, y, w, h = self.panel(title, 330, "A type   X delete   Y space   L1/R1 shift   Start done   B cancel")
+            if suggest and asked != value:
+                offers, asked = suggest(value)[::-1], value      # the best one next to the keys
+            row = max(row, -len(offers))        # the offers are rows -1 and up, nearest the keys first
+            x, y, w, h = self.panel(title, 330 + (96 if suggest else 0), "A type   X delete   Y space   L1/R1 shift   Start done   B cancel")
             s = self.scr
             s.round(x, y, w, 34, 8, (255, 255, 255))
             shown = "*" * len(value) if secret else value
@@ -271,6 +285,16 @@ class Browser:
                 shown = shown[max(1, len(shown) // 40):]
             s.text(x + 6, y + 6, shown, 18, FG)
             s.fill(x + 8 + (s.measure(shown, 18)[0] if shown else 0), y + 6, 2, 22, FOCUS)
+            if suggest:
+                for n, (words, note, _) in enumerate(offers):
+                    top, here = y + 42 + (3 - len(offers) + n) * 30, row == n - len(offers)
+                    s.round(x, top, w, 27, 8, PANEL_HI if here else (40, 47, 63))
+                    side = s.measure(note, 13)[0]
+                    s.text(x + w - side - 12, top + 6, note, 13, (70, 40, 0) if here else BAR_DIM)
+                    s.text(x + 12, top + 4, self.fit(words, 15, w - side - 40), 15, (20, 20, 20) if here else BAR_FG)
+                if not offers:
+                    s.text(x + 12, y + 74, "Words you search for show up here", 13, BAR_DIM)
+                y += 96
             cw = w / 10.0
             for r, line in enumerate(pages[mode]):
                 for c, ch in enumerate(line):
@@ -293,9 +317,9 @@ class Browser:
                 if isinstance(key, tuple):
                     value += key[1]
                 elif key == "up":
-                    row = (row - 1) % 5
+                    row = row - 1 if row > -len(offers) else 4
                 elif key == "down":
-                    row = (row + 1) % 5
+                    row = row + 1 if row < 4 else -len(offers)
                 elif key == "left":
                     col = ((col // 2 * 2 - 2) if row == 4 else col - 1) % 10
                 elif key == "right":
@@ -313,6 +337,8 @@ class Browser:
                 elif key == "b":
                     return None
                 elif key == "a" and not typed:
+                    if row < 0:
+                        return offers[row][2]
                     if row < 4:
                         value += pages[mode][row][col]
                         if mode == 1 and pages[mode][row][col].isalpha():
@@ -373,38 +399,96 @@ class Browser:
 
     # ------------------------------------------------------------ pages
     OWN_CSS = """<style>
-body{margin:0;padding:18px 26px;font-family:sans-serif;background:#eef1f6;color:#1e2430}
-h2{margin:4px 0 14px;font-size:24px}h4{margin:20px 0 8px;font-size:14px;color:#5a6478;text-transform:uppercase}
-form{display:flex;gap:8px}input[type=search]{flex:1;padding:9px 12px;border:1px solid #b9c2d2;border-radius:8px;font-size:16px}
-input[type=submit]{padding:9px 18px;border:0;border-radius:8px;background:#2b62d9;color:#fff;font-weight:bold;font-size:16px}
-ul{list-style:none;margin:0;padding:0}li{margin:0 0 8px;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(20,30,60,.18)}
-li a,li div{display:block;padding:10px 14px;color:#1c4fbd;font-weight:bold;text-decoration:none}
-li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
+body{margin:0;padding:20px 22px 26px;font-family:sans-serif;background:linear-gradient(#1b2131,#11141d 420px);background-color:#11141d;color:#eef1f7}
+h1{margin:0 0 14px;font-size:25px;letter-spacing:-.5px}h1 span{color:#fa9820}
+h4{margin:22px 0 9px;font-size:12px;color:#8f9ab0;text-transform:uppercase;letter-spacing:1px}
+a{color:#eef1f7;text-decoration:none}small{color:#8f9ab0;font-weight:normal;font-size:12px}
+form{display:flex;gap:8px;margin:0}input[type=search]{flex:1;padding:11px 16px;border:1px solid #46516a;border-radius:22px;font-size:16px;background:#fff;color:#1e2430}
+input[type=submit]{padding:11px 20px;border:0;border-radius:22px;background:#fa9820;color:#20160a;font-weight:bold;font-size:15px}
+ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
+.card{display:flex;gap:12px;align-items:center;padding:10px 13px;background:#232a3b;border:1px solid #303950;border-radius:12px}
+.card b{font-size:14px}.words{flex:1;min-width:0;line-height:1.35}
+.icon{width:36px;height:36px;line-height:36px;border-radius:10px;text-align:center;font-weight:bold;font-size:17px;color:#fff}
+.big{background:#2b3349;border-color:#4a587a}.big b{font-size:16px}.big .icon{width:46px;height:46px;line-height:46px;font-size:22px}
+.bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#fa9820}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:13px}
+.tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:12px 6px;background:#232a3b;border:1px solid #303950;border-radius:12px;text-align:center;font-size:12px;line-height:1.3}
+.tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#3b2c14;border-color:#8a5a17}
+.more{margin-top:20px;text-align:center}.more a{padding:8px 16px;margin:0 4px;border-radius:18px;background:#2b3349;font-size:13px}
+</style>"""
+    TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
+
+    def own_page(self, url):
+        make = {"about:downloads": self.downloads_html, "about:history": self.history_html}.get(url, self.home_html)
+        return Page(url, make())
+
+    @staticmethod
+    def short(text, length):
+        return html.escape(text if len(text) <= length else text[:length - 1].rstrip() + "\u2026")
+
+    def icon(self, url):
+        """A colored letter for a site. Real icons would need a request for each."""
+        name = history.site(url)
+        return '<div class="icon" style="background:%s">%s</div>' % (
+            self.TINTS[sum(name.encode("utf-8")) % len(self.TINTS)], html.escape(name[:1].upper()))
+
+    def card(self, visit, length, kind="", above="", below=""):
+        return '<a class="card %s" href="%s">%s<div class="words">%s<b>%s</b><br><small>%s</small>%s</div></a>' % (
+            kind, html.escape(visit["url"]), self.icon(visit["url"]), above, self.short(visit["title"], length),
+            self.short(history.host(visit["url"]), 40), below)
 
     def home_html(self):
-        rows = "".join('<li><a href="%s">%s<br><small>%s</small></a></li>' % (
-            html.escape(u), html.escape(t), html.escape(u.split("://")[-1].rstrip("/")))
-            for t, u in self.data["bookmarks"])
-        news = ""
+        out = ["<title>Start page</title>", self.OWN_CSS, "<h1>Web <span>Browser</span></h1>"]
         if update.newer(self.data["latest"]):
-            news = ('<ul><li><a href="about:update">Version %s is here<br><small>You have %s. Select this to update.'
-                    "</small></a></li></ul>" % (html.escape(self.data["latest"]), html.escape(update.current())))
-        return ("<title>Start page</title>" + self.OWN_CSS + "<h2>Web Browser</h2>" + news +
-                '<form action="https://html.duckduckgo.com/html/">'
-                '<input type="search" name="q" placeholder="Search the web">'
-                '<input type="submit" value="Search"></form>'
-                "<h4>Bookmarks</h4><ul>" + rows + "</ul>"
-                "<p><small>Y types an address. Start opens the menu. If a site misbehaves, try the simple page "
-                "style, or turning JavaScript off, in the settings. Only download games you own or that are "
-                "free to share.</small></p>")
+            out.append('<a class="card new" href="about:update"><div class="words"><b>Version %s is here</b><br><small>'
+                       "You have %s. Select this to update.</small></div></a>" % (
+                           html.escape(self.data["latest"]), html.escape(update.current())))
+        base, _, field = self.engine_url().partition("?")
+        out.append('<form action="%s"><input type="search" name="%s" placeholder="Search or type an address">'
+                   '<input type="submit" value="Search"></form>' % (html.escape(base), html.escape(field.rstrip("="))))
+        visits = self.past.visits if self.data["history"] else []
+        if visits:
+            last, bar = visits[0], ""
+            if last["place"] > 0.01:
+                bar = '<div class="bar"><div style="width:%d%%"></div></div>' % max(3, last["place"] * 100)
+            out.append("<h4>Continue where you left off</h4>" + self.card(last, 60, "big", below=bar))
+        recent, seen = [], {history.host(v["url"]) for v in visits[:1]}
+        for fresh_site in (True, False):            # different sites first, then more pages of the same
+            for v in visits[1:60]:
+                name = history.host(v["url"])
+                if len(recent) < 4 and v not in recent and (name not in seen or not fresh_site):
+                    seen.add(name)
+                    recent.append(v)
+        if recent:
+            out.append('<h4>Recently visited</h4><div class="two">%s</div>' % "".join(self.card(v, 28) for v in recent))
+        if self.data["bookmarks"]:
+            out.append('<h4>Bookmarks</h4><div class="tiles">%s</div>' % "".join(
+                '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
+        out.append('<div class="more"><a href="about:history">History</a> <a href="about:downloads">Downloads</a></div>')
+        return "".join(out)
+
+    def history_html(self):
+        out, day = ["<title>History</title>", self.OWN_CSS, "<h1>History</h1>"], None
+        today = int((time.time() - time.timezone) // 86400)
+        for v in self.past.visits if self.data["history"] else ():
+            ago = today - int((v["time"] - time.timezone) // 86400)
+            name = "Today" if ago == 0 else "Yesterday" if ago == 1 else "Earlier"
+            if name != day:
+                out.append("<h4>%s</h4>" % name)
+                day = name
+            out.append('<div style="margin:0 0 7px">%s</div>' % self.card(v, 64))
+        if day is None:
+            out.append('<div class="card"><div class="words">%s</div></div>' % (
+                "Nothing yet." if self.data["history"] else "The history is turned off, under Start &gt; Settings."))
+        return "".join(out)
 
     def downloads_html(self):
-        rows = "".join("<li><div>%s<br><small>%s</small></div></li>" % (
+        rows = "".join('<li class="card"><div class="words"><b>%s</b><br><small>%s</small></div></li>' % (
             html.escape(os.path.basename(p)),
             html.escape(os.path.dirname(p) + ("" if os.path.exists(p) else "  (moved or deleted)")))
             for p in reversed(self.data["downloads"]))
-        return "<title>Downloads</title>" + self.OWN_CSS + "<h2>Downloads</h2><ul>%s</ul>" % (
-            rows or "<li><div>Nothing yet.</div></li>")
+        return "<title>Downloads</title>" + self.OWN_CSS + "<h1>Downloads</h1><ul>%s</ul>" % (
+            rows or '<li class="card"><div class="words">Nothing yet.</div></li>')
 
     def go(self, url, data=None, referer=None, hint=None, replace=False):
         """Load an address; downloads go to the save dialog instead."""
@@ -417,13 +501,14 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         if url == "about:update":
             self.update()
             return
+        self.note_place()                       # before the start page lists it
         visit = Visit(url, data, referer)
         self.report_speed()
         self.stats = dict(net.STATS)
         self.times = {"began": time.time()}
         for _ in range(4):                      # meta refresh, bounded
             if url.startswith("about:"):
-                visit.page = Page(url, self.downloads_html() if url == "about:downloads" else self.home_html())
+                visit.page = self.own_page(url)
                 break
             try:
                 runs = self.data["javascript"] and engine.available()
@@ -452,6 +537,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                 visit.page.items = [("img", res.url, visit.page.title, 0, 0, None)]
                 visit.raw = res.raw
                 break
+            if self.turned_away(res.url):
+                return
             visit.page = res.page
             visit.source = res.text if res.script and engine.wanted(res.text) else None
             if res.page.refresh and res.page.refresh != url:
@@ -465,9 +552,56 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     stale.page = None
         if "#" in visit.url:
             visit.goal = visit.url.partition("#")[2]
+        elif data is None and (referer or "").startswith("about:"):
+            known = self.past.find(visit.url)
+            if known and known["place"] > 0.01:
+                visit.goal = known["place"]         # a share of the page, see reach()
+                self.toast = ("Back where you left off", time.time() + 1.8)
         self.open_visit(visit)
+        if visit.data is None and visit.url.startswith("http") and not getattr(visit, "raw", None):
+            self.past.visit(visit.url, visit.page.title)
+            visit.known = visit.url
+
+    def note_place(self):
+        """Remember how far the page on the screen was read."""
+        view, self.noted = self.view, time.time()
+        if not view or not view.page or not getattr(view, "known", None):
+            return
+        if view.goal is None and (self.plain or self.layout.ready):
+            if view.url != view.known and not view.url.startswith(view.known + "#") and view.url.startswith("http"):
+                self.past.visit(view.url.partition("#")[0], view.page.title)    # scripts moved on to another address
+                view.known = view.url.partition("#")[0]
+            room = self.layout.height - self.body
+            self.past.note(view.known, view.page.title, view.scroll / float(room) if room > 0 else 0)
+
+    def reach(self, goal):
+        """Go to a #name, a number of pixels, or a share of the page."""
+        if isinstance(goal, str):
+            self.jump(goal)
+        elif isinstance(goal, float):
+            self.scroll_to(goal * (self.layout.height - self.body))
+        elif goal:
+            self.scroll_to(goal)
+
+    def turned_away(self, url):
+        """Google's robot check needs a bigger browser. Offer the same search elsewhere. True if taken."""
+        parts = urllib.parse.urlsplit(url)
+        if not re.search(r"(^|\.)google\.[a-z.]{2,6}$", parts.hostname or "") or not parts.path.startswith("/sorry"):
+            return False
+        asked = urllib.parse.parse_qs(parts.query).get("continue", [""])[0]
+        words = urllib.parse.parse_qs(urllib.parse.urlsplit(asked).query).get("q", [""])[0].strip()
+        name = self.data["engine"]
+        if self.menu("Google wants a bigger browser",
+                     [("Search with " + name) if words else "Open " + name, "Show Google's page"],
+                     "Google asks this browser to prove that it is not a robot, with a test that does not run here." +
+                     ("\nYour search: " + words if words else "")) != 0:
+            return False
+        self.go(self.engine_url() + urllib.parse.quote_plus(words))
+        return True
 
     def open_visit(self, visit):
+        self.note_place()
+        self.past.save()
         self.generation += 1
         self.times.setdefault("page", time.time())
         self.stop_engine()
@@ -513,10 +647,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         self.plain, self.laid_out = True, None
         self.relayout()
         goal, self.view.goal = self.view.goal, None
-        if isinstance(goal, str):
-            self.jump(goal)
-        elif goal:
-            self.scroll_to(goal)
+        self.reach(goal)
 
     def collect_painter(self):
         """Take over what the renderer finished. True if the screen changed."""
@@ -560,10 +691,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             view.focus = self.find_target(focus)
         if view.goal is not None:
             goal, view.goal = view.goal, None
-            if isinstance(goal, str):
-                self.jump(goal)
-            else:
-                self.scroll_to(goal)
+            self.reach(goal)
         elif was_plain:
             self.scroll_to(share * new.height)
         else:
@@ -722,7 +850,10 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             return True
         if not self.history:
             return False
+        self.note_place()
         visit = self.history.pop()
+        if visit.url.startswith("about:"):
+            visit.page = self.own_page(visit.url)   # what it lists may have changed
         if visit.page is None:
             scroll = visit.scroll
             self.go(visit.url, referer=visit.referer, replace=True)
@@ -1090,9 +1221,17 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                         self.tell_page({"t": "input", "node": f.jsid, "value": f.value})
                         return
         else:
-            text = self.keyboard(f.hint or "Type", f.value, f.kind == "password")
+            searching = f.kind == "search" or f.kind == "text" and f.name.lower() in ("q", "query", "search", "s")
+            home = self.view.url == "about:home"
+            text = self.keyboard(f.hint or "Type", f.value, f.kind == "password", self.suggest if home else
+                                 (lambda typed: self.past.suggest(typed, pages=False)) if searching else None)
             if text is None:
                 return
+            if home:
+                self.open_text(text)
+                return
+            if searching:
+                self.past.search(text)
             f.value = text
             entries = [o for o in f.form.fields if o.kind not in ("hidden", "submit", "image", "checkbox", "radio", "select")]
             if self.engine and f.jsid:
@@ -1113,11 +1252,20 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         url, data = form_request(form, clicked)
         self.go(url, data, referer=self.view.url)
 
+    def engine_url(self):
+        return dict(ENGINES).get(self.data["engine"], ENGINES[0][1])
+
     def address(self):
-        text = self.keyboard("Address or search words", "")
-        if text is None or not text.strip():
+        self.open_text(self.keyboard("Address or search words", suggest=self.suggest))
+
+    def suggest(self, typed):
+        return self.past.suggest(typed, self.data["bookmarks"])
+
+    def open_text(self, text):
+        """Open what was typed: an address, or words to search for."""
+        text = (text or "").strip()
+        if not text:
             return
-        text = text.strip()
         if text.startswith("about:"):
             url = text
         elif "://" in text:
@@ -1125,7 +1273,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         elif " " not in text and ("." in text.split("/")[0] or text.startswith("localhost")):
             url = "https://" + text
         else:
-            url = SEARCH + urllib.parse.quote_plus(text)
+            self.past.search(text)
+            url = self.engine_url() + urllib.parse.quote_plus(text)
         try:
             self.go(url if url.startswith("about:") else clean_url(url), referer=None)
         except (ValueError, UnicodeError):
@@ -1141,7 +1290,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                    ("Reload", lambda: self.go(view.url, view.data, view.referer, replace=True))]
         if web:
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
-        options += [("Downloads", lambda: self.go("about:downloads")),
+        options += [("History", lambda: self.go("about:history")),
+                    ("Downloads", lambda: self.go("about:downloads")),
                     ("Zoom: %d%%" % self.percent(), self.pick_zoom),
                     ("Settings", self.settings),
                     ("Buttons", self.help),
@@ -1159,6 +1309,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                    ("Page style: %s" % ("full" if d["styled"] else "simple text"), self.toggle_styled),
                    ("JavaScript: %s" % ("on" if d["javascript"] else "off"), self.toggle_js),
                    ("Ads and trackers: %s" % ("allowed" if d["ads"] else "skipped"), self.toggle_ads),
+                   ("Search with: %s" % d["engine"], self.pick_engine),
+                   ("History: %s" % ("on" if d["history"] else "off"), self.history_settings),
                    ("Saved website files", self.saved_files)]
         pick = self.menu("Settings", [o[0] for o in options])
         if pick is not None:
@@ -1205,6 +1357,29 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             self.painter.load(self.view.page, self.data["zoom"], self.view.page.scripts or self.view.page.js)
         self.relayout()
         return True
+
+    def pick_engine(self):
+        names = [n for n, _ in ENGINES]
+        pick = self.menu("Search with", names, start=names.index(self.data["engine"]) if self.data["engine"] in names else 0)
+        if pick is not None:
+            self.data["engine"] = names[pick]
+            self.save_data()
+            if self.view.url == "about:home":
+                self.go("about:home", replace=True)
+
+    def history_settings(self):
+        pick = self.menu("History", ["Delete the history now",
+                                     "Keep a history: %s" % ("on" if self.data["history"] else "off")],
+                         "Visited pages, how far you read them, and what you searched for. It stays on this card. Turning it off deletes it.")
+        if pick is None:
+            return
+        self.past.clear()
+        if pick == 1:
+            self.data["history"] = self.past.on = not self.data["history"]
+            self.save_data()
+        self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
+        if self.view.url in ("about:home", "about:history"):
+            self.go(self.view.url, replace=True)
 
     def toggle_pointer(self):
         self.data["pointer"] = not self.data["pointer"]
@@ -1521,6 +1696,9 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                 now = time.time()
                 dirty = self.glide(max(0.0, min(0.05, now - last))) or self.moving() or dirty
                 last = now
+                if now - self.noted > 15:           # these consoles are often just switched off
+                    self.note_place()
+                    self.past.save()
                 if self.collect() or keys or dirty:
                     self.draw_page()
                     self.scr.show()
@@ -1528,6 +1706,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         except Quit:
             pass
         self.report_speed()
+        self.note_place()
+        self.past.save()
         self.stop_engine()
         self.goodbye()
         self.stop_painter()

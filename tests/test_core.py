@@ -13,6 +13,7 @@ import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
+import history  # noqa: E402
 import net  # noqa: E402
 from page import Field, Layout, Page, form_request, resolve  # noqa: E402
 
@@ -145,6 +146,38 @@ def main():
         check("zip cannot escape its folder", sorted(os.path.relpath(d, out) for d in done) ==
               ["disc/game.cue", "evil.gb"] and not os.path.exists(os.path.join(tmp, "evil.gb")), done)
         check("unzip never overwrites", raises(net.FetchError, net.unzip, archive, out))
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        path = os.path.join(tmp, "history.json")
+        past = history.History(path)
+        past.visit("https://en.wikipedia.org/wiki/Game_Boy", "Game Boy - Wikipedia")
+        past.visit("https://gbdev.io/", "gbdev")
+        past.visit("about:home", "Start page")
+        past.note("https://gbdev.io/", "gbdev", 0.5)
+        past.visit("https://en.wikipedia.org/wiki/Game_Boy", "Game Boy - Wikipedia")
+        past.search("game  boy color")
+        past.search("Game Boy Color")
+        past.search("tetris")
+        past.save()
+        past = history.History(path)
+        check("history: newest first, once each", [v["title"] for v in past.visits] == ["Game Boy - Wikipedia", "gbdev"],
+              past.visits)
+        check("history: place in the page", past.find("https://gbdev.io/")["place"] == 0.5)
+        check("history: searches", past.searches == ["tetris", "Game Boy Color"], past.searches)
+        offers = [o[2] for o in past.suggest("ga")]
+        check("suggestions", offers == ["Game Boy Color", "https://en.wikipedia.org/wiki/Game_Boy"], offers)
+        check("no pages in a site's own search", [o[2] for o in past.suggest("g", pages=False)] == ["Game Boy Color"])
+        check("nothing typed: latest searches", [o[2] for o in past.suggest("")] == ["tetris", "Game Boy Color"])
+        check("site names", [history.site("https://%s/" % h) for h in ("en.wikipedia.org", "itch.io", "www.bbc.co.uk")]
+              == ["wikipedia", "itch", "bbc"])
+        for bad in ("", "[]", '{"visits": [{"url": 5}], "searches": []}', '{"visits": 3, "searches": 1}'):
+            with open(path, "w") as fh:
+                fh.write(bad)
+            history.History(path).suggest("a")
+        check("a damaged history file is no problem", True)
+        past.on = False
+        past.visit("https://example.org/", "x")
+        past.search("secret")
+        check("history off", len(past.visits) == 2 and "secret" not in past.searches)
     httpd.shutdown()
     print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall checks passed")
     return 1 if FAILS else 0

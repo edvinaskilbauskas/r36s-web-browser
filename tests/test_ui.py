@@ -168,6 +168,65 @@ def pointer(app, base, play, check, stick, styled):
     check("100% is the usual size", app.percent() == 100 and app.data["zoom"] == was)
 
 
+def recent(app, base, play, check, script):
+    """History, the start page, suggestions, and Google's robot check."""
+    def target(test):
+        return next(n for n, t in enumerate(app.layout.targets) if test(t[0]))
+
+    browser.ENGINES[:] = [("Test", base + "find?q=")]
+    app.go(base)
+    play()
+    app.scroll_to(700)
+    share = app.view.scroll / float(app.layout.height - app.body)
+    app.go("about:home")
+    play()
+    words = " ".join(i[1] for i in app.view.page.items if i[0] == "word")
+    check("start page offers to continue", "Continue where you left off" in words and "Shop" in words, words)
+    check("the place is remembered", abs(app.past.find(base)["place"] - share) < 0.01, (app.past.visits[0], share))
+    app.view.focus = target(lambda t: getattr(t, "url", "") == base)
+    play("a")
+    check("and it opens there", app.view.url == base and abs(app.view.scroll - 700) < 12, (app.view.url, app.view.scroll))
+    app.scroll_to(300)
+    app.go("about:history")
+    play()
+    check("history page", any(getattr(t[0], "url", "") == base for t in app.layout.targets))
+    play("b")
+    check("back from it", app.view.url == base and abs(app.view.scroll - 300) < 12, (app.view.url, app.view.scroll))
+
+    play("y", ("text", "game boy"), "start")
+    check("words are searched for", app.view.url.endswith("/find?q=game+boy"), app.view.url)
+    app.go("about:home")
+    play()
+    app.view.focus = target(lambda t: getattr(t, "kind", "") == "search")
+    play("a", "up", "up", "a")
+    check("an earlier search is offered", app.view.url.endswith("/find?q=game+boy"), app.view.url)
+    app.go("about:home")
+    play()
+    app.view.focus = target(lambda t: getattr(t, "kind", "") == "search")
+    typed = base + "find?box"
+    play("a", *([("text", typed[i:i + 20]) for i in range(0, len(typed), 20)] + ["start"]))
+    check("the search box takes addresses", app.view.url == typed, app.view.url)
+
+    sorry = "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dred%2Bpanda&q=x"
+    script.append("a")
+    check("Google's robot check: search elsewhere", app.turned_away(sorry) and app.view.url.endswith("/find?q=red+panda"),
+          app.view.url)
+    check("only for Google", not app.turned_away("https://google.example.org/sorry/index")
+          and not app.turned_away("https://www.google.com/search?q=a"))
+    play()                                  # the page has to be there before a menu gets keys
+    path = app.past.path
+    kept = os.path.exists(path)
+    script.extend(["a", "a"])
+    app.history_settings()
+    check("history can be deleted", kept and not app.past.visits and not app.past.searches and not os.path.exists(path))
+    play()
+    script.extend(["down", "a", "a"])
+    app.history_settings()
+    app.go(base)
+    play()
+    check("and turned off", not app.past.visits and not os.path.exists(path) and app.load_data()["history"] is False)
+
+
 def main(styled):
     print("--- %s pages" % ("styled" if styled else "simple"))
     httpd = http.server.HTTPServer(("127.0.0.1", 0), Server)
@@ -262,6 +321,7 @@ def main(styled):
     play("b")
     check("back restarts the page", app.view.page.title == "App" and app.engine is not None)
     pointer(app, base, play, check, stick, styled)
+    recent(app, base, play, check, script)
     play("start", "up", "b")
     stick(3, 30000)
     check("right stick", app.inp.stick > 0.8, app.inp.stick)

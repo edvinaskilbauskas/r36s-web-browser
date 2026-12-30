@@ -47,7 +47,7 @@
 | :---: | :---: |
 | <img src="docs/images/wikipedia.png" alt="Wikipedia article about the Game Boy" width="400"><br>Wikipedia | <img src="docs/images/github.png" alt="A GitHub project page" width="400"><br>GitHub |
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
-| <img src="docs/images/start-page.png" alt="Start page with search and bookmarks" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, downloads, zoom, settings and updates" width="400"><br>Menu |
+| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, and recently visited sites" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, history, downloads, zoom, settings and updates" width="400"><br>Menu |
 
 <sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
@@ -89,7 +89,7 @@ The [step by step guide](docs/INSTALL.md) has more detail, and covers removing i
 ## Updates
 
 You need the computer only once. When a new version is out, the start page says so: select
-it, and the browser downloads it from GitHub, checks it and restarts. Bookmarks and settings
+it, and the browser downloads it from GitHub, checks it and restarts. Bookmarks, history and settings
 stay. You can also look yourself, under **Start > Updates**.
 
 A power cut during an update does no harm, and if a new version does not start, the
@@ -113,7 +113,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, downloads, zoom, settings, updates, ... |
+| Start | menu: bookmarks, history, downloads, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on
@@ -133,7 +133,8 @@ browser on a small console, so some things are out of reach:
 
 - **No** video, sound, browser games, file uploads or WebSockets
 - **No** big web apps such as YouTube or Google Docs
-- **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed
+- **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google search
+  is one of them; DuckDuckGo, Bing and Brave can be chosen in the settings
 - Web fonts and animations are not shown, and parts that would stick to the screen scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.

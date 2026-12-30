@@ -1,0 +1,118 @@
+"""Visited pages, with how far they were read, and search words. On the card only."""
+
+import json
+import os
+import time
+import urllib.parse
+
+MAX_VISITS, MAX_SEARCHES = 300, 100
+
+
+def host(url):
+    name = urllib.parse.urlsplit(url).hostname or ""
+    return name[4:] if name.startswith("www.") else name
+
+
+def site(url):
+    """The name people know a site by: wikipedia for en.wikipedia.org."""
+    parts = host(url).split(".")
+    if len(parts) < 2 or parts[-1].isdigit():
+        return parts[0]
+    return parts[-3] if len(parts) > 2 and len(parts[-2]) <= 3 and len(parts[-1]) == 2 else parts[-2]
+
+
+class History:
+    def __init__(self, path):
+        self.path, self.on = path, True
+        self.visits = []        # newest first: {"url", "title", "place": 0 to 1, "time"}
+        self.searches = []      # newest first
+        self.changed = False
+        try:
+            with open(path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            for v in saved["visits"][:MAX_VISITS]:
+                if str(v["url"]).startswith(("http://", "https://")):
+                    self.visits.append({"url": str(v["url"]), "title": str(v["title"]), "time": int(v["time"]),
+                                        "place": min(1.0, max(0.0, float(v["place"])))})
+            self.searches = [str(s) for s in saved["searches"][:MAX_SEARCHES]]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def save(self):
+        if not self.changed:
+            return
+        self.changed = False
+        try:
+            with open(self.path + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump({"visits": self.visits, "searches": self.searches}, fh)
+            os.replace(self.path + ".tmp", self.path)
+        except OSError as exc:
+            print("cannot save the history:", exc)
+
+    def find(self, url):
+        return next((v for v in self.visits if v["url"] == url), None)
+
+    def visit(self, url, title):
+        """A page was opened. It moves to the top, and keeps its place until note() says otherwise."""
+        if not self.on or not url.startswith(("http://", "https://")) or len(url) > 2000:
+            return
+        old = self.find(url)
+        if old:
+            self.visits.remove(old)
+        self.visits.insert(0, {"url": url, "title": title.strip()[:200] or host(url), "time": int(time.time()),
+                               "place": old["place"] if old else 0.0})
+        del self.visits[MAX_VISITS:]
+        self.changed = True
+        self.save()
+
+    def note(self, url, title, place):
+        """How far the page on the screen was read."""
+        entry = self.find(url)
+        if self.on and entry:
+            title, place = title.strip()[:200] or entry["title"], round(min(1.0, max(0.0, place)), 4)
+            if (title, place) != (entry["title"], entry["place"]):
+                entry["title"], entry["place"] = title, place
+                self.changed = True
+
+    def search(self, words):
+        words = " ".join(words.split())
+        if self.on and 0 < len(words) <= 200:
+            self.searches = [words] + [s for s in self.searches if s.lower() != words.lower()][:MAX_SEARCHES - 1]
+            self.changed = True
+            self.save()
+
+    def clear(self):
+        self.visits, self.searches, self.changed = [], [], False
+        for path in (self.path, self.path + ".tmp"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def suggest(self, typed, bookmarks=(), pages=True, limit=3):
+        """What the reader may be about to type: [(shown, side note, value)]."""
+        typed = " ".join(typed.lower().split())
+        found, seen = [], set()
+
+        def add(shown, note, value):
+            if value.lower().rstrip("/") not in seen and value.lower() != typed:
+                seen.add(value.lower().rstrip("/"))
+                found.append((shown, note, value))
+        if not typed:
+            for s in self.searches[:limit]:
+                add(s, "search", s)
+            return found
+        begins = [s for s in self.searches if s.lower().startswith(typed)]
+        for s in begins[:limit - 1 if pages else limit]:
+            add(s, "search", s)
+        if pages:
+            places = [(t, u) for t, u in bookmarks] + [(v["title"], v["url"]) for v in self.visits]
+            for test in (lambda t, u: host(u).startswith(typed) or t.lower().startswith(typed),
+                         lambda t, u: typed in t.lower() or typed in u.lower()):
+                for title, url in places:
+                    if len(found) < limit and test(title, url):
+                        add(title, host(url), url)
+        for s in self.searches:
+            if len(found) < limit and typed in s.lower():
+                add(s, "search", s)
+        return found[:limit]

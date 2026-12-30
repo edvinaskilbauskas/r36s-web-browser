@@ -18,6 +18,9 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
 - Style sheets, scripts and pictures are kept on the card (`ports/webbrowser/cache`), where
   servers allow it, and separately for each site. Pages themselves are not. These files show
   which sites were visited; **Start > Settings > Saved website files** deletes them or turns this off.
+- The history (`ports/webbrowser/history.json`) holds visited addresses, how far they were read, and
+  searches. It stays on the card, unencrypted. Suggestions while typing come only from it and your
+  bookmarks; nothing is sent while you type. **Start > Settings > History** deletes it or turns it off.
 
 This is a hobby project that has not been audited. Do not use it for banking or for
 accounts that matter to you.
