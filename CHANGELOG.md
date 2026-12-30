@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.1.2
+
+- Updates: a clear message when there is no published version, or GitHub is busy
+- Updates: no longer depend on file permissions, which some memory cards refuse
+
 ## 0.1.1
 
 First release.
