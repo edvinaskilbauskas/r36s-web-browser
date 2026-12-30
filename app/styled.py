@@ -1,0 +1,370 @@
+"""Pages with their real styling: the Python side of render/pagehost.
+
+pagehost does the layout and the painting, locked away from files and network.
+This side fetches what it asks for, checks where that comes from, and keeps the
+painted strips. A StyledLayout looks like page.Layout to the rest of the browser.
+"""
+
+import base64
+import os
+import platform
+import queue
+import re
+import shlex
+import struct
+import subprocess
+import threading
+import time
+import urllib.parse
+from collections import OrderedDict
+
+import engine
+import net
+import sdl
+from page import resolve
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STRIP = 212                     # height of one painted strip
+MAX_STRIPS = 14
+MAX_CSS = 3 * 1024 * 1024
+MAX_PICTURES = 160              # per page
+MAX_PIXELS = 48 * 1024 * 1024   # bytes of decoded pictures per page
+
+
+class Cache:
+    """Recently fetched files, by address; shared by all pages."""
+
+    def __init__(self, limit):
+        self.limit, self.size, self.items, self.lock = limit, 0, OrderedDict(), threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            if key in self.items:
+                self.items.move_to_end(key)
+                return self.items[key]
+        return None
+
+    def put(self, key, value):
+        with self.lock:
+            if key in self.items or len(value) > self.limit // 4:
+                return
+            self.items[key] = value
+            self.size += len(value)
+            while self.size > self.limit:
+                self.size -= len(self.items.popitem(last=False)[1])
+
+
+CSS, PICTURES = Cache(6 * 1024 * 1024), Cache(16 * 1024 * 1024)
+
+
+def command():
+    override = os.environ.get("BROWSER_PAGEHOST")
+    if override:
+        return shlex.split(override)
+    path = os.path.join(HERE, "render", "pagehost-" + platform.machine())
+    return [path] if os.path.exists(path) else None
+
+
+class Rect:
+    """Same fields as page.Box, as far as moving around needs them."""
+    __slots__ = ("x", "y", "w", "h")
+
+    def __init__(self, x, y, w, h):
+        self.x, self.y, self.w, self.h = x, y, w, h
+
+
+class StyledLayout:
+    lines = ()
+
+    def __init__(self, page, height, targets, anchors, ready=True):
+        self.ready = ready              # False: a stand-in until pagehost is through
+        self.page, self.height, self.targets, self.anchors = page, height, targets, anchors
+
+
+class Painter:
+    """One visited page. Loads can be repeated, when scripts change the page."""
+
+    def __init__(self, url, screen, body, pictures):
+        self.url, self.scr, self.body, self.pictures = url, screen, body, pictures
+        self.alive = True
+        self.layouts = queue.Queue()        # for the main loop
+        self.painted = queue.Queue()
+        self.jobs = queue.Queue()           # pictures to fetch
+        self.out = queue.Queue()            # bytes for pagehost
+        self.sheets = {}                    # url -> [event, text]
+        self.sheet_lock = threading.Lock()
+        self.pages = {}                     # serial -> Page
+        self.serial = 0
+        self.sent = self.took = 0.0         # time of the last load, and how long it took
+        self.epoch = 0                      # goes up with every new layout
+        self.strips = OrderedDict()         # number -> (texture, h, epoch)
+        self.asked = {}                     # number -> epoch
+        self.asked_pictures = 0
+        self.pixels = 0
+        self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, close_fds=True, cwd="/")
+        threading.Thread(target=self.writer, daemon=True).start()
+        threading.Thread(target=self.reader, daemon=True).start()
+        for _ in range(4):
+            threading.Thread(target=self.fetcher, daemon=True).start()
+
+    # ------------------------------------------------------------ main thread
+    def load(self, page, zoom, scripts):
+        self.serial += 1
+        self.pages[self.serial] = page
+        self.sent = time.time()
+        source = page.styled_html()
+        for tag in re.findall(r"<link\b[^>]{0,1000}>", source[:300000], re.I)[:20]:
+            href = re.search(r"\bhref\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", tag, re.I)
+            if href and re.search(r"\brel\s*=\s*[\"']?stylesheet", tag, re.I) and "print" not in tag:
+                url = resolve(page.base, href.group(1).strip("\"'").replace("&amp;", "&"))
+                if url:                     # all at once, before pagehost asks one by one
+                    threading.Thread(target=self.sheet, args=(url,), daemon=True).start()
+        extra = "noscript{display:none!important}" if scripts else ""
+        self.send(b"L", struct.pack("<Ifff", self.serial, self.scr.w, self.body, zoom / 16.0) +
+                  page.base.encode("utf-8", "replace") + b"\0" + extra.encode() + b"\0" +
+                  source.replace("\0", "").encode("utf-8", "replace"))
+
+    def set_field(self, target, page):
+        self.send(b"V", struct.pack("<ii", page.targets.index(target), int(target.checked)) +
+                  target.value.encode("utf-8", "replace"))
+        self.repaint()
+
+    def repaint(self):
+        self.epoch += 1
+
+    def newest(self):
+        """The latest finished layout, or None."""
+        got = None
+        while True:
+            try:
+                got = self.layouts.get_nowait()
+            except queue.Empty:
+                return got
+
+    def collect(self):
+        """Turn painted strips into textures. True if there were any."""
+        fresh = False
+        while True:
+            try:
+                epoch, y, w, h, pixels = self.painted.get_nowait()
+            except queue.Empty:
+                return fresh
+            n, fresh = y // STRIP, True
+            old = self.strips.pop(n, None)
+            if old:
+                sdl.DestroyTexture(old[0])
+            tex = self.scr.strip(w, h, pixels)
+            if tex:
+                self.strips[n] = (tex, h, epoch)
+            while len(self.strips) > MAX_STRIPS:
+                gone, old = self.strips.popitem(last=False)
+                self.asked.pop(gone, None)
+                sdl.DestroyTexture(old[0])
+
+    def draw(self, top, scroll, height):
+        """Draw what is painted, ask for what is not, then for what comes next."""
+        first, last = scroll // STRIP, (scroll + self.body - 1) // STRIP
+        for n in list(range(first, last + 1)) + [last + 1, first - 1, last + 2]:
+            if n < 0 or n * STRIP >= max(height, self.body):
+                continue
+            strip = self.strips.get(n)
+            if strip:
+                self.strips.move_to_end(n)
+                if first <= n <= last:
+                    self.scr.picture(strip[0], 0, top + n * STRIP - scroll, self.scr.w, strip[1])
+            if (not strip or strip[2] != self.epoch) and self.asked.get(n) != self.epoch:
+                self.asked[n] = self.epoch
+                self.send(b"T", struct.pack("<iii", n * STRIP, self.scr.w, STRIP))
+
+    def complete(self, scroll):
+        return all((self.strips.get(n) or (0, 0, -1))[2] == self.epoch
+                   for n in range(scroll // STRIP, (scroll + self.body - 1) // STRIP + 1))
+
+    def stop(self):
+        self.alive = False
+        try:
+            self.proc.kill()
+        except OSError:
+            pass
+        self.out.put(None)
+        for _ in range(4):
+            self.jobs.put(None)
+        for tex, _, _ in self.strips.values():
+            sdl.DestroyTexture(tex)
+        self.strips.clear()
+
+    # ------------------------------------------------------------ pipes
+    def send(self, kind, body):
+        self.out.put(struct.pack("<I", len(body)) + kind + body)
+
+    def writer(self):
+        while True:
+            data = self.out.get()
+            try:
+                if data is None:
+                    self.proc.stdin.close()
+                    return
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                return
+
+    def reader(self):
+        try:
+            while self.alive:
+                head = self.proc.stdout.read(5)
+                if len(head) < 5:
+                    break
+                size, kind = struct.unpack("<I", head[:4])[0], head[4:]
+                if size > 64 * 1024 * 1024:
+                    break
+                body = self.proc.stdout.read(size)
+                if len(body) < size:
+                    break
+                if kind == b"t":
+                    y, w, h = struct.unpack_from("<iii", body)
+                    if 0 < w <= 4096 and 0 < h <= 4096 and len(body) == 12 + w * h * 4:
+                        self.painted.put((self.epoch, y, w, h, body[12:]))
+                elif kind == b"c":
+                    threading.Thread(target=self.answer_sheet, args=(body,), daemon=True).start()
+                elif kind == b"i":
+                    self.want_picture(body)
+                elif kind == b"l":
+                    self.laid_out(body)
+        except (ValueError, struct.error, UnicodeError) as exc:
+            print("pagehost: bad message:", exc)
+        wanted = not self.alive
+        self.proc.kill()
+        code = self.proc.wait()
+        if not wanted:
+            print("pagehost: stopped by itself, exit status", code)
+        self.alive = False
+
+    def laid_out(self, body):
+        serial, height, count, marked = struct.unpack_from("<IIII", body)
+        page = self.pages.get(serial)
+        if page is None:
+            return
+        for old in [s for s in self.pages if s < serial]:
+            del self.pages[old]
+        if serial == self.serial and self.sent:
+            self.took, self.sent = time.time() - self.sent, 0.0
+            print("styled: %.1f s, %d px high" % (self.took, height))
+        at, targets = 16, []
+        for _ in range(count):
+            n, boxes = struct.unpack_from("<II", body, at)
+            at += 8
+            rects = [Rect(*struct.unpack_from("<ffff", body, at + 16 * i)) for i in range(boxes)]
+            at += 16 * boxes
+            if n < len(page.targets):
+                targets.append((page.targets[n], rects))
+        targets.sort(key=lambda t: (int(t[1][0].y) // 8, t[1][0].x))
+        anchors = {}
+        for _ in range(marked):
+            end = body.index(b"\0", at)
+            name = body[at:end].decode("utf-8", "replace").replace("\1", "\0")
+            anchors.setdefault(name, int(struct.unpack_from("<f", body, end + 1)[0]))
+            at = end + 5
+        self.epoch += 1
+        self.layouts.put(StyledLayout(page, height, targets, anchors))
+
+    # ------------------------------------------------------------ what the page refers to
+    def check(self, url):
+        if engine.private(url) and not engine.private(self.url):
+            raise net.FetchError("blocked: a website may not reach into your home network")
+        return url
+
+    def get(self, url, accept, limit):
+        with net.request(self.check(url), headers={"Accept": accept, "Accept-Encoding": "gzip"},
+                         referer=self.url, timeout=12, cookies=engine.same_site(self.url, url)) as resp:
+            self.check(resp.geturl())
+            return (net.read_limited(resp, limit, lambda: not self.alive),
+                    resp.headers.get("Content-Type") or "", resp.geturl())
+
+    def sheet(self, url):
+        """Text of a style sheet. Several threads may ask; one fetches."""
+        with self.sheet_lock:
+            mine = url not in self.sheets
+            entry = self.sheets.setdefault(url, [threading.Event(), "", url])
+        if not mine:
+            entry[0].wait(15)
+            return entry
+        try:
+            held = CSS.get(url)
+            if held is None:
+                raw, ctype, final = self.get(url, "text/css,*/*;q=0.1", MAX_CSS)
+                if "html" in ctype:
+                    raise net.FetchError("not a style sheet")
+                found = re.match(rb'@charset "([\w-]+)"', raw)
+                try:
+                    held = raw.decode(found.group(1).decode() if found else "utf-8", "replace")
+                except LookupError:
+                    held = raw.decode("utf-8", "replace")
+                held = held.lstrip("\ufeff")
+                CSS.put(url, held)
+                entry[2] = final
+            entry[1] = held
+        except Exception as exc:                # any site, any failure
+            print("style sheet failed:", url[:200], exc)
+        entry[0].set()
+        return entry
+
+    def answer_sheet(self, body):
+        base, _, href = body.decode("utf-8", "replace").partition("\0")
+        text, final = "", base
+        if href.startswith("data:"):
+            text = (data_url(href) or b"").decode("utf-8", "replace")
+        else:
+            url = resolve(base, href)
+            if url and url.startswith("http"):
+                _, text, final = self.sheet(url)
+        self.send(b"C", final.encode("utf-8", "replace") + b"\0" + text.replace("\0", "").encode("utf-8", "replace"))
+
+    def want_picture(self, body):
+        number = struct.unpack_from("<I", body)[0]
+        base, _, src = body[4:].decode("utf-8", "replace").partition("\0")
+        self.asked_pictures += 1
+        if self.asked_pictures <= MAX_PICTURES:
+            self.jobs.put((number, base, src))
+
+    def fetcher(self):
+        while True:
+            job = self.jobs.get()
+            if job is None or not self.alive:
+                return
+            number, base, src = job
+            try:
+                if src.startswith("data:"):
+                    raw = data_url(src)
+                elif not self.pictures:
+                    continue
+                else:
+                    url = resolve(base, src)
+                    raw = url and url.startswith("http") and PICTURES.get(url)
+                    if url and raw is None:
+                        raw = self.get(url, "image/webp,image/svg+xml,image/png,image/jpeg,image/*;q=0.8",
+                                       net.MAX_IMAGE)[0]
+                        PICTURES.put(url, raw)
+                if not raw:
+                    continue
+                head = raw[:2000].lstrip()
+                if head.startswith((b"<svg", b"<?xml", b"<!--", b"<!DOCTYPE svg", b"\xef\xbb\xbf<")) and b"<svg" in raw:
+                    if len(raw) < 1500000:
+                        self.send(b"I", struct.pack("<IIffii", number, 1, 0, 0, 0, 0) + raw.replace(b"\0", b""))
+                    continue
+                got = sdl.decode_image(raw, 960, 2000)
+                if got and self.pixels + len(got[4]) <= MAX_PIXELS:
+                    self.pixels += len(got[4])
+                    self.send(b"I", struct.pack("<IIffii", number, 0, *got[:4]) + got[4])
+            except Exception as exc:            # a missing picture is not worth a dialog
+                print("picture failed:", src[:200], exc)
+
+
+def data_url(url):
+    head, _, data = url.partition(",")
+    raw = urllib.parse.unquote_to_bytes(data)
+    if head.lower().endswith(";base64"):
+        raw = re.sub(rb"[^A-Za-z0-9+/]", b"", raw)
+        return base64.b64decode(raw + b"=" * (-len(raw) % 4))
+    return raw

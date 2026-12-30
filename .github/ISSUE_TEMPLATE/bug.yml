@@ -1,0 +1,31 @@
+name: Something does not work
+description: A crash, a page that breaks, or an installer problem
+labels: [bug]
+body:
+  - type: input
+    id: console
+    attributes:
+      label: Console and system
+      placeholder: R36S, dArkOS (date of the image)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Browser version
+      description: In ports/webbrowser/VERSION on the card
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the page's address if it is about a website.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: log.txt
+      description: From ports/webbrowser on the card. It can contain addresses you visited, so check it first.
+      render: text

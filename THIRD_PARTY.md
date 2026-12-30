@@ -1,0 +1,21 @@
+# Third-party software
+
+The browser itself is under the [MIT license](LICENSE). A release also contains
+these projects, under their own terms:
+
+| Project | Used for | License |
+| --- | --- | --- |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | JavaScript engine | MIT |
+| [linkedom](https://github.com/WebReflection/linkedom) and its dependencies | DOM for page scripts | ISC and others |
+| [core-js](https://github.com/zloirock/core-js) | newer JavaScript features | MIT |
+| [litehtml](https://github.com/litehtml/litehtml), with a [patch](native/pagehost/litehtml.patch) | CSS and layout | BSD 3-Clause |
+| [Gumbo](https://github.com/google/gumbo-parser), as part of litehtml | HTML parser | Apache 2.0 |
+| [nanosvg](https://github.com/memononen/nanosvg) | SVG icons | zlib |
+| [FreeType](https://freetype.org) | drawing text | FreeType License |
+| DejaVu and Liberation fonts | text | [DejaVu](app/fonts/LICENSE-DejaVu.txt), [OFL 1.1](app/fonts/LICENSE-Liberation.txt) |
+
+Full license texts: [app/js/LICENSES.txt](app/js/LICENSES.txt),
+[app/render/LICENSES.txt](app/render/LICENSES.txt) and [app/fonts](app/fonts). They
+are part of every release.
+
+SDL2, SDL2_ttf, SDL2_image and Python are not included; the console's system has them.

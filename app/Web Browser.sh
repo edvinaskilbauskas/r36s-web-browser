@@ -1,0 +1,21 @@
+#!/bin/bash
+#
+# Web Browser launcher for dArkOS / ArkOS handhelds.
+# Goes in <games partition>/ports/, with the app in ports/webbrowser/. A copy in
+# tools/ works too and shows up under Options > Tools.
+#
+HERE="$(cd "$(dirname "$0")" && pwd)"
+for APP_DIR in "$HERE" "$HERE/webbrowser" /roms/ports/webbrowser /roms2/ports/webbrowser; do
+  [ -f "$APP_DIR/browser.py" ] && break
+done
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+if [ -f /opt/inttools/gamecontrollerdb.txt ]; then
+  export SDL_GAMECONTROLLERCONFIG_FILE=/opt/inttools/gamecontrollerdb.txt
+fi
+
+# Anything that goes wrong ends up in log.txt, readable from a PC.
+python3 -u -B "$APP_DIR/browser.py" > "$APP_DIR/log.txt" 2>&1
+RET=$?
+printf "\033c" 2>/dev/null > /dev/tty1
+exit $RET

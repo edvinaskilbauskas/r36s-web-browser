@@ -1,0 +1,70 @@
+# Development
+
+## Run it on a PC
+
+You need Linux, Python 3.7 or newer and SDL2:
+
+```bash
+sudo apt install libsdl2-2.0-0 libsdl2-ttf-2.0-0 libsdl2-image-2.0-0
+make run
+```
+
+The helpers for JavaScript and CSS are not in git. `make run` uses them if they are
+there, and shows simple text pages if not. Build them once with `make build` (needs
+`git`, `curl`, `npm` and Python with `pip`; takes a few minutes). It covers your PC and
+the console, with no other toolchain needed.
+
+Keys: arrows, Enter (A), Esc (B), F1 (Start), F2 (Y), F3 (X), F4 (Select), Page Up/Down.
+
+## Commands
+
+| | |
+| --- | --- |
+| `make build` | build the helpers into `app/` |
+| `make test` | all tests, on an invisible screen (`make -j5 test` runs them side by side) |
+| `make package` | the release zip, in `dist/` |
+| `make run` | start the browser in a window |
+| `scripts/screenshot.py URL 8 out.png` | a screenshot at the console's resolution |
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    B["browser.py<br>screens, menus, downloads"] --> N["net.py<br>requests, cookies, zips"]
+    B --> E["engine.py<br>rules for scripts"]
+    B --> S["styled.py<br>CSS pages"]
+    B --> P["page.py<br>simple text pages"]
+    B --> D["sdl.py<br>SDL2 through ctypes"]
+    E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.js"]
+    S <-->|pipe| R["pagehost (sandboxed)<br>litehtml + FreeType"]
+```
+
+| | |
+| --- | --- |
+| `app/` | what goes on the card: Python, fonts, and the built helpers |
+| `native/jshost/` | the JavaScript process and the DOM it offers to pages |
+| `native/pagehost/` | the layout and painting process |
+| `native/sandbox.h` | takes away both processes' rights at start |
+| `tests/` | see below |
+
+Pages are painted in strips as you scroll, so memory use does not grow with page length.
+If a helper is missing or fails, the browser carries on without it.
+
+## Tests
+
+| | |
+| --- | --- |
+| `test_core.py` | HTML parsing, network rules, downloads, unzipping |
+| `test_scripts.py` | JavaScript, DOM, same-origin policy, the sandbox |
+| `test_render.py` | CSS layout and painting, the sandbox |
+| `test_ui.py` | the whole app, driven with gamepad events; `--simple` for the text view |
+| `test_install.sh` | the installers, against a made-up card |
+
+They use local servers only, never the internet.
+
+## Releasing
+
+1. Set the number in `VERSION` and describe the changes in `CHANGELOG.md`.
+2. `git tag v1.2.3 && git push origin v1.2.3`
+
+GitHub Actions builds, tests and publishes the release. The installers always fetch the latest one.

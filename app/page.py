@@ -1,0 +1,615 @@
+"""HTML -> flat list of things to draw, and the layout of that list.
+
+No SDL in here, so it can be tested on any machine. Python 3.7 compatible,
+because older ArkOS images ship 3.7.
+"""
+
+import html
+import re
+import urllib.parse
+from html.parser import HTMLParser
+
+SKIP = {"script", "style", "template", "svg", "iframe", "object", "video",
+        "audio", "canvas", "math", "datalist"}
+# Containers whose end tag is not optional, so hiding them cannot swallow the page.
+HIDEABLE = {"div", "span", "section", "form", "ul", "ol", "nav", "table", "a",
+            "button", "label", "aside", "dialog", "header", "footer"}
+BLOCK = {"address", "article", "aside", "blockquote", "center", "dd", "details",
+         "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+         "header", "hr", "main", "nav", "ol", "p", "pre", "section", "summary",
+         "table", "tr", "ul", "li", "h1", "h2", "h3", "h4", "h5", "h6"}
+GAPS = {"p": 10, "h1": 14, "h2": 14, "h3": 12, "h4": 10, "h5": 10, "h6": 10,
+        "ul": 6, "ol": 6, "dl": 6, "table": 6, "blockquote": 8, "pre": 8,
+        "figure": 8, "hr": 6, "article": 8}
+HEADS = {"h1": 3, "h2": 2, "h3": 1, "h4": 1, "h5": 0, "h6": 0}
+# Zero-width characters, and the private range that icon fonts use.
+INVISIBLE = re.compile("[\u200b-\u200f\u00ad\ufeff\ufe0f\ue000-\uf8ff]")
+VOID = {"img", "br", "hr", "input", "wbr", "source", "area", "col", "base", "link", "meta"}
+SPACE = re.compile(r"[ \t\r\n\f]+")
+
+
+class Style:
+    __slots__ = ("size", "bold", "kind", "link")
+
+    def __init__(self, size=0, bold=False, kind="text", link=None):
+        self.size, self.bold, self.kind, self.link = size, bold, kind, link
+
+    def key(self):
+        return (self.size, self.bold, self.kind, self.link)
+
+
+class Link:
+    def __init__(self, url, download=None, jsid=0):
+        self.url, self.download, self.jsid = url, download, jsid
+
+
+class Form:
+    def __init__(self, action, method):
+        self.action, self.method, self.fields = action, method, []
+
+
+class Field:
+    def __init__(self, form, kind, name, value):
+        self.form, self.kind, self.name, self.value = form, kind, name, value
+        self.default = value
+        self.checked = self.was_checked = False
+        self.jsid = 0
+        self.options = []      # [(label, value)]
+
+    def label(self):
+        if self.kind in ("submit", "button", "image"):
+            return self.value or "Submit"
+        if self.kind == "checkbox":
+            return "[x]" if self.checked else "[  ]"
+        if self.kind == "radio":
+            return "(o)" if self.checked else "(  )"
+        if self.kind == "select":
+            for text, value in self.options:
+                if value == self.value:
+                    return text + "  v"
+            return "choose  v"
+        if self.kind == "password":
+            return "*" * len(self.value) or " "
+        return self.value or " "
+
+
+def clean_url(url):
+    """Percent-encode what servers will not accept raw; keep what is encoded."""
+    parts = urllib.parse.urlsplit(url.strip())
+    host = parts.hostname or ""
+    try:
+        host.encode("ascii")
+        netloc = parts.netloc
+    except UnicodeEncodeError:
+        netloc = host.encode("idna").decode("ascii")
+        if parts.port:
+            netloc += ":%d" % parts.port
+    safe = "%/:=&?~+!$,;'@()*[]"
+    return urllib.parse.urlunsplit((parts.scheme, netloc,
+                                    urllib.parse.quote(parts.path, safe=safe),
+                                    urllib.parse.quote(parts.query, safe=safe),
+                                    parts.fragment))
+
+
+def resolve(base, href):
+    """Absolute http(s)/about URL for a link, or None if we cannot follow it."""
+    try:
+        url = urllib.parse.urljoin(base, SPACE.sub(" ", href).strip())
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme == "about":
+            # Web pages may not reach the browser's own pages.
+            return url if base.startswith("about:") else None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        # DuckDuckGo wraps results in a redirect; go straight there.
+        if parts.hostname.endswith("duckduckgo.com") and parts.path == "/l/":
+            target = urllib.parse.parse_qs(parts.query).get("uddg")
+            if target and target[0].startswith(("http://", "https://")):
+                url = target[0]
+        return clean_url(url)
+    except ValueError:
+        return None
+
+
+class Page(HTMLParser):
+    """Parses into self.items: tuples whose first element is the kind.
+
+    ("word", text, style, space_before)  ("br",)  ("nl",)  ("gap", px)  ("indent", n)
+    ("hr",)  ("img", url, alt, w, h, link)  ("field", Field)  ("anchor", id)
+    """
+
+    def __init__(self, url, source="", js=False, scripts=False):
+        HTMLParser.__init__(self, convert_charrefs=True)
+        self.scripts = scripts  # they will run, so <noscript> does not apply
+        self.html = ""
+        self.targets = []       # every Link and Field, in reading order
+        self._marks = []        # (line, column, tag, text to insert) for styled_html
+        self.url = self.base = url
+        self.title = ""
+        self.items = []
+        self.refresh = None
+        self.js = js            # content comes from our own dom.js, with node ids
+        self._taps = []         # [tag, depth] of open clickable elements
+        self._styles = []
+        self._style = Style()
+        self._space = False
+        self._skip = None       # (tag, depth)
+        self._pre = 0
+        self._lists = []
+        self._mark = None
+        self._form = None
+        self._select = None
+        self._option = None
+        self._textarea = None
+        self._button = None
+        self._in_title = False
+        self._cells = 0
+        if source:
+            self.feed(source)
+            self.close()
+        self.title = SPACE.sub(" ", self.title).strip()
+
+    def feed(self, data):
+        self.html += data
+        HTMLParser.feed(self, data)
+
+    def styled_html(self):
+        """The source, with data-t="n" on whatever self.targets[n] stands for."""
+        starts, at = [0], self.html.find("\n")
+        while at >= 0:
+            starts.append(at + 1)
+            at = self.html.find("\n", at + 1)
+        out, done = [], 0
+        for line, column, tag, extra in self._marks:
+            at = starts[line - 1] + column + 1 + len(tag)
+            if at < done or self.html[at - len(tag):at].lower() != tag:
+                continue
+            out += [self.html[done:at], extra]
+            done = at
+        return "".join(out) + self.html[done:]
+
+    # -- helpers
+    def _target(self, tag, target):
+        self._marks.append(self.getpos() + (tag, ' data-t="%d"' % len(self.targets)))
+        self.targets.append(target)
+        return target
+
+    def _break(self, gap=0):
+        self._space = False
+        if not self.items or self.items[-1] is self._mark:     # keep a bullet with its text
+            return
+        if gap:
+            if self.items[-1][0] == "gap":
+                self.items[-1] = ("gap", max(gap, self.items[-1][1]))
+            else:
+                self.items.append(("gap", gap))
+        elif self.items[-1][0] not in ("nl", "br", "gap"):
+            self.items.append(("nl",))
+
+    def _push(self, tag, **changes):
+        self._styles.append((tag, self._style))
+        s = self._style
+        new = Style(s.size, s.bold, s.kind, s.link)
+        for key, value in changes.items():
+            setattr(new, key, value)
+        self._style = new
+
+    def _pop(self, tag):
+        for i in range(len(self._styles) - 1, -1, -1):
+            if self._styles[i][0] == tag:
+                self._style = self._styles[i][1]
+                del self._styles[i:]
+                return
+
+    # -- parser callbacks
+    def handle_startendtag(self, tag, attrs):
+        if tag not in SKIP:             # <svg/> has no end tag to wait for
+            self.handle_starttag(tag, attrs)
+
+    def handle_starttag(self, tag, attrs):
+        if self._skip:
+            if tag == self._skip[0]:
+                self._skip = (tag, self._skip[1] + 1)
+            return
+        a = {k: (v or "") for k, v in attrs}
+        jsid = int(a.get("data-jsid") or 0) if self.js else 0
+        if self._taps and tag == self._taps[-1][0] and tag not in VOID:
+            self._taps[-1][1] += 1
+        if tag in SKIP or tag == "noscript" and self.scripts:
+            self._skip = (tag, 1)
+            return
+        if tag in HIDEABLE and ("hidden" in a or re.search(
+                r"display\s*:\s*none", a.get("style", ""), re.I)):
+            self._skip = (tag, 1)
+            return
+        if a.get("id") or (tag == "a" and a.get("name")):
+            self.items.append(("anchor", a.get("id") or a["name"]))
+
+        if tag == "main" or tag == "h1":
+            self.items.append(("anchor", "\0" + tag))
+
+        if tag == "title" and not self.title:
+            self._in_title = True
+        elif tag == "base" and a.get("href"):
+            self.base = resolve(self.url, a["href"]) or self.base
+        elif tag == "meta" and a.get("http-equiv", "").lower() == "refresh":
+            m = re.match(r"\s*(\d+)\s*[;,]\s*url\s*=\s*['\"]?([^'\"]+)", a.get("content", ""), re.I)
+            if m and int(m.group(1)) <= 10:
+                self.refresh = resolve(self.base, m.group(2))
+        elif tag == "br":
+            self.items.append(("br",))
+            self._space = False
+        elif tag == "hr":
+            self._break(6)
+            self.items.append(("hr",))
+            self._break(6)
+        elif tag == "a":
+            self._pop("a")
+            url = resolve(self.base, a["href"]) if a.get("href") else None
+            if url or jsid:
+                self._push("a", link=self._target("a", Link(url, a.get("download") if "download" in a else None, jsid)))
+            else:
+                self._push("a")
+        elif tag == "img":
+            self._image(a, self._target("img", Link(None, None, jsid)) if jsid else None)
+        elif tag in ("input", "select", "textarea", "button"):
+            self._control(tag, a)
+        elif tag == "option" and self._select:
+            self._end_option()
+            self._option = ["", a.get("value"), "selected" in a]
+        elif tag in ("b", "strong", "th"):
+            self._push(tag, bold=True)
+        elif tag in ("small", "sub", "sup"):
+            self._push(tag, size=-1)
+        elif tag in ("i", "em", "cite", "code", "kbd", "samp", "tt"):
+            self._push(tag, kind="accent")
+        if tag in ("td", "th"):
+            if self._cells:
+                self._space = True
+                self._word("|", Style(kind="dim"))
+                self._space = True
+            self._cells += 1
+
+        if jsid and "data-jsclick" in a and tag not in VOID and tag != "a":
+            if tag in BLOCK:
+                self._break(GAPS.get(tag, 0))
+            self._push("\0tap", link=self._target(tag, Link(None, None, jsid)))
+            self._taps.append([tag, 1])
+        if tag in BLOCK and tag != "hr":
+            self._break(GAPS.get(tag, 0))
+            if tag in HEADS:
+                self._push(tag, size=HEADS[tag], bold=True, kind="head")
+            elif tag in ("ul", "ol"):
+                self._lists.append([tag, 0])
+                self.items.append(("indent", 1))
+            elif tag in ("blockquote", "dd"):
+                self.items.append(("indent", 1))
+            elif tag == "li":
+                mark = "\u2022"
+                if self._lists:
+                    self._lists[-1][1] += 1
+                    if self._lists[-1][0] == "ol":
+                        mark = "%d." % self._lists[-1][1]
+                self._word(mark, Style(kind="dim"))
+                self._mark = self.items[-1]
+                self._space = True
+            elif tag == "pre":
+                self._pre += 1
+            elif tag == "tr":
+                self._cells = 0
+            elif tag == "form":
+                method = "POST" if a.get("method", "").lower() == "post" else "GET"
+                action = resolve(self.base, a.get("action") or self.url)
+                self._form = Form(action, method)
+
+    def handle_endtag(self, tag):
+        if self._skip:
+            if tag == self._skip[0]:
+                depth = self._skip[1] - 1
+                self._skip = (tag, depth) if depth else None
+            return
+        if self._taps and tag == self._taps[-1][0]:
+            self._taps[-1][1] -= 1
+            if not self._taps[-1][1]:
+                self._taps.pop()
+                self._pop("\0tap")
+        if tag == "title":
+            self._in_title = False
+        elif tag == "option":
+            self._end_option()
+        elif tag == "select" and self._select:
+            self._end_option()
+            if not self._select.value and self._select.options:
+                self._select.value = self._select.options[0][1]
+            self._select.default = self._select.value
+            self._select = None
+        elif tag == "textarea" and self._textarea:
+            self._textarea.default = self._textarea.value
+            self._textarea = None
+        elif tag == "button" and self._button:
+            field, self._button = self._button, None
+            field.value = SPACE.sub(" ", field.value).strip() or field.default or "Button"
+        elif tag in ("a", "b", "strong", "th", "small", "sub", "sup", "i", "em",
+                     "cite", "code", "kbd", "samp", "tt"):
+            self._pop(tag)
+        if tag in BLOCK and tag != "hr":
+            if tag in HEADS:
+                self._pop(tag)
+            elif tag in ("ul", "ol") and self._lists:
+                self._lists.pop()
+                self.items.append(("indent", -1))
+            elif tag in ("blockquote", "dd"):
+                self.items.append(("indent", -1))
+            elif tag == "pre":
+                self._pre = max(0, self._pre - 1)
+            elif tag == "form":
+                self._form = None
+            self._break(GAPS.get(tag, 0))
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._in_title:
+            self.title += data
+        elif self._option is not None:
+            self._option[0] += data
+        elif self._select:
+            return
+        elif self._textarea:
+            self._textarea.value += data
+        elif self._button:
+            self._button.value += data
+        elif self._pre:
+            for i, line in enumerate(data.replace("\r", "").split("\n")):
+                if i:
+                    self.items.append(("br",))
+                if line:
+                    self.items.append(("word", line.expandtabs(4), self._style, False))
+        else:
+            parts = SPACE.split(data)
+            for i, word in enumerate(parts):
+                if i:
+                    self._space = True
+                if word:
+                    self._word(word, self._style)
+
+    def _word(self, word, style):
+        word = INVISIBLE.sub("", word)
+        if not word:
+            return
+        last = self.items[-1] if self.items else None
+        if last and last[0] == "word" and last[2].link and style.link and last[2].link is not style.link:
+            self._space = True          # menus rely on CSS to keep links apart
+        self.items.append(("word", word, style, self._space))
+        self._space = False
+
+    def _image(self, a, link=None):
+        src = a.get("src", "")
+        if not src or src.startswith("data:"):
+            src = a.get("data-src") or a.get("data-lazy_src") or a.get("data-original") or ""
+            if src:
+                self._marks.append(self.getpos() + ("img", ' src="%s"' % html.escape(src)))
+        url = resolve(self.base, src) if src else None
+
+        def number(name):
+            m = re.match(r"\d+", a.get(name, ""))
+            return int(m.group()) if m else 0
+        w, h = number("width"), number("height")
+        if (w and w < 4) or (h and h < 4):      # tracking pixels, spacers
+            return
+        alt = SPACE.sub(" ", a.get("alt", "")).strip()
+        if url or alt:
+            self.items.append(("img", url, alt, w, h, link or self._style.link))
+            self._space = False
+
+    def _control(self, tag, a):
+        kind = {"input": a.get("type", "text").lower(), "select": "select",
+                "textarea": "textarea",
+                "button": a.get("type", "submit").lower() or "submit"}[tag]
+        if self.js and kind in ("button", "reset"):
+            kind = "submit"             # the page's script decides what it does
+        if kind in ("file", "reset") or (kind == "button"):
+            if tag == "button":
+                self._skip = (tag, 1)
+            return
+        form = self._form
+        if form is None:
+            form = Form(resolve(self.base, self.url), "GET")
+        field = Field(form, kind, a.get("name", ""), a.get("value", ""))
+        field.jsid = int(a.get("data-jsid") or 0) if self.js else 0
+        field.submit_value = a.get("value", "")
+        field.hint = a.get("placeholder") or a.get("aria-label") or a.get("title") or a.get("name", "")
+        if kind in ("checkbox", "radio"):
+            field.value = a.get("value", "on")
+            field.checked = field.was_checked = "checked" in a
+        elif kind == "image":
+            field.value = a.get("alt") or "Submit"
+        elif kind == "submit" and tag == "input":
+            field.value = a.get("value") or "Submit"
+        elif tag == "button":
+            field.value = ""
+            field.default = a.get("title") or a.get("aria-label") or ""
+            self._button = field
+        form.fields.append(field)
+        if tag == "select":
+            self._select = field
+            field.value = ""
+        elif tag == "textarea":
+            self._textarea = field
+        if kind != "hidden":
+            self._target(tag, field)
+            self.items.append(("field", field))
+            self._space = True
+
+    def _end_option(self):
+        if self._option is None or not self._select:
+            return
+        text, value, selected = self._option
+        self._option = None
+        text = SPACE.sub(" ", text).strip()
+        self._select.options.append((text, text if value is None else value))
+        if selected:
+            self._select.value = self._select.options[-1][1]
+
+
+def form_request(form, clicked=None):
+    """(url, post_body_or_None) for submitting a form."""
+    pairs = []
+    for f in form.fields:
+        if not f.name:
+            continue
+        if f.kind in ("checkbox", "radio") and not f.checked:
+            continue
+        if f.kind in ("submit", "image"):
+            if f is clicked:
+                pairs.append((f.name, f.submit_value))
+            continue
+        pairs.append((f.name, f.value))
+    body = urllib.parse.urlencode(pairs)
+    if form.method == "POST":
+        return form.action, body.encode("ascii")
+    parts = urllib.parse.urlsplit(form.action)
+    return urllib.parse.urlunsplit(parts[:3] + (body, "")), None
+
+
+class Box:
+    __slots__ = ("x", "y", "w", "h", "kind", "data", "style", "focus", "item")
+
+    def __init__(self, x, w, h, kind, data, style=None, focus=None, item=0):
+        self.x, self.y, self.w, self.h = x, 0, w, h
+        self.kind, self.data, self.style, self.focus, self.item = kind, data, style, focus, item
+
+
+class Layout:
+    """Places a Page's items in lines `width` pixels wide.
+
+    measure(text, size, bold) -> (w, h);  image_size(url) -> (w, h) or None
+    """
+
+    def __init__(self, page, width, measure, image_size, margin=10):
+        self.lines = []         # [(top, height, [Box])]
+        self.targets = []       # [(Link or Field, [Box])], in reading order
+        self.anchors = {}
+        self.height = 0
+        self._index = {}
+        self._y = 8
+        left = margin
+        right = width - margin
+        self._line = []
+        x = left
+        blank = 0           # empty space already above the next line
+        _, base_h = measure("Ag", 0, False)
+
+        def flush(min_h=0):
+            nonlocal x, blank
+            if self._line:
+                blank = 0
+                h = max(b.h for b in self._line) + 3
+                for b in self._line:
+                    b.y = self._y + h - 3 - b.h
+                self.lines.append((self._y, h, self._line))
+                self._y += h
+                self._line = []
+            elif blank + min_h <= base_h * 2:
+                self._y += min_h
+                blank += min_h
+            x = left
+
+        depth = 0
+        for n, item in enumerate(page.items):
+            kind = item[0]
+            if kind == "word":
+                _, text, style, space = item
+                w, h = measure(text, style.size, style.bold)
+                gap = measure(" ", style.size, style.bold)[0] if space and self._line else 0
+                if x + gap + w > right and self._line:
+                    flush()
+                    gap = 0
+                while w > right - x:            # longer than a whole line
+                    cut = max(1, int(len(text) * (right - x) / w))
+                    while cut > 1 and measure(text[:cut], style.size, style.bold)[0] > right - x:
+                        cut -= 1
+                    if cut >= len(text):
+                        break
+                    head, text = text[:cut], text[cut:]
+                    self._add(Box(x, right - x, h, "text", head, style, style.link, n))
+                    flush()
+                    w, h = measure(text, style.size, style.bold)
+                last = self._line[-1] if self._line else None
+                if last and last.kind == "text" and last.style.key() == style.key():
+                    last.data += (" " if gap else "") + text      # one run, one texture
+                    last.w += gap + w
+                else:
+                    self._add(Box(x + gap, w, h, "text", text, style, style.link, n))
+                x += gap + w
+            elif kind == "br":
+                flush(base_h)
+            elif kind == "nl":
+                flush()
+            elif kind == "gap":
+                flush()
+                if item[1] > blank:         # neighbouring gaps overlap, as in CSS
+                    self._y += item[1] - blank
+                    blank = item[1]
+            elif kind == "indent":
+                flush()
+                depth = max(0, depth + item[1])
+                left = margin + 18 * min(depth, 6)
+                x = left
+            elif kind == "hr":
+                flush()
+                self._add(Box(left, right - left, 2, "hr", None, item=n))
+                flush()
+            elif kind == "anchor":
+                self.anchors.setdefault(item[1], self._y)
+            elif kind == "img":
+                _, url, alt, w, h, link = item
+                size = image_size(url) if url else False
+                if size is False:               # failed, or nothing to load
+                    if alt:
+                        style = Style(-1, False, "dim" if not link else "text", link)
+                        tw, th = measure(alt, -1, False)
+                        while tw > right - left and len(alt) > 4:
+                            alt = alt[:-4].rstrip(".") + "..."
+                            tw, th = measure(alt, -1, False)
+                        if x + tw > right:
+                            flush()
+                        self._add(Box(x, tw, th, "text", alt, style, link, n))
+                        x += tw + 6
+                    continue
+                if size and not (w and h):
+                    w, h = size
+                known = bool(w and h)
+                w, h = (w, h) if known else (64, 40)
+                scale = min(1.0, float(right - left) / w, 360.0 / h)
+                w, h = max(1, int(w * scale)), max(1, int(h * scale))
+                if x + w > right and self._line:
+                    flush()
+                self._add(Box(x, w, h, "img", (url, alt), None, link, n))
+                x += w + 4
+            elif kind == "field":
+                field = item[1]
+                tw, th = measure(field.label(), 0, False)
+                if field.kind in ("checkbox", "radio"):
+                    w = tw + 6
+                elif field.kind in ("submit", "image", "select"):
+                    w = tw + 20
+                else:
+                    w = 260
+                w = min(w, right - left)
+                if x + 6 + w > right and self._line:
+                    flush()
+                x += 6 if self._line else 0
+                self._add(Box(x, w, th + 8, "field", field, None, field, n))
+                x += w + 6
+        flush()
+        self.height = self._y + 12
+
+    def _add(self, box):
+        self._line.append(box)
+        if box.focus is not None:
+            key = id(box.focus)
+            if key not in self._index:
+                self._index[key] = len(self.targets)
+                self.targets.append((box.focus, []))
+            self.targets[self._index[key]][1].append(box)

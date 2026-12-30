@@ -1,0 +1,75 @@
+--- a/src/css_properties.cpp	2026-12-30 16:30:11.604253746 +0200
++++ b/src/css_properties.cpp	2026-12-30 16:30:30.568130932 +0200
+@@ -63,6 +63,21 @@
+     };
+     m_overflow_x = compute_overflow(overflow_x, overflow_y);
+     m_overflow_y = compute_overflow(overflow_y, overflow_x);
++
++    // dArkOS browser: the page is one long picture that scrolls as a whole. Nothing stays put
++    // while scrolling, and areas that would scroll on their own are laid out in full instead.
++    if(m_el_position == element_position_fixed)
++    {
++        m_el_position = element_position_absolute;
++    }
++    const bool unrolled = is_one_of(overflow_y, overflow_auto, overflow_scroll) ||
++                          (overflow_y == overflow_hidden && is_one_of(el->tag(), _html_, _body_));
++    m_unrolled          = unrolled;
++    if(unrolled)
++    {
++        m_overflow_x = is_one_of(m_overflow_x, overflow_auto, overflow_scroll) ? overflow_visible : m_overflow_x;
++        m_overflow_y = overflow_visible;
++    }
+     m_text_align =
+         static_cast<text_align>(el->get_property<int>(_text_align_, true, text_align_start, offset(m_text_align)));
+     m_text_overflow = static_cast<text_overflow>(
+@@ -282,6 +297,11 @@
+     m_css_max_height = el->get_property<css_length>(_max_height_, false, none, offset(m_css_max_height));
+ 
+     doc->cvt_units(m_css_width, m_font_metrics, 0_px);
++    if(unrolled)
++    {
++        m_css_height     = _auto;
++        m_css_max_height = none;
++    }
+     doc->cvt_units(m_css_height, m_font_metrics, 0_px);
+ 
+     doc->cvt_units(m_css_min_width, m_font_metrics, 0_px);
+--- a/src/element.cpp	2026-12-30 16:30:11.609933217 +0200
++++ b/src/element.cpp	2026-12-30 16:30:23.797597389 +0200
+@@ -1134,7 +1134,7 @@
+            m_css->get_display() == display_table_caption || is_root() || m_css->get_float() != float_none ||
+            m_css->get_position() == element_position_absolute || m_css->get_position() == element_position_fixed ||
+            (is_block_box() &&
+-            (is_scrollable_overflow(m_css->get_overflow_x()) || is_scrollable_overflow(m_css->get_overflow_y()))))
++            (m_css->is_unrolled() || is_scrollable_overflow(m_css->get_overflow_x()) || is_scrollable_overflow(m_css->get_overflow_y()))))
+         {
+             return true;
+         }
+--- a/include/litehtml/css_properties.h	2026-12-30 16:30:11.600616497 +0200
++++ b/include/litehtml/css_properties.h	2026-12-30 16:30:30.567782365 +0200
+@@ -43,6 +43,7 @@
+         css_direction    m_direction   = css_direction_ltr;
+         text_align       m_text_align    = text_align_start;
+         text_overflow    m_text_overflow = text_overflow_clip;
++        bool             m_unrolled    = false; // dArkOS browser: overflow-y was auto or scroll
+         overflow         m_overflow_x  = overflow_visible;
+         overflow         m_overflow_y  = overflow_visible;
+         white_space      m_white_space   = white_space_normal;
+@@ -183,6 +184,7 @@
+         void      snap_border_width(css_length& width, const std::shared_ptr<document>& doc);
+ 
+       public:
++        bool is_unrolled() const { return m_unrolled; }
+         void compute(const html_tag* el, const std::shared_ptr<document>& doc);
+ 
+         std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
+--- a/include/litehtml/element.h	2026-12-30 16:30:11.602329862 +0200
++++ b/include/litehtml/element.h	2026-12-30 16:30:11.650196989 +0200
+@@ -62,6 +62,7 @@
+         virtual ~element() = default;
+ 
+         const css_properties& css() const;
++        const std::vector<std::weak_ptr<render_item>>& renders() const { return m_renders; }
+         css_properties&       css();
+ 
+         bool in_normal_flow() const;

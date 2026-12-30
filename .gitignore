@@ -1,0 +1,16 @@
+# built by native/build.sh and scripts/package.sh
+/build/
+/dist/
+/app/js/dom.js
+/app/js/jshost-*
+/app/render/pagehost-*
+
+# written by the browser itself
+/app/data.json
+/app/data.json.tmp
+/app/log.txt
+
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store

@@ -1,0 +1,15 @@
+# Troubleshooting
+
+`ports/webbrowser/log.txt` on the card has the details of the last run.
+
+| Problem | What to do |
+| --- | --- |
+| **The installer finds no card** | Open the EASYROMS drive in your file manager first. If it still fails, [name the drive yourself](INSTALL.md#options). |
+| **The card cannot be written to** | Check the lock switch on the adapter. Otherwise the file system is probably damaged: copy your saves to the computer first, then repair it (Windows: drive Properties > Tools > Check; macOS: Disk Utility > First Aid; Linux: `fsck.exfat` on the unmounted partition). |
+| **Not in the Ports menu** | Check that `ports/Web Browser.sh` is directly in `ports`, on the card your games are on. Then restart the console. It is not listed inside PortMaster, which is a separate shop. |
+| **It starts and closes again** | Look at `log.txt`, and open an issue with it. |
+| **Every secure site fails** | The console has no clock battery, so the date may be wrong right after a start. Wait a minute with Wi-Fi connected, or set the time in Options. |
+| **A site is slow or looks broken** | In the menu (Start), set **Page style** to simple text, or turn **JavaScript** off. |
+| **"Please allow ads" or "failed to load"** | Set **Ads and trackers** to allowed. Such a site may still need a bigger browser. |
+| **"Are you human" check** | These need a full desktop browser. Download the file on a computer instead. |
+| **A downloaded game is not listed** | Let the browser restart the game list when you leave, or restart the console. |

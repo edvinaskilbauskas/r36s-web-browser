@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Parser, layout and download tests. No screen, no SDL, only localhost.
+
+Run: python3 tests/test_core.py
+"""
+
+import http.server
+import os
+import sys
+import tempfile
+import threading
+import zipfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
+import net  # noqa: E402
+from page import Field, Layout, Page, form_request, resolve  # noqa: E402
+
+FAILS = []
+GAME = os.urandom(900000)
+
+
+def check(name, ok, detail=""):
+    print(("PASS  " if ok else "FAIL  ") + name + ("" if ok else "  %r" % (detail,)))
+    if not ok:
+        FAILS.append(name)
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    hits = {}
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, body, ctype="application/octet-stream", code=200, declared=None, **headers):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(declared or len(body)))
+        for k, v in headers.items():
+            self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        n = Server.hits[path] = Server.hits.get(path, 0) + 1
+        start = int((self.headers.get("Range") or "bytes=0-")[6:].split("-")[0])
+        if path == "/game.gb":
+            self.send(GAME)
+        elif path in ("/drops.gb", "/norange.gb"):
+            resumable = path == "/drops.gb"
+            begin = start if resumable else 0
+            extra = {"Content_Range": "bytes %d-%d/%d" % (begin, len(GAME) - 1, len(GAME))} if begin else {}
+            body = GAME[begin:]
+            cut = body[:300000] if n < 3 else body
+            self.send(cut, code=206 if begin else 200, declared=len(body), **extra)
+        elif path == "/named":
+            self.send(b"x" * 10, Content_Disposition="attachment; filename=\"../../etc/My Game.gba\"")
+        elif path == "/huge.iso":
+            self.send(b"x", declared=10 ** 15)
+        elif path == "/tofile":
+            self.send(b"", code=302, Location="file:///etc/passwd")
+        else:
+            self.send(b"<title>404</title>nope", "text/html", 404)
+
+
+def raises(kind, fn, *args):
+    try:
+        fn(*args)
+    except kind:
+        return True
+    except Exception as exc:
+        print("   got", type(exc), exc)
+    return False
+
+
+def main():
+    page = Page("https://site.test/dir/", """<title> A &amp; B </title><script>if (a<b) "<p>no"</script>
+      <h1>Head</h1><div style="display:none">hidden<div>deep</div></div><svg/><p>one <b>two</b>three
+      <a href="x y.gb" download>get</a><a href="javascript:bad()">js</a><a href="about:home">sys</a>
+      <ul><li>item</ul><pre>a  b\nc</pre>
+      <form action=/go><input name=q value=1><input type=hidden name=h value=2>
+      <select name=s><option value=a>A<option value=b selected>B</select>
+      <input type=checkbox name=c><button name=go value=yes>Find</button></form>""")
+    words = [i[1] for i in page.items if i[0] == "word"]
+    check("title", page.title == "A & B", page.title)
+    check("scripts and hidden parts skipped", "deep" not in words and "no" not in " ".join(words), words)
+    check("pre keeps spaces", "a  b" in words, words)
+    links = {i[2].link.url for i in page.items if i[0] == "word" and i[2].link}
+    check("only web links followed", links == {"https://site.test/dir/x%20y.gb"}, links)
+    fields = [i[1] for i in page.items if i[0] == "field"]
+    button = [f for f in fields if f.kind == "submit"][0]
+    check("button label", button.label() == "Find", button.label())
+    check("form request", form_request(button.form, button) ==
+          ("https://site.test/go?q=1&h=2&s=b&go=yes", None), form_request(button.form, button))
+    check("search redirect unwrapped", resolve("https://html.duckduckgo.com/html/",
+          "//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.test%2Fb&rut=1") == "https://a.test/b")
+    for broken in ("</ul></ul></b><li>x", "<a href='http://[bad'>x</a>", "<table><tr><td>", "<p" * 50):
+        Page("https://a.test/", broken)
+
+    def measure(text, size, bold):
+        return len(text) * 8, 16
+    long = Page("https://a.test/", "<p>%s <a href=/z>%s</a><input name=q>" % ("word " * 400, "w" * 500))
+    layout = Layout(long, 640, measure, lambda url: None)
+    boxes = [b for line in layout.lines for b in line[2]]
+    check("nothing wider than the screen", all(b.x + b.w <= 640 for b in boxes))
+    check("no text lost in wrapping", sum(b.data.count("w") for b in boxes if b.kind == "text") == 900)
+    check("fields can be reached", any(isinstance(t[0], Field) for t in layout.targets))
+
+    check("safe names", net.safe_name("../../a:b?.gb") == "a_b_.gb" and net.safe_name("..") == "download"
+          and len(net.safe_name("\u00e9" * 400 + ".gba").encode()) <= 200)
+
+    http.server.ThreadingHTTPServer.daemon_threads = True
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d" % httpd.server_address[1]
+
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        def grab(path, cancelled=lambda: False):
+            dest = os.path.join(tmp, path.strip("/"))
+            net.download(net.fetch(base + path), dest, lambda g, t: None, cancelled)
+            with open(dest, "rb") as fh:
+                return fh.read()
+        check("plain download", grab("/game.gb") == GAME)
+        # fetch() itself is hit 1, so the first download attempt is cut, then resumed
+        check("resumes after a dropped connection", grab("/drops.gb") == GAME)
+        check("restarts when the server cannot resume", grab("/norange.gb") == GAME)
+        named = net.fetch(base + "/named")
+        check("server-supplied name is sanitised", named.name == "My Game.gba", named.name)
+        check("refuses files bigger than the card", raises(net.FetchError, grab, "/huge.iso"))
+        check("cancel", raises(net.Cancelled, grab, "/game.gb", lambda: True))
+        check("redirect to local files blocked", raises(Exception, net.fetch, base + "/tofile"))
+        check("file:// blocked", raises(net.FetchError, net.fetch, "file:///etc/passwd"))
+        check("error page is shown", net.fetch(base + "/nope").kind == "html")
+        left = [f for f in os.listdir(tmp) if ".part" in f]
+        check("no partial files left", not left, left)
+
+        archive = os.path.join(tmp, "a.zip")
+        out = os.path.join(tmp, "a", "gb")
+        os.makedirs(out)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("../../evil.gb", b"1")
+            zf.writestr("disc/game.cue", b"2")
+        done = net.unzip(archive, out)
+        check("zip cannot escape its folder", sorted(os.path.relpath(d, out) for d in done) ==
+              ["disc/game.cue", "evil.gb"] and not os.path.exists(os.path.join(tmp, "evil.gb")), done)
+        check("unzip never overwrites", raises(net.FetchError, net.unzip, archive, out))
+    httpd.shutdown()
+    print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall checks passed")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

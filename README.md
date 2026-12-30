@@ -1,0 +1,145 @@
+<p align="center">
+  <img src="docs/images/hero.png" alt="Open source web browser for the R36S. Drawing of a handheld with a real screenshot of the browser on its screen." width="100%">
+</p>
+
+<h1 align="center">Open Source Web Browser for R36S</h1>
+
+<p align="center">
+  Browse the web and download homebrew games on your R36S, straight from the couch.<br>
+  Runs on ArkOS and dArkOS. No new system image, nothing to compile: it installs onto your memory card with one command.
+</p>
+
+<p align="center">
+  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest"><img src="https://img.shields.io/github/v/release/edvinaskilbauskas/r36s-web-browser?label=download&color=eb8c14" alt="Latest release"></a>
+  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/actions/workflows/build.yml"><img src="https://github.com/edvinaskilbauskas/r36s-web-browser/actions/workflows/build.yml/badge.svg?branch=main" alt="Build and test"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/edvinaskilbauskas/r36s-web-browser" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#buttons">Buttons</a> ·
+  <a href="#what-works-and-what-does-not">What works</a> ·
+  <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a> ·
+  <a href="docs/DEVELOPMENT.md">Development</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Opening Homebrew Hub from the bookmarks, scrolling, and opening the menu" width="480">
+</p>
+
+## Why you may like it
+
+- **Pages look like pages.** Colors, columns, flexbox, grid and icons, through a real CSS engine.
+- **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery.
+- **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zips can be
+  unpacked, and broken connections resume.
+- **Made for buttons.** Jump between links with the D-pad, scroll with the stick, type on
+  the on-screen keyboard.
+- **Light.** A 5 MB download, built for 1 GB of memory. Long pages are painted as you scroll.
+- **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
+  are forgotten on exit. No accounts, no telemetry.
+
+## Screenshots
+
+| | |
+| :---: | :---: |
+| <img src="docs/images/wikipedia.png" alt="Wikipedia article about the Game Boy" width="400"><br>Wikipedia | <img src="docs/images/github.png" alt="A GitHub project page" width="400"><br>GitHub |
+| <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
+| <img src="docs/images/start-page.png" alt="Start page with search and bookmarks" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, text size, page style and JavaScript settings" width="400"><br>Menu |
+
+<sub>Unedited captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>.</sub>
+
+## Install
+
+Put the console's memory card in your computer. If the card is new, start the console
+with it once first. Then:
+
+**Windows** (in PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/edvinaskilbauskas/r36s-web-browser/main/install.ps1 | iex
+```
+
+**macOS and Linux** (in a terminal)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/edvinaskilbauskas/r36s-web-browser/main/install.sh | bash
+```
+
+The installer finds the card, asks before it writes, and checks every file afterwards.
+Your games, saves and other ports are not touched. You can read it first:
+[install.sh](install.sh), [install.ps1](install.ps1).
+
+**Without a script:** unpack
+[`r36s-web-browser.zip`](https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest/download/r36s-web-browser.zip)
+onto the drive called **EASYROMS**, so that its `ports` and `tools` folders merge with yours.
+
+Then, on the console:
+
+1. Eject the card on the computer and put it back in the console.
+2. Connect under **Options > Wifi**.
+3. Open **Ports > Web Browser**.
+
+The [step by step guide](docs/INSTALL.md) has more detail, and covers updating and removing.
+
+## Buttons
+
+| Button | Action |
+| --- | --- |
+| D-pad, left stick | move between links, scroll |
+| Right stick | smooth scroll |
+| L1 / R1 | page up / down |
+| L2 / R2 | top / end of the page |
+| A | open, press, type into a field |
+| B | back, cancel |
+| Y | type an address or search words |
+| X | next link |
+| Select | skip past the site's menus |
+| Start | menu: bookmarks, downloads, text size, page style, JavaScript, ... |
+| Start + Select | exit |
+
+## Works on
+
+| Console | System | Status |
+| --- | --- | --- |
+| R36S | dArkOS | An earlier build ran on the console. 0.1.0, with the new CSS engine, is tested on a PC and on ARM, **not yet confirmed on the console** |
+| Other RK3326 / RK3566 handhelds | ArkOS, dArkOS | Should work, untested |
+
+It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built in or a USB adapter).
+[Tell us how it runs on yours](https://github.com/edvinaskilbauskas/r36s-web-browser/issues/new?template=console.yml).
+
+## What works and what does not
+
+Good for reading, searching, wikis, forums, project pages and downloads. This is a small
+browser on a small console, so some things are out of reach:
+
+- **No** video, sound, browser games, file uploads or WebSockets
+- **No** big web apps such as YouTube or Google Docs
+- **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed
+- Web fonts and animations are not shown, and parts that would stick to the screen scroll along
+
+Known ad and tracking scripts are skipped, because they cost more time than most pages.
+The menu can allow them, for sites that insist.
+
+If a site is slow or looks wrong, switch **Page style** to simple text or turn **JavaScript**
+off in the menu. More in [troubleshooting](docs/TROUBLESHOOTING.md).
+
+> [!NOTE]
+> Only download games you own or that are free to share. The start page links to homebrew
+> and public domain collections.
+
+## Under the hood
+
+Python and SDL2 for the app, [QuickJS-ng](https://github.com/quickjs-ng/quickjs) for
+JavaScript, [litehtml](https://github.com/litehtml/litehtml) and
+[FreeType](https://freetype.org) for pages. Scripts and layout run in separate processes
+that can open no files and no connections. See [development](docs/DEVELOPMENT.md) for how it
+fits together and how to run it on a PC, and [security](SECURITY.md) for the details.
+
+Contributions are welcome: [how to help](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE). Bundled projects and fonts keep [their own licenses](THIRD_PARTY.md).
+
+This is an independent project, not affiliated with the makers of the R36S, ArkOS or dArkOS.

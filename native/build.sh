@@ -1,0 +1,116 @@
+#!/bin/bash
+#
+# Builds the two native helpers and the script environment into app/:
+#
+#   app/js/dom.js             the DOM and browser APIs, bundled
+#   app/js/jshost-ARCH        runs a page's JavaScript (QuickJS-ng)
+#   app/render/pagehost-ARCH  lays out and paints pages (litehtml, FreeType)
+#
+# Usage: native/build.sh [ARCH...]      default: aarch64 (the console) and x86_64 (your PC)
+#
+# Needs git, curl, npm, and python3 with pip (or uv). Everything is pinned, and
+# downloads go to build/, which can be deleted at any time.
+#
+set -euo pipefail
+
+QUICKJS=v0.19.0
+QUICKJS_SHA=755a7a2f1c432402e31d7b7e903be09ce30d73a3be6ed4c9f219e1c0621946c7
+FREETYPE=VER-2-13-3
+FREETYPE_SHA=bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103
+LITEHTML=d0b271ac52e619d462342562d96e2a7919172126
+ZIGLANG=0.17.1                  # the C and C++ compiler, for both CPUs
+GLIBC=2.28                      # oldest system the helpers have to run on
+
+SRC="$(cd "$(dirname "$0")" && pwd)"
+APP="$SRC/../app"
+WORK="$SRC/../build"
+ARCHS=("$@")
+[ $# -gt 0 ] || ARCHS=(aarch64 x86_64)
+JOBS="$(getconf _NPROCESSORS_ONLN)"
+
+mkdir -p "$WORK" "$APP/js" "$APP/render"
+WORK="$(cd "$WORK" && pwd)"
+cd "$WORK"
+
+fetch() {                       # URL SHA256 FILE
+  [ -f "$3" ] || { curl -fsSL "$1" -o "$3.part"; mv "$3.part" "$3"; }
+  echo "$2  $3" | sha256sum -c --quiet
+}
+
+echo "== tools and sources"
+if [ ! -d ziglang ]; then
+  if command -v uv > /dev/null; then uv pip install -q --target ziglang "ziglang==$ZIGLANG"
+  else python3 -m pip install -q --target ziglang "ziglang==$ZIGLANG"; fi
+fi
+ZIG="$WORK/ziglang/ziglang/zig"
+if [ ! -d quickjs ]; then
+  fetch "https://github.com/quickjs-ng/quickjs/releases/download/$QUICKJS/quickjs-amalgam.zip" "$QUICKJS_SHA" quickjs.zip
+  python3 -m zipfile -e quickjs.zip quickjs
+fi
+if [ ! -d "freetype-$FREETYPE" ]; then
+  fetch "https://github.com/freetype/freetype/archive/refs/tags/$FREETYPE.tar.gz" "$FREETYPE_SHA" freetype.tar.gz
+  tar xzf freetype.tar.gz
+fi
+if [ ! -d litehtml ]; then
+  rm -rf litehtml.new && git init -q litehtml.new
+  git -C litehtml.new fetch -q --depth 1 https://github.com/litehtml/litehtml.git "$LITEHTML"
+  git -C litehtml.new checkout -q FETCH_HEAD
+  git -C litehtml.new apply "$SRC/pagehost/litehtml.patch"
+  mv litehtml.new litehtml
+fi
+
+echo "== dom.js"
+mkdir -p dom
+cp "$SRC/jshost/package.json" "$SRC/jshost/package-lock.json" dom/
+(cd dom && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null)
+# Stands in for linkedom's optional native module. It must work: linkedom calls
+# it for every <canvas>, and an exception there would lose the whole page.
+echo "module.exports = { createCanvas: (width, height) => ({ width, height, getContext: () => null, toDataURL: () => 'data:,' }) };" > dom/no-canvas.js
+(cd dom && NODE_PATH="$WORK/dom/node_modules" node node_modules/esbuild/bin/esbuild "$SRC/jshost/dom.js" \
+  --bundle --minify-whitespace --minify-syntax --format=iife --target=es2022 --alias:canvas=./no-canvas.js \
+  --legal-comments=eof --log-level=warning --outfile="$APP/js/dom.js")
+
+# Only the parts of FreeType that TrueType and OpenType files need.
+mkdir -p conf/freetype/config
+cat > conf/freetype/config/ftmodule.h <<'H'
+FT_USE_MODULE( FT_Module_Class, autofit_module_class )
+FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )
+FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )
+FT_USE_MODULE( FT_Module_Class, psaux_module_class )
+FT_USE_MODULE( FT_Module_Class, psnames_module_class )
+FT_USE_MODULE( FT_Module_Class, pshinter_module_class )
+FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
+FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )
+H
+
+export ZIG WORK LH="$WORK/litehtml" FT="$WORK/freetype-$FREETYPE"
+for ARCH in "${ARCHS[@]}"; do
+  case "$ARCH" in
+    aarch64) CPU=cortex_a35 ;;
+    x86_64) CPU=x86_64_v2 ;;
+    *) echo "unknown CPU: $ARCH (use aarch64 or x86_64)" >&2; exit 1 ;;
+  esac
+  export FLAGS="-target $ARCH-linux-gnu.$GLIBC -mcpu=$CPU -O2 -g0 -fno-sanitize=undefined -DNDEBUG"
+  echo "== jshost-$ARCH"
+  # shellcheck disable=SC2086     # FLAGS is a list
+  "$ZIG" cc $FLAGS -s -D_GNU_SOURCE -Iquickjs -o "$APP/js/jshost-$ARCH" "$SRC/jshost/host.c" quickjs/quickjs-amalgam.c -lm -lpthread
+
+  echo "== pagehost-$ARCH"
+  export OUT="$WORK/obj-$ARCH" SPLIT="-ffunction-sections -fdata-sections"
+  rm -rf "$OUT" && mkdir -p "$OUT"
+  # shellcheck disable=SC2016     # expanded by the inner shells
+  {
+    printf '%s\0' "$LH"/src/gumbo/src/*.c | xargs -0 -P "$JOBS" -I{} sh -c \
+      '"$ZIG" cc $FLAGS $SPLIT -I"$LH/src/gumbo/include" -I"$LH/src/gumbo/src" -c "$1" -o "$OUT/g_$(basename "$1").o"' _ {}
+    printf '%s\0' "$FT"/src/{base/{ftsystem,ftinit,ftdebug,ftbase,ftbbox,ftglyph,ftbitmap,ftsynth,ftmm},truetype/truetype,cff/cff,sfnt/sfnt,psnames/psnames,pshinter/pshinter,smooth/smooth,autofit/autofit,psaux/psaux,gzip/ftgzip}.c |
+      xargs -0 -P "$JOBS" -I{} sh -c \
+      '"$ZIG" cc $FLAGS $SPLIT -DFT2_BUILD_LIBRARY -I"$WORK/conf" -I"$FT/include" -c "$1" -o "$OUT/f_$(basename "$1").o"' _ {}
+    printf '%s\0' "$LH"/src/*.cpp | xargs -0 -P "$JOBS" -I{} sh -c \
+      '"$ZIG" c++ $FLAGS $SPLIT -std=c++17 -I"$LH/include" -I"$LH/include/litehtml" -I"$LH/src/gumbo/src" -c "$1" -o "$OUT/l_$(basename "$1").o"' _ {}
+  }
+  # shellcheck disable=SC2086
+  "$ZIG" c++ $FLAGS -s -std=c++17 -Wall -Wextra -Wno-unused-parameter \
+    -isystem "$LH/include" -isystem "$LH/include/litehtml" -isystem "$LH/containers/cairo/nanosvg" -isystem "$FT/include" \
+    -Wl,--gc-sections -o "$APP/render/pagehost-$ARCH" "$SRC/pagehost/pagehost.cpp" "$OUT"/*.o
+done
+ls -l "$APP"/js/{dom.js,jshost-*} "$APP"/render/pagehost-*

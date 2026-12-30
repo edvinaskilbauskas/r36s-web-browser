@@ -1,0 +1,378 @@
+"""Fetching pages and downloading files. Standard library only, no SDL."""
+
+import email.message
+import gzip
+import http.client
+import http.cookiejar
+import io
+import os
+import re
+import shutil
+import ssl
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+import zlib
+
+from page import clean_url
+
+USER_AGENT = "Mozilla/5.0 (Linux; aarch64) HandheldBrowser/1.0"
+MAX_PAGE = 4 * 1024 * 1024
+MAX_IMAGE = 3 * 1024 * 1024
+KEEP_FREE = 50 * 1024 * 1024        # never fill the card completely
+CHUNK = 128 * 1024
+
+# Extension -> folders under /roms that make sense for it, best first.
+ROM_DIRS = {
+    ".gb": ["gb"], ".gbc": ["gbc", "gb"], ".gba": ["gba"], ".nes": ["nes"],
+    ".fds": ["fds", "nes"], ".sfc": ["snes"], ".smc": ["snes"], ".md": ["megadrive", "genesis"],
+    ".gen": ["megadrive", "genesis"], ".smd": ["megadrive", "genesis"],
+    ".sms": ["mastersystem"], ".gg": ["gamegear"], ".32x": ["sega32x"],
+    ".a26": ["atari2600"], ".a78": ["atari7800"], ".lnx": ["atarilynx"],
+    ".pce": ["pcengine"], ".ws": ["wonderswan"], ".wsc": ["wonderswancolor", "wonderswan"],
+    ".ngp": ["ngp"], ".ngc": ["ngpc"], ".vb": ["virtualboy"], ".z64": ["n64"],
+    ".n64": ["n64"], ".v64": ["n64"], ".nds": ["nds"], ".d64": ["c64"], ".prg": ["c64"],
+    ".adf": ["amiga"], ".wad": ["doom"], ".pbp": ["psx", "psp"], ".cue": ["psx", "segacd"],
+    ".cso": ["psp"], ".gdi": ["dreamcast"], ".cdi": ["dreamcast"], ".chd": ["psx", "segacd", "dreamcast"],
+    ".p8": ["pico-8"], ".min": ["pokemonmini"], ".col": ["coleco"], ".int": ["intellivision"],
+}
+
+
+class FetchError(Exception):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme not in ("http", "https"):
+            raise urllib.error.HTTPError(newurl, code, "unsupported redirect", headers, fp)
+        return urllib.request.HTTPRedirectHandler.redirect_request(
+            self, req, fp, code, msg, headers, clean_url(newurl))
+
+
+# Cookies live in memory only: closing the browser signs you out everywhere.
+COOKIES = http.cookiejar.CookieJar()
+OPENER = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(COOKIES), _Redirects())
+ANONYMOUS = urllib.request.build_opener(_Redirects())
+
+
+def page_cookies(url):
+    """What document.cookie shows: everything for this address but HttpOnly."""
+    COOKIES._cookies_lock.acquire()
+    try:
+        found = COOKIES._cookies_for_request(urllib.request.Request(url))
+    finally:
+        COOKIES._cookies_lock.release()
+    return "; ".join("%s=%s" % (c.name, c.value) if c.value is not None else c.name for c in found
+                     if not any(k.lower() == "httponly" for k in c._rest))
+
+
+def set_page_cookie(url, text):
+    """document.cookie = text, subject to the same domain rules as a server's."""
+    message = email.message.Message()
+    message["Set-Cookie"] = re.sub(r"[\r\n]", " ", re.sub(r"(?i);\s*httponly", "", text))[:4096]
+
+    class Answer:
+        @staticmethod
+        def info():
+            return message
+    COOKIES.extract_cookies(Answer, urllib.request.Request(url))
+
+
+def explain(exc):
+    """Turn a network exception into something worth reading on a small screen."""
+    reason = getattr(exc, "reason", exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        extra = {403: "The site refuses this browser.", 404: "That page does not exist.",
+                 429: "Too many requests. Wait a little.", 503: "The site is busy or blocks simple browsers."}
+        return "The site answered with error %d. %s" % (exc.code, extra.get(exc.code, ""))
+    if isinstance(reason, ssl.SSLError):
+        if "CERTIFICATE_VERIFY_FAILED" in str(reason):
+            return ("The site's security certificate could not be verified, so nothing was loaded. "
+                    "The console clock says %s. If that is wrong, stay on wifi for a minute so it "
+                    "can correct itself, then reload." % time.strftime("%d %b %Y"))
+        return "Secure connection failed: %s" % reason
+    text = str(reason)
+    if "Name or service" in text or "name resolution" in text or "unreachable" in text:
+        return "Cannot reach the site. Check the address, and that wifi is connected (Options > Wifi)."
+    if "timed out" in text:
+        return "The site took too long to answer."
+    if isinstance(reason, OSError) and reason.errno == 28:
+        return "The SD card is full."
+    return text or exc.__class__.__name__
+
+
+def request(url, data=None, headers=None, referer=None, timeout=25, cookies=True, method=None):
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise FetchError("Only http and https addresses are supported.")
+    head = {"User-Agent": USER_AGENT, "Accept-Language": "en,*;q=0.5",
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+    head.update(headers or {})
+    if referer and referer.startswith("http"):
+        src, dst = urllib.parse.urlsplit(referer), urllib.parse.urlsplit(url)
+        if not (src.scheme == "https" and dst.scheme == "http"):
+            same = src.netloc == dst.netloc
+            head["Referer"] = (clean_url(referer).split("#")[0] if same
+                               else "%s://%s/" % (src.scheme, src.hostname))
+    return (OPENER if cookies else ANONYMOUS).open(
+        urllib.request.Request(url, data=data, headers=head, method=method), timeout=timeout)
+
+
+def read_limited(resp, limit, cancelled=lambda: False):
+    out = io.BytesIO()
+    while out.tell() < limit:
+        if cancelled():
+            raise Cancelled()
+        block = resp.read(min(65536, limit - out.tell()))
+        if not block:
+            break
+        out.write(block)
+    raw = out.getvalue()
+    encoding = (resp.headers.get("Content-Encoding") or "").lower()
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        for wbits in ((31,) if "gzip" in encoding else (15, -15)):
+            try:
+                return zlib.decompressobj(wbits).decompress(raw, limit)
+            except zlib.error:
+                continue
+        raise FetchError("The page arrived damaged.")
+    return raw
+
+
+def decode(raw, content_type):
+    m = re.search(r"charset=[\"']?([\w-]+)", content_type or "", re.I)
+    names = [m.group(1)] if m else []
+    m = re.search(br"<meta[^>]+charset=[\"']?([\w-]+)", raw[:4096], re.I)
+    if m:
+        names.append(m.group(1).decode("ascii"))
+    for name in names + ["utf-8"]:
+        try:
+            # A page cut at MAX_PAGE may end mid-character; ignore just the tail.
+            return raw.decode(name)
+        except LookupError:
+            continue
+        except UnicodeDecodeError as exc:
+            if exc.start > len(raw) - 4 or name.lower() != "utf-8":
+                return raw.decode(name, "replace")
+            if names:
+                return raw.decode(name, "replace")
+    return raw.decode("cp1252", "replace")
+
+
+def safe_name(name):
+    """A filename that is valid on FAT/exFAT and cannot leave its folder."""
+    name = unicodedata.normalize("NFC", name).replace("\\", "/").split("/")[-1]
+    name = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', "_", name).strip(" .")
+    if not name:
+        return "download"
+    stem, ext = os.path.splitext(name)
+    while len((stem + ext).encode("utf-8")) > 200:
+        stem = stem[:-1]
+        if not stem:
+            return ext[-20:].strip(".") or "download"
+    return stem + ext
+
+
+def filename_for(resp, hint=None):
+    disposition = resp.headers.get("Content-Disposition") or ""
+    m = re.search(r"filename\*\s*=\s*([\w-]+)'[^']*'([^;]+)", disposition, re.I)
+    if m:
+        try:
+            return safe_name(urllib.parse.unquote(m.group(2).strip(' "'), encoding=m.group(1)))
+        except LookupError:
+            pass
+    m = re.search(r'filename\s*=\s*(?:"([^"]*)"|([^;]+))', disposition, re.I)
+    if m:
+        name = (m.group(1) or m.group(2) or "").strip()
+        try:
+            name = name.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+        return safe_name(urllib.parse.unquote(name))
+    if hint:
+        return safe_name(hint)
+    path = urllib.parse.urlsplit(resp.geturl()).path
+    return safe_name(urllib.parse.unquote(path.rstrip("/").split("/")[-1]))
+
+
+class Result:
+    """What came back: kind is "html", "image" or "file"."""
+
+    def __init__(self, kind, url, **more):
+        self.kind, self.url = kind, url
+        self.__dict__.update(more)
+
+
+def fetch(url, data=None, referer=None, hint=None, cancelled=lambda: False):
+    headers = {"Accept-Encoding": "gzip"}
+    try:
+        resp = request(url, data, headers, referer)
+    except urllib.error.HTTPError as exc:
+        # Error pages are often useful; show them if they are HTML.
+        if "html" not in (exc.headers.get("Content-Type") or "").lower():
+            raise
+        resp = exc
+    with resp:
+        final = resp.geturl()
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        attached = "attachment" in (resp.headers.get("Content-Disposition") or "").lower()
+        if not attached and hint is None:
+            if "html" in ctype or not ctype:
+                return Result("html", final, script=True,
+                              text=decode(read_limited(resp, MAX_PAGE, cancelled), ctype))
+            if ctype.startswith("image/") and "svg" not in ctype:
+                return Result("image", final, raw=read_limited(resp, MAX_IMAGE, cancelled))
+            name = urllib.parse.urlsplit(final).path.lower()
+            # Servers label unknown files text/plain; only trust it for real text names.
+            if (ctype.startswith("text/") or "json" in ctype) and (
+                    os.path.splitext(name)[1] in ("", ".txt", ".json", ".log", ".xml", ".css", ".csv")):
+                text = decode(read_limited(resp, MAX_PAGE, cancelled), ctype)
+                return Result("html", final, script=False, text="<pre>%s</pre>" % (
+                    text.replace("&", "&amp;").replace("<", "&lt;")))
+        if getattr(resp, "code", 200) >= 400:
+            raise FetchError("The site answered with error %d." % resp.code)
+        size = resp.headers.get("Content-Length") or ""
+        if resp.headers.get("Content-Encoding"):
+            size = ""
+        return Result("file", final, source=url, data=data, referer=referer,
+                      name=filename_for(resp, hint), size=int(size) if size.isdigit() else 0)
+
+
+def download(res, dest, progress, cancelled=lambda: False, retries=4):
+    """Stream to dest.part, resume after drops, rename only when complete."""
+    part = dest + ".part"
+    got = total = 0
+    failures = 0
+    etag = None
+    try:
+        with open(part, "wb") as out:
+            while True:
+                headers = {"Accept-Encoding": "identity"}
+                if got:
+                    headers["Range"] = "bytes=%d-" % got
+                    if etag:
+                        headers["If-Range"] = etag
+                before = got
+                try:
+                    with request(res.source, res.data, headers, res.referer) as resp:
+                        if got:
+                            span = re.match(r"bytes (\d+)-", resp.headers.get("Content-Range") or "")
+                            if resp.status != 206 or not span or int(span.group(1)) != got:
+                                got = before = 0        # server starts over; so do we
+                                out.seek(0)
+                                out.truncate()
+                        length = resp.headers.get("Content-Length") or ""
+                        total = got + int(length) if length.isdigit() else 0
+                        tag = resp.headers.get("ETag") or ""
+                        etag = tag if tag.startswith('"') else None
+                        gzipped = (resp.headers.get("Content-Encoding") or "").lower() in ("gzip", "x-gzip")
+                        free = shutil.disk_usage(os.path.dirname(dest)).free
+                        if total - got > free - KEEP_FREE:
+                            raise FetchError("Not enough free space: needs %s, card has %s."
+                                             % (human(total - got), human(free)))
+                        while True:
+                            if cancelled():
+                                raise Cancelled()
+                            block = resp.read(CHUNK)
+                            if not block:
+                                break
+                            out.write(block)
+                            got += len(block)
+                            progress(got, total)
+                            if not total and got % (64 * CHUNK) < CHUNK and \
+                                    shutil.disk_usage(os.path.dirname(dest)).free < KEEP_FREE:
+                                raise FetchError("The SD card is nearly full.")
+                    if total and got < total:
+                        raise http.client.IncompleteRead(b"", total - got)
+                    out.flush()
+                    os.fsync(out.fileno())
+                    break
+                except (Cancelled, FetchError, urllib.error.HTTPError):
+                    raise
+                except (OSError, http.client.HTTPException) as exc:
+                    # errno 27/28: file too large for FAT, card full. Retrying cannot help.
+                    if getattr(exc, "errno", None) in (27, 28) or isinstance(
+                            getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+                        raise
+                    failures = 1 if got > before else failures + 1
+                    if failures > retries:
+                        raise
+                    for _ in range(10 * failures):
+                        if cancelled():
+                            raise Cancelled()
+                        time.sleep(0.1)
+        if gzipped:         # server compressed it although we asked it not to
+            with gzip.open(part, "rb") as src, open(part + "2", "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(part + "2", part)
+        os.replace(part, dest)
+    finally:
+        for leftover in (part, part + "2"):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+
+
+def unzip(path, folder, cancelled=lambda: False):
+    """Unpack next to other games. Returns names written; never overwrites."""
+    written = []
+    with zipfile.ZipFile(path) as zf:
+        members = [m for m in zf.infolist() if not m.is_dir()
+                   and not m.filename.startswith("__MACOSX/")]
+        free = shutil.disk_usage(folder).free
+        need = sum(m.file_size for m in members)
+        if need > free - KEEP_FREE:
+            raise FetchError("Not enough free space to unpack: needs %s." % human(need))
+        plan = []
+        for m in members:
+            parts = [safe_name(p) for p in m.filename.replace("\\", "/").split("/")
+                     if p not in ("", ".", "..")]
+            if not parts:
+                continue
+            target = os.path.join(folder, *parts)
+            if os.path.exists(target):
+                raise FetchError("%s already exists there. The zip was kept." % parts[-1])
+            plan.append((m, target))
+        try:
+            for m, target in plan:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zf.open(m) as src, open(target, "xb") as dst:
+                    written.append(target)
+                    while True:
+                        if cancelled():
+                            raise Cancelled()
+                        block = src.read(CHUNK)
+                        if not block:
+                            break
+                        dst.write(block)
+        except BaseException:
+            for target in written:
+                os.remove(target)
+            raise
+    return written
+
+
+def human(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%d %s" if unit == "B" else "%.1f %s") % (n, unit)
+        n /= 1024
+
+
+def folders_for(name, root):
+    """(suggested, everything) - existing system folders under a games root."""
+    try:
+        existing = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))
+                          and not d.startswith((".", "System Volume")))
+    except OSError:
+        existing = []
+    want = ROM_DIRS.get(os.path.splitext(name)[1].lower(), [])
+    return [d for d in want if d in existing], existing

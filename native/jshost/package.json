@@ -1,0 +1,13 @@
+{
+  "name": "r36s-web-browser-dom",
+  "private": true,
+  "description": "Build-time packages that are bundled into app/js/dom.js",
+  "license": "MIT",
+  "dependencies": {
+    "core-js": "3.52.0",
+    "linkedom": "0.18.15"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,1272 @@
+#!/usr/bin/env python3
+"""A small web browser for dArkOS / ArkOS handhelds.
+
+Text, pictures, links, forms, downloads, and JavaScript within reason (see
+engine.py). Files are saved into the games partition, in the right folder for
+the console.
+
+On a PC:  BROWSER_ROMS=~/browser-test python3 browser.py --window [address]
+"""
+
+import bisect
+import html
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import zipfile
+
+import engine
+import net
+import sdl
+import styled
+from page import Field, Layout, Link, Page, clean_url, form_request
+
+APP_DIR = os.path.dirname(os.path.realpath(__file__))
+DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
+SEARCH = "https://html.duckduckgo.com/html/?q="
+DEFAULTS = {
+    "zoom": 18,
+    "images": True,
+    "javascript": True,
+    "ads": False,               # ad and tracking scripts cost more than most pages
+    "styled": True,             # pages as their makers meant them, not just text
+    "bookmarks": [
+        ["Wikipedia", "https://en.wikipedia.org/"],
+        ["PDRoms - homebrew news", "https://pdroms.de/"],
+        ["Zophar's Domain - public domain ROMs", "https://www.zophar.net/pdroms.html"],
+        ["Homebrew Hub - Game Boy", "https://hh.gbdev.io/"],
+        ["itch.io - Game Boy games", "https://itch.io/games/tag-gameboy-rom"],
+    ],
+    "downloads": [],
+}
+
+BG, FG = (250, 250, 247), (32, 33, 36)
+COLORS = {"text": FG, "head": (15, 40, 80), "dim": (110, 112, 118), "accent": (120, 50, 20)}
+LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 224, 130), (225, 120, 0)
+BAR, BAR_FG, BAR_DIM = (30, 36, 48), (240, 240, 240), (160, 170, 185)
+PANEL, PANEL_HI = (42, 50, 66), (235, 140, 20)
+TOP, BOTTOM = 32, 26
+PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
+
+
+class Quit(Exception):
+    pass
+
+
+class Visit:
+    """One entry of the back history."""
+
+    def __init__(self, url, data=None, referer=None):
+        self.url, self.data, self.referer = url, data, referer
+        self.page = None
+        self.source = None          # HTML, when there are scripts to run
+        self.scroll = 0
+        self.focus = None
+        self.goal = None            # #name to jump to, or how far to scroll, once laid out
+
+
+class Browser:
+    def __init__(self, windowed):
+        self.scr = sdl.Screen("Web Browser", os.path.join(APP_DIR, "fonts"), windowed)
+        self.inp = sdl.Input(self.scr)
+        self.data = self.load_data()
+        root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
+        self.roots = [root]
+        if root == "/roms" and os.path.ismount("/roms2"):
+            self.roots.append("/roms2")
+        self.history = []
+        self.view = None            # current Visit
+        self.layout = None
+        self.images = {}            # url -> (texture, w, h) or False when it failed
+        self.asked = set()
+        self.wanted = queue.Queue()
+        self.arrived = queue.Queue()
+        self.generation = 0
+        self.new_games = False
+        self.engine = None          # JavaScript of the current page
+        self.painter = None         # styling of the current page
+        self.plain = True           # showing the simple layout
+        self.queued = None          # newer content from the scripts, to style next
+        self.waiting = False        # a click is being handled by the page's scripts
+        self.acted = 0              # when the user last did something
+        self.auto = 0               # things scripts did on their own since then
+        for _ in range(2):
+            threading.Thread(target=self.image_worker, daemon=True).start()
+
+    # ------------------------------------------------------------ settings
+    def load_data(self):
+        data = json.loads(json.dumps(DEFAULTS))
+        try:
+            with open(DATA_FILE, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            data.update({k: v for k, v in saved.items()
+                         if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
+            data["zoom"] = min(32, max(12, data["zoom"]))
+        except (OSError, ValueError, AttributeError):
+            pass
+        return data
+
+    def save_data(self):
+        try:
+            with open(DATA_FILE + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump(self.data, fh, indent=1)
+            os.replace(DATA_FILE + ".tmp", DATA_FILE)
+        except OSError as exc:
+            print("cannot save settings:", exc)
+
+    # ------------------------------------------------------------ text helpers
+    def px(self, size):
+        return max(10, int(self.data["zoom"] * (1, 1.2, 1.4, 1.65)[size] if size >= 0
+                           else self.data["zoom"] * 0.82))
+
+    def measure(self, text, size, bold):
+        return self.scr.measure(text, self.px(size), bold)
+
+    def fit(self, text, px, width, bold=False):
+        if self.scr.measure(text, px, bold)[0] <= width:
+            return text
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if self.scr.measure(text[:mid] + "...", px, bold)[0] <= width:
+                low = mid
+            else:
+                high = mid - 1
+        return text[:low] + "..."
+
+    def wrap(self, text, px, width):
+        lines = []
+        for para in text.split("\n"):
+            line = ""
+            for word in para.split(" "):
+                trial = (line + " " + word) if line else word
+                if self.scr.measure(trial, px)[0] <= width:
+                    line = trial
+                else:
+                    if line:
+                        lines.append(line)
+                    line = self.fit(word, px, width)
+            lines.append(line)
+        return lines
+
+    # ------------------------------------------------------------ input
+    def events(self, wait=30):
+        out = self.inp.get(wait)
+        if "quit" in out:
+            raise Quit()
+        if out:
+            self.acted, self.auto = time.time(), 0
+        return out
+
+    # ------------------------------------------------------------ dialogs
+    def panel(self, title, height, hint):
+        s = self.scr
+        self.draw_page()
+        s.fill(0, 0, s.w, s.h, (0, 0, 0), 150)
+        w, h = min(s.w - 24, 600), min(height, s.h - 16)
+        x, y = (s.w - w) // 2, (s.h - h) // 2
+        s.fill(x, y, w, h, PANEL)
+        s.frame(x, y, w, h, PANEL_HI, 2)
+        s.text(x + 14, y + 10, self.fit(title, 19, w - 28, True), 19, BAR_FG, True)
+        s.text(x + 14, y + h - 24, self.fit(hint, 14, w - 28), 14, BAR_DIM)
+        return x + 14, y + 42, w - 28, h - 72
+
+    def menu(self, title, options, note="", start=0):
+        """Returns the index chosen, or None. options: list of strings."""
+        pos = min(start, max(0, len(options) - 1))
+        lines = self.wrap(note, 16, min(self.scr.w - 24, 600) - 28)[:9] if note else []
+        note_h = len(lines) * 20 + (8 if lines else 0)
+        while True:
+            x, y, w, h = self.panel(title, 80 + note_h + 30 * len(options), "A choose    B back")
+            for i, line in enumerate(lines):
+                self.scr.text(x, y + i * 20, line, 16, BAR_FG)
+            rows = max(1, (h - note_h) // 30)
+            first = min(max(0, pos - rows // 2), max(0, len(options) - rows))
+            for i in range(first, min(first + rows, len(options))):
+                top = y + note_h + (i - first) * 30
+                if i == pos:
+                    self.scr.fill(x - 6, top, w + 12, 28, PANEL_HI)
+                self.scr.text(x, top + 3, self.fit(options[i], 17, w), 17,
+                              (20, 20, 20) if i == pos else BAR_FG, i == pos)
+            if len(options) > rows:
+                self.scr.fill(x + w + 8, y + note_h + (rows * 30 - 24) * pos // max(1, len(options) - 1),
+                              3, 24, BAR_DIM)
+            self.scr.show()
+            for key in self.events(60):
+                if key == "up":
+                    pos = (pos - 1) % len(options)
+                elif key == "down":
+                    pos = (pos + 1) % len(options)
+                elif key in ("l1", "left"):
+                    pos = max(0, pos - rows)
+                elif key in ("r1", "right"):
+                    pos = min(len(options) - 1, pos + rows)
+                elif key == "a":
+                    return pos
+                elif key == "b":
+                    return None
+
+    def message(self, title, text):
+        self.menu(title, ["OK"], text)
+
+    def confirm(self, title, text, yes="Yes", no="No"):
+        return self.menu(title, [yes, no], text) == 0
+
+    def keyboard(self, title, value="", secret=False):
+        """On-screen keyboard. Returns the text, or None when cancelled."""
+        pages = [["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._/"],
+                 ["!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM:?="],
+                 ["1234567890", "~`|\\{}[]<>", "+-=_;:'\",.", "!?@#$%&*/^"]]
+        extra = ["Shift", "Space", ".com", "Delete", "Done"]
+        mode, row, col = 0, 1, 0
+        while True:
+            x, y, w, h = self.panel(title, 330, "A type   X delete   Y space   L1/R1 shift   Start done   B cancel")
+            s = self.scr
+            s.fill(x, y, w, 34, (255, 255, 255))
+            shown = "*" * len(value) if secret else value
+            while shown and s.measure(shown, 18)[0] > w - 20:
+                shown = shown[max(1, len(shown) // 40):]
+            s.text(x + 6, y + 6, shown, 18, FG)
+            s.fill(x + 8 + (s.measure(shown, 18)[0] if shown else 0), y + 6, 2, 22, FOCUS)
+            cw = w / 10.0
+            for r, line in enumerate(pages[mode]):
+                for c, ch in enumerate(line):
+                    kx, ky = x + c * cw, y + 44 + r * 38
+                    here = (r, c) == (row, col)
+                    s.fill(kx + 2, ky + 2, cw - 4, 34, PANEL_HI if here else (66, 76, 96))
+                    tw = s.measure(ch, 19)[0]
+                    s.text(kx + (cw - tw) / 2, ky + 7, ch, 19, (20, 20, 20) if here else BAR_FG)
+            for c, name in enumerate(extra):
+                kw = w / 5.0
+                here = row == 4 and col // 2 == c
+                s.fill(x + c * kw + 2, y + 44 + 4 * 38 + 2, kw - 4, 34, PANEL_HI if here else (52, 60, 78))
+                tw = s.measure(name, 16)[0]
+                s.text(x + c * kw + (kw - tw) / 2, y + 44 + 4 * 38 + 9, name, 16,
+                       (20, 20, 20) if here else BAR_FG)
+            s.show()
+            batch = self.events(60)
+            typed = [k for k in batch if isinstance(k, tuple)]
+            for key in batch:
+                if isinstance(key, tuple):
+                    value += key[1]
+                elif key == "up":
+                    row = (row - 1) % 5
+                elif key == "down":
+                    row = (row + 1) % 5
+                elif key == "left":
+                    col = ((col // 2 * 2 - 2) if row == 4 else col - 1) % 10
+                elif key == "right":
+                    col = ((col // 2 * 2 + 2) if row == 4 else col + 1) % 10
+                elif key == "l1":
+                    mode = 0 if mode == 1 else 1
+                elif key == "r1":
+                    mode = 0 if mode == 2 else 2
+                elif key in ("x", "erase"):
+                    value = value[:-1]
+                elif key == "y":
+                    value += " "
+                elif key == "start":
+                    return value
+                elif key == "b":
+                    return None
+                elif key == "a" and not typed:
+                    if row < 4:
+                        value += pages[mode][row][col]
+                        if mode == 1 and pages[mode][row][col].isalpha():
+                            mode = 0
+                    else:
+                        name = extra[col // 2]
+                        if name == "Shift":
+                            mode = (mode + 1) % 3
+                        elif name == "Space":
+                            value += " "
+                        elif name == ".com":
+                            value += ".com"
+                        elif name == "Delete":
+                            value = value[:-1]
+                        else:
+                            return value
+
+    def busy(self, title, work, progress=None):
+        """Run work(cancelled) in a thread behind a panel. B cancels."""
+        stop = threading.Event()
+        box = {}
+
+        def run():
+            try:
+                box["value"] = work(stop.is_set)
+            except BaseException as exc:        # handed to the caller below
+                box["error"] = exc
+        thread = threading.Thread(target=run, daemon=True)
+        thread.loading = True
+        thread.start()
+        began = time.time()
+        try:
+            while thread.is_alive():
+                if time.time() - began > 0.25:
+                    x, y, w, h = self.panel(title, 140, "Stopping..." if stop.is_set() else "B cancel")
+                    share, text = progress() if progress else (None, "")
+                    self.scr.text(x, y, self.fit(text or "Please wait...", 16, w), 16, BAR_FG)
+                    self.scr.fill(x, y + 30, w, 14, (66, 76, 96))
+                    if share is None:
+                        slide = int((time.time() * 180) % (w - 60))
+                        self.scr.fill(x + slide, y + 30, 60, 14, PANEL_HI)
+                    else:
+                        self.scr.fill(x, y + 30, w * share, 14, PANEL_HI)
+                    self.scr.show()
+                if "b" in self.events(40):
+                    stop.set()
+                    if not progress:            # a page: no need to wait for the socket
+                        raise net.Cancelled()
+        except Quit:
+            stop.set()
+            thread.join(5)                      # let it remove its partial file
+            raise
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    # ------------------------------------------------------------ pages
+    OWN_CSS = """<style>
+body{margin:0;padding:18px 26px;font-family:sans-serif;background:#eef1f6;color:#1e2430}
+h2{margin:4px 0 14px;font-size:24px}h4{margin:20px 0 8px;font-size:14px;color:#5a6478;text-transform:uppercase}
+form{display:flex;gap:8px}input[type=search]{flex:1;padding:9px 12px;border:1px solid #b9c2d2;border-radius:8px;font-size:16px}
+input[type=submit]{padding:9px 18px;border:0;border-radius:8px;background:#2b62d9;color:#fff;font-weight:bold;font-size:16px}
+ul{list-style:none;margin:0;padding:0}li{margin:0 0 8px;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(20,30,60,.18)}
+li a,li div{display:block;padding:10px 14px;color:#1c4fbd;font-weight:bold;text-decoration:none}
+li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
+
+    def home_html(self):
+        rows = "".join('<li><a href="%s">%s<br><small>%s</small></a></li>' % (
+            html.escape(u), html.escape(t), html.escape(u.split("://")[-1].rstrip("/")))
+            for t, u in self.data["bookmarks"])
+        return ("<title>Start page</title>" + self.OWN_CSS + "<h2>Web Browser</h2>"
+                '<form action="https://html.duckduckgo.com/html/">'
+                '<input type="search" name="q" placeholder="Search the web">'
+                '<input type="submit" value="Search"></form>'
+                "<h4>Bookmarks</h4><ul>" + rows + "</ul>"
+                "<p><small>Y types an address. Start opens the menu. If a site misbehaves, try the simple page "
+                "style, or turning JavaScript off, in the menu. Only download games you own or that are "
+                "free to share.</small></p>")
+
+    def downloads_html(self):
+        rows = "".join("<li><div>%s<br><small>%s</small></div></li>" % (
+            html.escape(os.path.basename(p)),
+            html.escape(os.path.dirname(p) + ("" if os.path.exists(p) else "  (moved or deleted)")))
+            for p in reversed(self.data["downloads"]))
+        return "<title>Downloads</title>" + self.OWN_CSS + "<h2>Downloads</h2><ul>%s</ul>" % (
+            rows or "<li><div>Nothing yet.</div></li>")
+
+    def go(self, url, data=None, referer=None, hint=None, replace=False):
+        """Load an address; downloads go to the save dialog instead."""
+        old = self.view.url if self.view else ""
+        if data is None and "#" in url and not replace and self.view and self.view.page:
+            bare, _, name = url.partition("#")
+            if bare == old.partition("#")[0]:
+                self.jump(name)
+                return
+        visit = Visit(url, data, referer)
+        for _ in range(4):                      # meta refresh, bounded
+            if url.startswith("about:"):
+                visit.page = Page(url, self.downloads_html() if url == "about:downloads" else self.home_html())
+                break
+            try:
+                runs = self.data["javascript"] and engine.available()
+
+                def work(cancelled, url=url, data=data):
+                    res = net.fetch(url, data, referer, hint, cancelled)
+                    if res.kind == "html":
+                        res.page = Page(res.url, res.text, scripts=runs and res.script and engine.wanted(res.text))
+                    return res
+                res = self.busy("Loading " + urllib.parse.urlsplit(url).netloc, work)
+            except net.Cancelled:
+                return
+            except Exception as exc:            # any site can fail in any way
+                print("load failed:", type(exc).__name__, exc)
+                self.message("Could not open the page", net.explain(exc))
+                return
+            if res.kind == "file":
+                self.save(res)
+                return
+            visit.url = res.url
+            if "#" in url and "#" not in res.url:
+                visit.url += "#" + url.partition("#")[2]
+            if res.kind == "image":
+                visit.page = Page(res.url)
+                visit.page.title = os.path.basename(urllib.parse.urlsplit(res.url).path)
+                visit.page.items = [("img", res.url, visit.page.title, 0, 0, None)]
+                visit.raw = res.raw
+                break
+            visit.page = res.page
+            visit.source = res.text if res.script and engine.wanted(res.text) else None
+            if res.page.refresh and res.page.refresh != url:
+                url, data, referer = res.page.refresh, None, res.url
+                continue
+            break
+        if self.view and not replace:
+            self.history.append(self.view)
+            for stale in self.history[:-8]:     # reloaded if you go back that far
+                if stale.data is None:
+                    stale.page = None
+        if "#" in visit.url:
+            visit.goal = visit.url.partition("#")[2]
+        self.open_visit(visit)
+
+    def open_visit(self, visit):
+        self.generation += 1
+        self.stop_engine()
+        self.stop_painter()
+        for item in self.images.values():
+            if item:
+                sdl.DestroyTexture(item[0])
+        self.images.clear()
+        self.asked.clear()
+        self.view = visit
+        if getattr(visit, "raw", None):
+            self.images[visit.page.items[0][1]] = self.scr.image(visit.raw) or False
+        if self.data["styled"] and styled.command() and not getattr(visit, "raw", None):
+            try:
+                self.painter = styled.Painter(visit.url, self.scr, self.body, self.data["images"])
+                if visit.goal is None and visit.scroll:
+                    visit.goal = visit.scroll
+                self.plain = False
+                self.layout = styled.StyledLayout(visit.page, 0, [], {}, ready=False)    # until it is ready
+                self.laid_out = None
+                visit.focus = None
+                self.painter.load(visit.page, self.data["zoom"], visit.page.scripts or visit.page.js)
+            except OSError as exc:
+                print("cannot start the page renderer:", exc)
+                self.painter = None
+        if not self.painter:
+            self.show_plain()
+        if visit.source and self.data["javascript"] and engine.available():
+            try:
+                k = 16.0 / self.data["zoom"]
+                self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
+                                            self.data["ads"])
+            except OSError as exc:
+                print("cannot start JavaScript:", exc)
+
+    # ------------------------------------------------------------ styling
+    def stop_painter(self):
+        if self.painter:
+            self.painter.stop()
+        self.painter = self.queued = None
+
+    def show_plain(self):
+        self.plain, self.laid_out = True, None
+        self.relayout()
+        goal, self.view.goal = self.view.goal, None
+        if isinstance(goal, str):
+            self.jump(goal)
+        elif goal:
+            self.scroll_to(goal)
+
+    def collect_painter(self):
+        """Take over what the renderer finished. True if the screen changed."""
+        p, view = self.painter, self.view
+        if not p:
+            return False
+        if not p.alive:                         # crashed: carry on without it
+            self.stop_painter()
+            if not self.plain:
+                self.show_plain()
+            return True
+        if self.queued and not p.sent and time.time() - self.styled_at > 2 * p.took:
+            page, self.queued = self.queued, None
+            p.load(page, self.data["zoom"], True)
+        if p.sent and not self.plain and not self.layout.ready and time.time() - p.sent > PATIENCE:
+            goal = view.goal
+            self.show_plain()
+            view.goal = goal
+            return True
+        changed = p.collect()
+        new = p.newest()
+        if not new:
+            return changed
+        old, was_plain = self.layout, self.plain
+        self.styled_at = time.time()
+        focus = old.targets[view.focus][0] if view.focus is not None else None
+        # Keep something the reader can see where it is, while things above it grow.
+        mark = None
+        if not was_plain:
+            shown = [n for n in range(len(old.targets)) if self.on_screen(n)]
+            pick = view.focus if view.focus in shown else shown[0] if shown else None
+            if pick is not None and view.scroll:
+                mark = (old.targets[pick][0], old.targets[pick][1][0].y - view.scroll)
+        share = view.scroll / float(max(1, old.height))
+        view.page, view.focus = new.page, None
+        self.layout, self.plain = new, False
+        if focus is not None:
+            view.focus = self.find_target(focus)
+        if view.goal is not None:
+            goal, view.goal = view.goal, None
+            if isinstance(goal, str):
+                self.jump(goal)
+            else:
+                self.scroll_to(goal)
+        elif was_plain:
+            self.scroll_to(share * new.height)
+        else:
+            n = self.find_target(mark[0]) if mark else None
+            self.scroll_to(new.targets[n][1][0].y - mark[1] if n is not None else view.scroll)
+        for f in new.page.targets:
+            if isinstance(f, Field) and (f.value != f.default or f.checked != f.was_checked) and not getattr(f, "sent", False):
+                f.sent = True
+                p.set_field(f, new.page)
+        return True
+
+    styled_at = 0
+
+    def find_target(self, wanted):
+        """The same link or field in the current layout, or None."""
+        def key(t):
+            return (t.jsid, "") if t.jsid else (0, t.url if isinstance(t, Link) else t.name)
+        loose = None
+        for n, (target, _) in enumerate(self.layout.targets):
+            if target is wanted:
+                return n
+            if loose is None and (key(target) == key(wanted) or not wanted.jsid and key(wanted)[1] and
+                                  getattr(target, "url", None) == getattr(wanted, "url", 0)):
+                loose = n
+        return loose
+
+    def show_field(self, f):
+        """A field's value changed."""
+        if self.plain:
+            self.relayout()
+        else:
+            f.sent = True
+            self.painter.set_field(f, self.view.page)
+
+    # ------------------------------------------------------------ JavaScript
+    def stop_engine(self):
+        if self.engine:
+            self.engine.stop()
+            self.engine = None
+
+    def collect_engine(self):
+        """Apply what the page's scripts did. True if the screen changed."""
+        eng, newest, changed = self.engine, None, False
+        while eng and eng is self.engine:
+            try:
+                kind, m = eng.events.get_nowait()
+            except queue.Empty:
+                break
+            changed = True
+            if kind == "dom":
+                newest = m
+                continue
+            if newest:
+                self.replace_page(newest)
+                newest = None
+            if kind == "url":
+                self.view.url = m["url"]
+                if m.get("push"):
+                    eng.depth += 1
+                if m.get("jump"):
+                    self.jump(m["url"].partition("#")[2])
+            elif kind == "nav":
+                self.script_navigates(eng, m)
+            elif kind == "back":
+                if time.time() - self.acted < 5:
+                    self.back(skip_engine=True)
+            elif kind == "dialog":
+                self.script_dialog(eng, m)
+            elif kind == "dead":
+                self.engine = None
+        if newest and eng is self.engine or newest and self.engine is None:
+            self.replace_page(newest)
+        return changed
+
+    def replace_page(self, page):
+        """New content from the scripts; stay where the reader is."""
+        view = self.view
+        if not page.items and view.page.items:
+            return                              # still building: keep the plain version
+        if self.painter:
+            self.queued = page
+            if not self.plain:
+                return                          # swapped in when it is ready
+        focus = self.layout.targets[view.focus][0] if view.focus is not None else None
+        view.page = page
+        view.focus = None
+        self.laid_out = None
+        self.relayout()
+        if focus is not None:
+            view.focus = self.find_target(focus)
+
+    def script_navigates(self, eng, m):
+        """location = ..., form.submit(), or a clicked link the page let through."""
+        url = clean_url(str(m.get("url")))
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            return
+        user = time.time() - self.acted < 8 and self.auto == 0
+        self.auto += 1
+        post = m.get("post")
+        if not user and (post is not None or self.auto > 4 or
+                         engine.private(url) and not engine.private(self.view.url)):
+            print("js: ignored navigation to", url)
+            return
+        hint = m.get("download")
+        self.go(url, None if post is None else str(post).encode("utf-8"), referer=self.view.url,
+                hint=None if hint is None else (str(hint) or net.safe_name(urllib.parse.urlsplit(url).path)),
+                replace=bool(m.get("replace")) or not user)
+
+    def script_dialog(self, eng, m):
+        self.auto += 1
+        self.waiting = False
+        value = None
+        if self.auto <= 3:
+            host = urllib.parse.urlsplit(self.view.url).hostname
+            text = str(m.get("text"))[:600]
+            if m.get("kind") == "confirm":
+                value = self.confirm("%s asks" % host, text, "OK", "Cancel")
+            elif m.get("kind") == "prompt":
+                value = self.keyboard(text or "%s asks" % host, str(m.get("value") or ""))
+            else:
+                self.message("%s says" % host, text)
+        eng.post({"id": m["id"], "value": value})
+
+    def tell_page(self, message, fallback=None):
+        """Pass a user action to the scripts and wait briefly for the result."""
+        self.waiting = True
+        try:
+            self._tell_page(self.engine, message, fallback)
+        finally:
+            self.waiting = False
+
+    def _tell_page(self, eng, message, fallback):
+        seq = eng.user(message)
+        began = time.time()
+        while eng is self.engine and eng.finished < seq:
+            if time.time() - began > 5:         # a script is hogging the page
+                if fallback:
+                    fallback()
+                return
+            keys = self.events(20)
+            if "b" in keys:
+                return
+            if self.collect_engine() | self.collect_painter() or time.time() - began > 0.3:
+                self.draw_page("working...")
+                self.scr.show()
+        self.collect_engine()
+
+    def back(self, skip_engine=False):
+        if self.engine and self.engine.depth > 0 and not skip_engine:
+            self.engine.depth -= 1
+            self.tell_page({"t": "goback"})
+            return True
+        if not self.history:
+            return False
+        visit = self.history.pop()
+        if visit.page is None:
+            scroll = visit.scroll
+            self.go(visit.url, referer=visit.referer, replace=True)
+            if self.view.url.split("#")[0] == visit.url.split("#")[0]:
+                if self.plain:
+                    self.scroll_to(scroll)
+                else:
+                    self.view.goal = scroll
+        else:
+            self.open_visit(visit)
+        return True
+
+    def jump(self, name):
+        if not self.plain and not self.layout.ready:
+            self.view.goal = name
+            return
+        y = self.layout.anchors.get(urllib.parse.unquote(name)) if name else 0
+        if y is not None:
+            self.view.focus = None
+            self.scroll_to(y - 6)
+
+    def skip_menus(self):
+        """Straight to the content, past the navigation every site starts with."""
+        marks = self.layout.anchors
+        for name in ("\0main", "\0h1"):
+            if marks.get(name, 0) > self.view.scroll + 40:
+                self.view.focus = None
+                self.scroll_to(marks[name] - 6)
+                return
+        self.scroll_to(self.view.scroll + self.body - 40)
+
+    def image_size(self, url):
+        if not self.data["images"] and not getattr(self.view, "raw", None):
+            return False
+        item = self.images.get(url)
+        if not item:
+            return item
+        w, h = item[1:]
+        if urllib.parse.urlsplit(url).path.endswith(".svg") and h > 90:
+            w, h = max(1, w * 90 // h), 90      # drawings have no real size; most are logos
+        return w, h
+
+    def relayout(self):
+        """Re-place everything, keeping the same content at the top."""
+        if not self.plain:
+            return
+        anchor = None
+        if self.layout and self.laid_out is self.view:
+            for top, height, boxes in self.layout.lines:
+                if top + height > self.view.scroll:
+                    anchor = (boxes[0].item, top - self.view.scroll)
+                    break
+        self.layout = Layout(self.view.page, self.scr.w, self.measure, self.image_size)
+        self.laid_out = self.view
+        if anchor and self.view.scroll:
+            for top, height, boxes in self.layout.lines:
+                if boxes[-1].item >= anchor[0]:
+                    self.view.scroll = top - anchor[1]
+                    break
+        self.scroll_to(self.view.scroll)
+
+    laid_out = None
+
+    @property
+    def body(self):
+        return self.scr.h - TOP - BOTTOM
+
+    def scroll_to(self, y):
+        self.view.scroll = int(max(0, min(y, self.layout.height - self.body)))
+
+    # ------------------------------------------------------------ pictures
+    def image_worker(self):
+        while True:
+            generation, url, referer = self.wanted.get()
+            if generation != self.generation:
+                continue
+            raw = None
+            try:
+                with net.request(url, headers={"Accept": "image/webp,image/png,image/jpeg,image/*;q=0.8"},
+                                 referer=referer, timeout=15) as resp:
+                    raw = net.read_limited(resp, net.MAX_IMAGE,
+                                           lambda: generation != self.generation)
+            except Exception as exc:            # a missing picture is not worth a dialog
+                print("image failed:", exc)
+            self.arrived.put((generation, url, raw))
+
+    def collect_images(self):
+        changed = False
+        while True:
+            try:
+                generation, url, raw = self.arrived.get_nowait()
+            except queue.Empty:
+                break
+            if generation == self.generation:
+                self.images[url] = (self.scr.image(raw) if raw else None) or False
+                changed = True
+        if changed:
+            self.relayout()
+        return changed
+
+    # ------------------------------------------------------------ drawing
+    def visible(self, margin=0):
+        lines = self.layout.lines
+        low, high = self.view.scroll - margin, self.view.scroll + self.body + margin
+        i = max(0, bisect.bisect_left(lines, (low,)) - 1)
+        while i < len(lines) and lines[i][0] < high:
+            if lines[i][0] + lines[i][1] > low:
+                yield lines[i]
+            i += 1
+
+    def draw_page(self, note=""):
+        s, view = self.scr, self.view
+        s.clear(BG)
+        if view:
+            s.clip(0, TOP, s.w, self.body)
+            off = TOP - view.scroll
+            if not self.plain:
+                self.draw_styled(off)
+            focus = self.layout.targets[view.focus][0] if view.focus is not None else None
+            for _, _, boxes in self.visible(self.body) if self.plain else ():
+                for b in boxes:
+                    if b.kind == "img" and b.data[0] and b.data[0] not in self.images \
+                            and b.data[0] not in self.asked and len(self.asked) < 120:
+                        self.asked.add(b.data[0])
+                        self.wanted.put((self.generation, b.data[0], view.url))
+                    y = b.y + off
+                    if y + b.h < TOP or y > s.h - BOTTOM:
+                        continue
+                    hot = b.focus is not None and b.focus is focus
+                    if b.kind == "text":
+                        if hot:
+                            s.fill(b.x - 2, y - 1, b.w + 4, b.h + 2, FOCUS_BG)
+                        color = LINK if b.style.link else COLORS[b.style.kind]
+                        s.text(b.x, y, b.data, self.px(b.style.size), color, b.style.bold)
+                        if b.style.link:
+                            s.fill(b.x, y + b.h - 2, b.w, 1, FOCUS if hot else (170, 190, 230))
+                    elif b.kind == "hr":
+                        s.fill(b.x, y, b.w, 1, (200, 200, 200))
+                    elif b.kind == "img":
+                        picture = self.images.get(b.data[0])
+                        if picture:
+                            s.picture(picture[0], b.x, y, b.w, b.h)
+                        else:
+                            s.fill(b.x, y, b.w, b.h, (232, 232, 228))
+                        if hot:
+                            s.frame(b.x, y, b.w, b.h, FOCUS, 3)
+                    elif b.kind == "field":
+                        self.draw_field(b, y, hot)
+            s.clip()
+            if self.layout.height > self.body:
+                bar = max(16, self.body * self.body // self.layout.height)
+                pos = (self.body - bar) * view.scroll // max(1, self.layout.height - self.body)
+                s.fill(s.w - 4, TOP + pos, 4, bar, (170, 175, 185))
+        s.fill(0, 0, s.w, TOP, BAR)
+        s.fill(0, s.h - BOTTOM, s.w, BOTTOM, BAR)
+        if view:
+            secure = view.url.startswith("https:")
+            host = urllib.parse.urlsplit(view.url).hostname or ""
+            tag = ("" if secure else "not secure  ") + host if host else ""
+            if not note and self.engine and self.engine.loading:
+                note = "scripts..."
+            if not note and self.painter and (self.painter.sent or self.queued):
+                note = "styling..."
+            tag = "   ".join(t for t in (note, tag) if t)
+            tw = s.measure(tag, 14)[0] if tag else 0
+            s.text(s.w - tw - 8, 8, tag, 14, BAR_DIM if secure else (240, 170, 90))
+            s.text(8, 6, self.fit(view.page.title or view.url, 16, s.w - tw - 30, True), 16, BAR_FG, True)
+            hint = "A open   B back   Y address   Start menu   Select skip menus"
+            if focus is not None and isinstance(focus, Link):
+                hint = focus.url or "A press"
+            s.text(8, s.h - BOTTOM + 5, self.fit(hint, 13, s.w - 16), 13, BAR_DIM)
+
+    def draw_styled(self, off):
+        s, view = self.scr, self.view
+        words = any(i[0] in ("word", "img", "field") for i in view.page.items)
+        if not self.layout.ready or not words and not self.layout.targets:
+            idle = self.layout.ready and not (self.engine and self.engine.loading) and not self.painter.sent
+            text = "This page came up empty. It may need a bigger browser." if idle else "One moment..."
+            s.text((s.w - s.measure(text, 17)[0]) // 2, TOP + self.body // 2 - 12, text, 17, COLORS["dim"])
+            return
+        self.painter.draw(TOP, view.scroll, self.layout.height)
+        if view.focus is not None:
+            for b in self.layout.targets[view.focus][1]:
+                x, y = max(2, b.x - 2), b.y + off - 2
+                w, h = min(b.w + 4, s.w - x - 2), b.h + 4
+                if y < s.h - BOTTOM and y + h > TOP:
+                    s.fill(x, y, w, h, FOCUS_BG, 70)
+                    s.frame(x, y, w, h, FOCUS, 2)
+
+    def draw_field(self, b, y, hot):
+        s, f = self.scr, b.data
+        px = self.px(0)
+        button = f.kind in ("submit", "image", "select")
+        plain = f.kind in ("checkbox", "radio")
+        s.fill(b.x, y, b.w, b.h, FOCUS_BG if hot else (222, 226, 234) if button else BG if plain else (255, 255, 255))
+        if not plain:
+            s.frame(b.x, y, b.w, b.h, FOCUS if hot else (140, 145, 155), 2 if hot else 1)
+        text, color = f.label(), FG
+        if not button and not plain and not f.value:
+            text, color = f.hint, COLORS["dim"]
+        s.text(b.x + (10 if button else 4), y + 4,
+               self.fit(text.replace("\n", " "), px, b.w - (18 if button else 6)), px, color)
+
+    # ------------------------------------------------------------ moving around
+    def on_screen(self, n):
+        top, bottom = self.view.scroll, self.view.scroll + self.body
+        return any(b.y >= top - 2 and b.y + min(b.h, 60) <= bottom + 2
+                   for b in self.layout.targets[n][1])
+
+    def move(self, direction):
+        targets, view = self.layout.targets, self.view
+        step = 1 if direction in ("down", "right") else -1
+        current = view.focus
+        if current is not None and not self.on_screen(current):
+            current = view.focus = None
+        shown = [n for n in range(len(targets)) if self.on_screen(n)]
+        pick = None
+        if current is None:
+            if shown:
+                pick = shown[0] if step > 0 else shown[-1]
+        elif direction in ("left", "right"):
+            pick = current + step if current + step in shown else None
+        else:
+            here = targets[current][1][-1 if step > 0 else 0]
+            best = None
+            for n in shown:
+                b = targets[n][1][0]
+                gap = (b.y + b.h - here.y - here.h) * step
+                if n == current or gap <= 4:
+                    continue
+                score = (gap // 8, abs(b.x + b.w / 2 - here.x - here.w / 2))
+                if best is None or score < best[0]:
+                    best = (score, n)
+            pick = best[1] if best else None
+        if pick is not None:
+            view.focus = pick
+            return
+        before = view.scroll
+        self.scroll_to(view.scroll + step * self.body // 3)
+        if view.scroll != before:
+            fresh = [n for n in range(len(targets)) if self.on_screen(n) and n not in shown]
+            if fresh:
+                view.focus = fresh[0] if step > 0 else fresh[-1]
+            elif view.focus is not None and not self.on_screen(view.focus):
+                view.focus = None
+
+    def activate(self):
+        if self.view.focus is None:
+            return
+        target = self.layout.targets[self.view.focus][0]
+        if self.engine and target.jsid and (isinstance(target, Link) or target.kind in ("submit", "image", "checkbox", "radio")):
+            direct = isinstance(target, Link) and target.url and (lambda: self.go(target.url, referer=self.view.url))
+            self.tell_page({"t": "click", "node": target.jsid}, direct or None)
+        elif isinstance(target, Link):
+            if not target.url:
+                return
+            self.go(target.url, referer=self.view.url, hint=target.download)
+        elif isinstance(target, Field):
+            self.use_field(target)
+
+    def use_field(self, f):
+        if f.kind in ("submit", "image"):
+            self.submit(f.form, f)
+            return
+        if f.kind == "checkbox":
+            f.checked = not f.checked
+        elif f.kind == "radio":
+            for other in f.form.fields:
+                if other.kind == "radio" and other.name == f.name:
+                    if other.checked != (other is f):
+                        other.checked = other is f
+                        self.show_field(other)
+        elif f.kind == "select":
+            if f.options:
+                values = [v for _, v in f.options]
+                pick = self.menu(f.hint or "Choose", [t or "-" for t, _ in f.options],
+                                 start=values.index(f.value) if f.value in values else 0)
+                if pick is not None:
+                    f.value = values[pick]
+                    if self.engine and f.jsid:
+                        self.show_field(f)
+                        self.tell_page({"t": "input", "node": f.jsid, "value": f.value})
+                        return
+        else:
+            text = self.keyboard(f.hint or "Type", f.value, f.kind == "password")
+            if text is None:
+                return
+            f.value = text
+            entries = [o for o in f.form.fields if o.kind not in ("hidden", "submit", "image", "checkbox", "radio", "select")]
+            if self.engine and f.jsid:
+                self.show_field(f)
+                self.tell_page({"t": "input", "node": f.jsid, "value": text,
+                                "enter": f.kind != "textarea" and bool(text) and
+                                (len(entries) == 1 or f.kind == "search")})
+                return
+            if len(entries) == 1 and f.kind != "textarea" and text:
+                self.submit(f.form, None)
+                return
+        self.show_field(f)
+
+    def submit(self, form, clicked):
+        if not form.action:
+            self.message("Form", "This form needs a full browser.")
+            return
+        url, data = form_request(form, clicked)
+        self.go(url, data, referer=self.view.url)
+
+    def address(self):
+        text = self.keyboard("Address or search words", "")
+        if text is None or not text.strip():
+            return
+        text = text.strip()
+        if text.startswith("about:"):
+            url = text
+        elif "://" in text:
+            url = text
+        elif " " not in text and ("." in text.split("/")[0] or text.startswith("localhost")):
+            url = "https://" + text
+        else:
+            url = SEARCH + urllib.parse.quote_plus(text)
+        try:
+            self.go(url if url.startswith("about:") else clean_url(url), referer=None)
+        except (ValueError, UnicodeError):
+            self.message("Address", "That is not a valid address:\n" + text)
+
+    # ------------------------------------------------------------ main menu
+    def main_menu(self):
+        view = self.view
+        marked = [b for b in self.data["bookmarks"] if b[1] == view.url]
+        web = view.url.startswith("http")
+        options = [("Type an address or search", self.address),
+                   ("Start page and bookmarks", lambda: self.go("about:home")),
+                   ("Reload", lambda: self.go(view.url, view.data, view.referer, replace=True))]
+        if web:
+            options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
+        options += [("Downloads", lambda: self.go("about:downloads")),
+                    ("Bigger text", lambda: self.zoom(2)),
+                    ("Smaller text", lambda: self.zoom(-2)),
+                    ("Pictures: %s" % ("on" if self.data["images"] else "off"), self.toggle_images),
+                    ("Page style: %s" % ("full" if self.data["styled"] else "simple text"), self.toggle_styled),
+                    ("JavaScript: %s" % ("on" if self.data["javascript"] else "off"), self.toggle_js),
+                    ("Ads and trackers: %s" % ("allowed" if self.data["ads"] else "skipped"), self.toggle_ads),
+                    ("Buttons", self.help),
+                    ("Exit browser", self.leave)]
+        pick = self.menu("Menu", [o[0] for o in options])
+        if pick is not None:
+            options[pick][1]()
+
+    def leave(self):
+        raise Quit()
+
+    def toggle_bookmark(self):
+        url = self.view.url
+        kept = [b for b in self.data["bookmarks"] if b[1] != url]
+        if len(kept) == len(self.data["bookmarks"]):
+            kept.append([self.view.page.title or url, url])
+        self.data["bookmarks"] = kept
+        self.save_data()
+
+    def zoom(self, by):
+        self.data["zoom"] = min(32, max(12, self.data["zoom"] + by))
+        self.save_data()
+        if self.painter:
+            self.painter.load(self.view.page, self.data["zoom"], self.view.page.scripts or self.view.page.js)
+        self.relayout()
+
+    def toggle_images(self):
+        self.data["images"] = not self.data["images"]
+        self.save_data()
+        self.view.goal = self.view.scroll
+        self.open_visit(self.view)
+
+    def toggle_styled(self):
+        self.data["styled"] = not self.data["styled"]
+        self.save_data()
+        self.open_visit(self.view)
+
+    def toggle_ads(self):
+        self.data["ads"] = not self.data["ads"]
+        self.save_data()
+        if self.view.url.startswith("http"):
+            self.go(self.view.url, self.view.data, self.view.referer, replace=True)
+
+    def toggle_js(self):
+        self.data["javascript"] = not self.data["javascript"]
+        self.save_data()
+        if self.view.url.startswith("http"):
+            self.go(self.view.url, self.view.data, self.view.referer, replace=True)
+
+    def help(self):
+        self.message("Buttons",
+                     "D-pad: move between links and scroll\nRight stick: smooth scroll\n"
+                     "L1 / R1: page up / down     L2 / R2: top / end\n"
+                     "A: open     B: back     Y: address or search\n"
+                     "X: next link     Start: menu\nSelect: skip past the site's menus\nStart + Select: exit")
+
+    # ------------------------------------------------------------ downloads
+    def pick_folder(self, name):
+        """Any folder on the games partition(s)."""
+        choices = []
+        for root in self.roots:
+            good, every = net.folders_for(name, root)
+            choices += [os.path.join(root, d) for d in good + [d for d in every if d not in good]]
+        if not choices:
+            self.message("Save", "No game folders found in %s." % " or ".join(self.roots))
+            return None
+        pick = self.menu("Save in which folder?", choices)
+        return None if pick is None else choices[pick]
+
+    def choose_dest(self, title, name, note, inner=None):
+        """Ask where a file goes. Returns a folder or None."""
+        options, folders = [], []
+        for root in self.roots:
+            for d in net.folders_for(inner or name, root)[0]:
+                folders.append(os.path.join(root, d))
+                options.append("Save in " + folders[-1])
+        inbox = os.path.join(self.roots[0], "downloads")
+        options += ["Save in " + inbox, "Choose another folder...", "Cancel"]
+        pick = self.menu(title, options, note)
+        if pick is None or pick == len(options) - 1:
+            return None
+        if pick == len(options) - 2:
+            return self.pick_folder(inner or name)
+        return (folders + [inbox])[pick]
+
+    def free_path(self, folder, name):
+        """Path to write, after asking about an existing file. None = cancel."""
+        path = os.path.join(folder, name)
+        if not os.path.exists(path):
+            return path
+        pick = self.menu("Already there", ["Keep both", "Replace the old file", "Cancel"],
+                         "%s already exists in %s." % (name, folder))
+        if pick == 1 and os.path.isfile(path):
+            return path
+        if pick == 0:
+            stem, ext = os.path.splitext(name)
+            n = 2
+            while os.path.exists(path):
+                path = os.path.join(folder, "%s (%d)%s" % (stem, n, ext))
+                n += 1
+            return path
+        return None
+
+    def save(self, res):
+        size = net.human(res.size) if res.size else "size unknown"
+        host = urllib.parse.urlsplit(res.url).hostname or ""
+        note = "%s\n%s, from %s" % (res.name, size, host)
+        zipped = res.name.lower().endswith(".zip")
+        if zipped:
+            # Look inside first, then ask: the zip's name rarely says which console.
+            if self.menu("Download file?", ["Download", "Cancel"], note) != 0:
+                return
+            folder = os.path.join(self.roots[0], "downloads")
+        else:
+            folder = self.choose_dest("Download file?", res.name, note)
+            if not folder:
+                return
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = self.free_path(folder, res.name)
+            if not path:
+                return
+            state = {"got": 0, "total": res.size, "began": time.time()}
+
+            def progress(got, total):
+                state["got"], state["total"] = got, total
+
+            def report():
+                got, total = state["got"], state["total"]
+                speed = got / max(0.5, time.time() - state["began"])
+                text = "%s%s   %s/s" % (net.human(got), " of " + net.human(total) if total else "",
+                                        net.human(speed))
+                return (min(1.0, got / float(total)) if total else None), text
+
+            self.busy("Downloading " + res.name,
+                      lambda cancelled: net.download(res, path, progress, cancelled), report)
+            if zipped:
+                path = self.place_zip(path)
+        except net.Cancelled:
+            return
+        except Exception as exc:                # network, card full, read-only card...
+            print("download failed:", type(exc).__name__, exc)
+            self.message("Download failed", net.explain(exc))
+            return
+        self.data["downloads"] = (self.data["downloads"] + [path])[-50:]
+        self.save_data()
+        if os.path.basename(os.path.dirname(path)) != "downloads":
+            self.new_games = True
+        self.message("Saved", "%s\n\nin %s" % (os.path.basename(path), os.path.dirname(path)))
+
+    def place_zip(self, path):
+        """Offer to move or unpack a downloaded zip, based on what is in it."""
+        try:
+            with zipfile.ZipFile(path) as zf:
+                names = [i.filename for i in zf.infolist() if not i.is_dir()]
+        except (zipfile.BadZipFile, OSError):
+            self.message("Zip file", "This does not look like a working zip file. It was saved anyway.")
+            return path
+        inner = next((n for n in names if os.path.splitext(n)[1].lower() in net.ROM_DIRS), None)
+        listing = ", ".join(os.path.basename(n) for n in names[:3]) + (" ..." if len(names) > 3 else "")
+        note = "%d file%s inside: %s" % (len(names), "" if len(names) == 1 else "s", listing)
+        folder = self.choose_dest("Where should it go?", os.path.basename(path), note, inner)
+        if not folder:
+            return path
+        os.makedirs(folder, exist_ok=True)
+        how = self.menu("Unpack the zip?", ["Unpack it", "Keep it zipped"],
+                        "Most cartridge games also run zipped. Disc games and WADs need unpacking.")
+        if how is None:
+            return path
+        if how == 0:
+            written = self.busy("Unpacking", lambda cancelled: net.unzip(path, folder, cancelled),
+                                lambda: (None, "Unpacking..."))
+            os.remove(path)
+            wanted = [w for w in written if os.path.splitext(w)[1].lower() in net.ROM_DIRS]
+            return (wanted or written or [folder])[0]
+        if folder == os.path.dirname(path):
+            return path
+        target = self.free_path(folder, os.path.basename(path))
+        if not target:
+            return path
+        shutil.move(path, target)
+        return target
+
+    # ------------------------------------------------------------ main loop
+    def handle(self, key):
+        view = self.view
+        if key in ("up", "down", "left", "right"):
+            self.move(key)
+        elif key == "a":
+            self.activate()
+        elif key == "b":
+            if not self.back() and self.confirm("Exit", "Close the browser?"):
+                raise Quit()
+        elif key == "y":
+            self.address()
+        elif key == "x":
+            self.move("right")
+        elif key == "start":
+            self.main_menu()
+        elif key == "select":
+            self.skip_menus()
+        elif key in ("l1", "r1"):
+            self.scroll_to(view.scroll + (self.body - 40) * (1 if key == "r1" else -1))
+        elif key == "l2":
+            self.scroll_to(0)
+        elif key == "r2":
+            self.scroll_to(self.layout.height)
+
+    def run(self, url):
+        self.go("about:home")
+        try:
+            if url:
+                self.go(url)
+            dirty = True
+            while True:
+                keys = self.events(16 if self.inp.stick else 60)
+                for key in keys:
+                    self.handle(key)
+                if self.inp.stick:
+                    self.scroll_to(self.view.scroll + self.inp.stick * 22)
+                    dirty = True
+                if self.collect() or keys or dirty:
+                    self.draw_page()
+                    self.scr.show()
+                    dirty = False
+        except Quit:
+            pass
+        self.stop_engine()
+        self.goodbye()
+        self.stop_painter()
+
+    def collect(self):
+        """Whatever the helpers finished in the meantime. True if the screen changed."""
+        return self.collect_engine() | self.collect_images() | self.collect_painter()
+
+    def goodbye(self):
+        """New games only show up once EmulationStation has re-read the folders."""
+        if not self.new_games or not os.path.exists("/usr/bin/emulationstation"):
+            return
+        self.inp.down.clear()
+        try:
+            if self.confirm("New games", "Restart the game list now so the new files show up?",
+                            "Restart game list", "Later"):
+                subprocess.call(["sudo", "systemctl", "restart", "emulationstation"])
+        except Quit:
+            pass
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--window"]
+    app = Browser("--window" in sys.argv)
+    try:
+        app.run(args[0] if args else None)
+    finally:
+        sdl.Quit()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        sys.exit(1)
