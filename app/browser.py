@@ -8,6 +8,11 @@ the console.
 On a PC:  BROWSER_ROMS=~/browser-test python3 browser.py --window [address]
 """
 
+import update
+
+if __name__ == "__main__":
+    update.finish()         # before anything else is loaded: it may replace all of it
+
 import bisect
 import html
 import json
@@ -37,6 +42,9 @@ DEFAULTS = {
     "javascript": True,
     "ads": False,               # ad and tracking scripts cost more than most pages
     "styled": True,             # pages as their makers meant them, not just text
+    "updates": True,            # look for a new version now and then
+    "checked": 0,               # when that last worked
+    "latest": "",               # and the version it found
     "bookmarks": [
         ["Wikipedia", "https://en.wikipedia.org/"],
         ["PDRoms - homebrew news", "https://pdroms.de/"],
@@ -97,6 +105,8 @@ class Browser:
         self.waiting = False        # a click is being handled by the page's scripts
         self.acted = 0              # when the user last did something
         self.auto = 0               # things scripts did on their own since then
+        self.found = queue.Queue()  # a newer version, from look_for_update
+        self.restart = False
         for _ in range(2):
             threading.Thread(target=self.image_worker, daemon=True).start()
 
@@ -347,7 +357,11 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         rows = "".join('<li><a href="%s">%s<br><small>%s</small></a></li>' % (
             html.escape(u), html.escape(t), html.escape(u.split("://")[-1].rstrip("/")))
             for t, u in self.data["bookmarks"])
-        return ("<title>Start page</title>" + self.OWN_CSS + "<h2>Web Browser</h2>"
+        news = ""
+        if update.newer(self.data["latest"]):
+            news = ('<ul><li><a href="about:update">Version %s is here<br><small>You have %s. Select this to update.'
+                    "</small></a></li></ul>" % (html.escape(self.data["latest"]), html.escape(update.current())))
+        return ("<title>Start page</title>" + self.OWN_CSS + "<h2>Web Browser</h2>" + news +
                 '<form action="https://html.duckduckgo.com/html/">'
                 '<input type="search" name="q" placeholder="Search the web">'
                 '<input type="submit" value="Search"></form>'
@@ -372,6 +386,9 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             if bare == old.partition("#")[0]:
                 self.jump(name)
                 return
+        if url == "about:update":
+            self.update()
+            return
         visit = Visit(url, data, referer)
         for _ in range(4):                      # meta refresh, bounded
             if url.startswith("about:"):
@@ -1010,6 +1027,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     ("JavaScript: %s" % ("on" if self.data["javascript"] else "off"), self.toggle_js),
                     ("Ads and trackers: %s" % ("allowed" if self.data["ads"] else "skipped"), self.toggle_ads),
                     ("Buttons", self.help),
+                    ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",
+                     self.update),
                     ("Exit browser", self.leave)]
         pick = self.menu("Menu", [o[0] for o in options])
         if pick is not None:
@@ -1062,6 +1081,69 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                      "L1 / R1: page up / down     L2 / R2: top / end\n"
                      "A: open     B: back     Y: address or search\n"
                      "X: next link     Start: menu\nSelect: skip past the site's menus\nStart + Select: exit")
+
+    # ------------------------------------------------------------ updates
+    def look_for_update(self):
+        """In the background, about once a day. Any trouble can wait until the next start."""
+        def look():
+            try:
+                self.found.put(update.latest().version)
+            except Exception as exc:
+                print("no update check:", type(exc).__name__, exc)
+        if self.data["updates"] and update.current() and abs(time.time() - self.data["checked"]) > 20 * 3600:
+            threading.Thread(target=look, daemon=True).start()
+
+    def collect_update(self):
+        try:
+            version = self.found.get_nowait()
+        except queue.Empty:
+            return False
+        self.data["checked"], self.data["latest"] = int(time.time()), version
+        self.save_data()
+        if update.newer(version) and self.view.url == "about:home" and self.view.focus is None:
+            self.go("about:home", replace=True)
+        return True
+
+    def update(self):
+        if not update.current():
+            self.message("Updates", "This copy runs from the source code. Update it with git.")
+            return
+        auto = "Look for updates by itself: %s" % ("on" if self.data["updates"] else "off")
+        pick = self.menu("Updates", ["Look for a new version", auto], "Installed: version " + update.current())
+        if pick == 1:
+            self.data["updates"] = not self.data["updates"]
+            self.save_data()
+        if pick != 0:
+            return
+        try:
+            release = self.busy("Looking for updates", update.latest)
+            self.found.put(release.version)
+            self.collect_update()
+            if not update.newer(release.version):
+                self.message("Updates", "Version %s is the newest." % update.current())
+                return
+            note = "You have %s. Bookmarks and settings are kept.\n%s" % (update.current(), release.notes)
+            if self.menu("Update to version %s?" % release.version, ["Update now", "Later"], note) != 0:
+                return
+            state = {"got": 0, "total": release.size}
+
+            def progress(got, total):
+                state["got"], state["total"] = got, total or state["total"]
+
+            def report():
+                share = min(1.0, state["got"] / float(state["total"])) if state["total"] else None
+                return share, "Checking..." if share == 1 else net.human(state["got"])
+            self.busy("Downloading version " + release.version,
+                      lambda cancelled: update.stage(release, progress, cancelled), report)
+        except net.Cancelled:
+            return
+        except Exception as exc:
+            print("update failed:", type(exc).__name__, exc)
+            self.message("Update failed", net.explain(exc))
+            return
+        self.message("Ready", "The browser restarts now to finish the update.")
+        self.restart = True
+        raise Quit()
 
     # ------------------------------------------------------------ downloads
     def pick_folder(self, name):
@@ -1217,7 +1299,15 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
 
     def run(self, url):
         self.go("about:home")
+        updated = os.environ.pop("BROWSER_UPDATE", None)
+        began = time.time()
         try:
+            if updated == "updated":
+                self.message("Updated", "This is version %s now." % update.current())
+            elif updated:
+                self.message("Update undone", "The new version did not start, so version %s is back."
+                             % update.current())
+            self.look_for_update()
             if url:
                 self.go(url)
             dirty = True
@@ -1232,15 +1322,18 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     self.draw_page()
                     self.scr.show()
                     dirty = False
+                if began and time.time() - began > 3:
+                    began = 0
+                    update.proven()
         except Quit:
-            pass
+            update.proven()
         self.stop_engine()
         self.goodbye()
         self.stop_painter()
 
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
-        return self.collect_engine() | self.collect_images() | self.collect_painter()
+        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""
@@ -1262,6 +1355,8 @@ def main():
         app.run(args[0] if args else None)
     finally:
         sdl.Quit()
+    if app.restart:
+        update.restart()
 
 
 if __name__ == "__main__":

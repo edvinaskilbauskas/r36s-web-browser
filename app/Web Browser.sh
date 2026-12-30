@@ -15,7 +15,10 @@ if [ -f /opt/inttools/gamecontrollerdb.txt ]; then
 fi
 
 # Anything that goes wrong ends up in log.txt, readable from a PC.
-python3 -u -B "$APP_DIR/browser.py" > "$APP_DIR/log.txt" 2>&1
-RET=$?
-printf "\033c" 2>/dev/null > /dev/tty1
-exit $RET
+# In braces, so that bash has read it all: an update may replace this file meanwhile.
+{
+  python3 -u -B "$APP_DIR/browser.py" > "$APP_DIR/log.txt" 2>&1
+  RET=$?
+  printf "\033c" 2>/dev/null > /dev/tty1
+  exit $RET
+}

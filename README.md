@@ -6,7 +6,7 @@
 
 <p align="center">
   Browse the web and download homebrew games on your R36S, straight from the couch.<br>
-  Runs on ArkOS and dArkOS. No new system image, nothing to compile: it installs onto your memory card with one command.
+  Made for dArkOS and ArkOS. No new system image, nothing to compile: it installs onto your memory card with one command.
 </p>
 
 <p align="center">
@@ -47,7 +47,7 @@
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
 | <img src="docs/images/start-page.png" alt="Start page with search and bookmarks" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, text size, page style and JavaScript settings" width="400"><br>Menu |
 
-<sub>Unedited captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>.</sub>
+<sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
 ## Install
 
