@@ -42,6 +42,7 @@ def png(w, h, rgb):
 FILES = {
     "/a.css": ("text/css", b"@import 'b.css'; #two{background:url(green.png)}"),
     "/b.css": ("text/css", b"#one{background:#ff0000}"),
+    "/other.css": ("text/css", b"#one{background:#0000ff!important}"),
     "/green.png": ("image/png", png(8, 8, (0, 200, 0))),
     "/blue.png": ("image/png", png(300, 50, (0, 0, 220))),
 }
@@ -235,6 +236,17 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         missing = [name for name, ok in zip(MODERN, pool.map(green, MODERN.values())) if not ok]
     check("modern CSS (%d rules)" % len(MODERN), not missing, missing)
+
+    one = Shown("http://127.0.0.1:1/", """<style>body{margin:0}.f{display:flex;flex-direction:column}.f div{white-space:nowrap;overflow:hidden}a{display:block}</style>
+        <div style="display:grid;grid-template-columns:200px 200px"><div class=f><a href=1>.</a><div>%s</div></div><a href=2>.</a></div>""" % ("long words " * 30))
+    widths = [(round(b[0].x), round(b[0].w)) for t, b in one.layout.targets]
+    check("long lines do not widen a column", widths == [(0, 200), (200, 200)], widths)
+    one.p.stop()
+
+    one = Shown(here, """<style>body{margin:0}</style><link rel="Preload  StyleSheet" href=a.css as=style><link rel="alternate stylesheet" href=other.css>
+        <div id=one style="width:100px;height:40px"></div>""")
+    check("style sheets with more than one role", one.at(50, 20) == (255, 0, 0), one.at(50, 20))
+    one.p.stop()
 
     # A page is opened again with the same sheets, or others: parsed ones are kept, but must not leak.
     p = styled.Painter(here, Scr, 422, True)

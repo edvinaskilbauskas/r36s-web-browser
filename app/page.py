@@ -40,6 +40,8 @@ class Style:
 
 
 class Link:
+    video = False               # plays full screen, see video.py
+
     def __init__(self, url, download=None, jsid=0):
         self.url, self.download, self.jsid = url, download, jsid
 
@@ -119,6 +121,32 @@ DOCTYPE = "<!DOCTYPE html>"
 ATTRIBUTE = re.compile(r''' ([\w:.-]+)(?:="([^"]*)")?''', re.A)
 
 
+VIDEO = re.compile(r"""<video\b((?:[^>"']|"[^"]*"|'[^']*'){0,3000})>(.{0,20000}?)</video\s*>""", re.I | re.S)
+SOURCE = re.compile(r"""<source\b((?:[^>"']|"[^"]*"|'[^']*'){0,3000})>""", re.I)
+ANY_ATTRIBUTE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
+
+
+def video_link(match):
+    """What stands in for a <video>: its picture, as a link that plays it full screen."""
+    def read(text):
+        return {k.lower(): html.unescape(a or b or c).strip() for k, a, b, c in ANY_ATTRIBUTE.findall(text)}
+    a = read(match.group(1))
+    files = [a] + [read(s) for s in SOURCE.findall(match.group(2))]
+    files = [(f.get("src") or f.get("data-src") or "", f.get("type", "")) for f in files]
+    files = [f for f in files if f[0] and not re.match(r"(?!https?:)[\w+.-]+:", f[0], re.I)]     # no blob: or data:
+    # H.264 is the kindest to the console's processor.
+    files.sort(key=lambda f: "av01" in f[1] or "vp9" in f[1] or "hvc1" in f[1]
+               or not ("mp4" in f[1] or ".mp4" in f[0].lower()))
+    say = functools.partial(html.escape, quote=True)
+    poster = '<img src="%s" alt="" style="display:block;width:100%%">' % say(a["poster"]) if a.get("poster") else ""
+    if not files:
+        return poster
+    wide = "max-width:%spx;" % a["width"] if a.get("width", "").isdigit() else ""
+    return ('<a href="%s" data-video="1" class="%s" style="display:block;%sopacity:1;visibility:visible;background:#16191f;'
+            'color:#ffffff;text-align:center;text-decoration:none">%s<span style="display:block;padding:9px;font:bold 16px '
+            'sans-serif;color:#ffffff">\u25b6 Play video</span></a>' % (say(files[0][0]), say(a.get("class", "")), wide, poster))
+
+
 def plain(text):
     return text.replace("&lt;", "<").replace("&quot;", '"').replace("&amp;", "&") if "&" in text else text
 
@@ -132,6 +160,7 @@ class Page(HTMLParser):
 
     def __init__(self, url, source="", js=False, scripts=False):
         HTMLParser.__init__(self, convert_charrefs=True)
+        self.serial = 0         # its number, if scripts made it
         self.scripts = scripts  # they will run, so <noscript> does not apply
         self.html = ""
         self.targets = []       # every Link and Field, in reading order
@@ -164,6 +193,8 @@ class Page(HTMLParser):
 
     def feed(self, data):
         fresh = not self.html
+        if "<video" in data or "<VIDEO" in data:
+            data = VIDEO.sub(video_link, data)
         self.html += data
         if not (self.js and fresh and self.feed_ours(data)):
             HTMLParser.feed(self, data)
@@ -310,7 +341,9 @@ class Page(HTMLParser):
             self._pop("a")
             url = resolve(self.base, a["href"]) if a.get("href") else None
             if url or jsid:
-                self._push("a", link=self._target("a", Link(url, a.get("download") if "download" in a else None, jsid)))
+                link = Link(url, a.get("download") if "download" in a else None, jsid)
+                link.video = "data-video" in a and bool(url)
+                self._push("a", link=self._target("a", link))
             else:
                 self._push("a")
         elif tag == "img":
@@ -544,6 +577,7 @@ class Box:
 
 
 class Layout:
+    measured = None         # see styled.StyledLayout
     """Places a Page's items in lines `width` pixels wide.
 
     measure(text, size, bold) -> (w, h);  image_size(url) -> (w, h) or None

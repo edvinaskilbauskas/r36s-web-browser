@@ -29,6 +29,9 @@ STRIP = 212                     # height of one painted strip
 MAX_STRIPS = 14
 MAX_CSS = 3 * 1024 * 1024
 MAX_PICTURES = 160              # per page
+MAX_GIF = 8 * 1024 * 1024       # one moving picture
+MAX_GIFS = 24 * 1024 * 1024     # all of a page
+PLAYING = 3                     # so many move at the same time
 MAX_PIXELS = 48 * 1024 * 1024   # bytes of decoded pictures per page
 
 
@@ -76,6 +79,7 @@ class Rect:
 
 class StyledLayout:
     lines = ()
+    measured = None                     # (zoom, width, height, page height, [[number, x, y, w, h]]), for scripts
 
     def __init__(self, page, height, targets, anchors, ready=True, zoom=0):
         self.zoom = zoom                # it was made with
@@ -86,7 +90,14 @@ class StyledLayout:
 class Painter:
     """One visited page. Loads can be repeated, when scripts change the page."""
 
-    def __init__(self, url, screen, body, pictures):
+    def __init__(self, url, screen, body, pictures, motion=True):
+        self.motion = motion                # GIF pictures move
+        self.movies = {}                    # number -> [time of the next frame, of the last one, asked, where it was not seen from, where we asked]
+        self.movie_bytes = 0
+        self.frames = {}                    # number -> (epoch, [(texture, x, y, w, h)])
+        self.fresh_frames = queue.Queue()
+        self.fresh_movies = []              # numbers, from the threads that fetch
+        self.played = 0.0                   # when the last frame came
         self.url, self.scr, self.body, self.pictures = url, screen, body, pictures
         self.alive = True
         self.layouts = queue.Queue()        # for the main loop
@@ -102,6 +113,7 @@ class Painter:
         self.ghost = None                   # strips from before a zoom, until there are new ones
         self.ghost_epoch = 0
         self.serial = 0
+        self.measured = None                # from the last layout, see StyledLayout
         self.sent = self.took = 0.0         # time of the last load, and how long it took
         self.epoch = 0                      # goes up with every new layout
         self.strips = OrderedDict()         # number -> (texture, h, epoch)
@@ -150,7 +162,8 @@ class Painter:
 
     def collect(self):
         """Turn painted strips into textures. True if there were any."""
-        fresh = False
+        fresh = self.collect_frames()
+        self.ask_frames()
         while True:
             try:
                 epoch, y, w, h, pixels = self.painted.get_nowait()
@@ -170,9 +183,73 @@ class Painter:
                 self.asked.pop(gone, None)
                 sdl.DestroyTexture(old[0])
 
+    def collect_frames(self):
+        fresh = False
+        while True:
+            try:
+                number, epoch, wait, parts = self.fresh_frames.get_nowait()
+            except queue.Empty:
+                return fresh
+            now, movie = time.time(), self.movies.get(number)
+            if movie:
+                movie[2] = False
+                if wait < 0:
+                    del self.movies[number]
+                elif wait:
+                    movie[0], movie[1] = max(now, movie[0] + wait / 1000.0), movie[0]
+                else:
+                    movie[3] = movie[4]
+            if not parts or epoch < self.ghost_epoch:       # or painted before the zoom
+                continue
+            self.drop_frame(number)
+            made = [(self.scr.strip(w, h, pixels), x, y, w, h) for x, y, w, h, pixels in parts]
+            self.frames[number] = (epoch, [f for f in made if f[0]])
+            self.played, fresh = now, True
+
+    def ask_frames(self):
+        """Ask for the next frame of moving pictures on the screen, a few at a time."""
+        if self.ghost or not self.where:
+            return
+        now, room = time.time(), PLAYING
+        while self.fresh_movies:
+            self.movies[self.fresh_movies.pop()] = [now, now, False, None, None]
+        for number, movie in sorted(self.movies.items()):
+            if movie[3] == (self.scroll, self.epoch):   # still out of sight
+                continue
+            room -= 1
+            if room < 0:
+                return
+            if movie[2] or now < movie[0]:
+                continue
+            if movie[3]:                                # back in sight: go on, do not catch up
+                movie[1], movie[3] = now, None
+            movie[0], movie[2], movie[4] = now, True, (self.scroll, self.epoch)
+            self.send(b"N", struct.pack("<Iiiii", number, self.scroll, self.scroll + self.body, self.scr.w,
+                                        min(1000, int((now - movie[1]) * 1000))))
+
+    def drop_frame(self, number):
+        for frame in self.frames.pop(number, (0, ()))[1]:
+            sdl.DestroyTexture(frame[0])
+
+    def playing(self):
+        return time.time() - self.played < 0.5
+
+    def draw_frames(self, top, scroll):
+        """Moving pictures, over the strips they are part of."""
+        settled = self.complete(scroll)
+        for number, (epoch, parts) in list(self.frames.items()):
+            if epoch != self.epoch and settled:         # made for another layout
+                self.drop_frame(number)
+                continue
+            for tex, x, y, w, h in parts:
+                if y + h > scroll and y < scroll + self.body:
+                    self.scr.picture(tex, x, top + y - scroll, w, h)
+
     def zoomed(self, scroll, factor):
         """A layout with another zoom is here. Show the old strips, scaled, until it is painted."""
         self.drop_ghost()
+        for number in list(self.frames):
+            self.drop_frame(number)
         self.ghost, self.ghost_epoch = (self.strips, scroll, factor), self.epoch
         self.strips, self.asked = OrderedDict(), {}
 
@@ -213,6 +290,8 @@ class Painter:
             if (not strip or strip[2] != self.epoch) and self.asked.get(n) != self.epoch:
                 self.asked[n] = self.epoch
                 self.send(b"T", struct.pack("<iii", n * STRIP, self.scr.w, STRIP))
+        if not self.ghost:
+            self.draw_frames(top, scroll)
 
     def complete(self, scroll):
         return all((self.strips.get(n) or (0, 0, -1))[2] == self.epoch
@@ -228,6 +307,8 @@ class Painter:
         with self.turn:
             self.turn.notify_all()
         self.drop_ghost()
+        for number in list(self.frames):
+            self.drop_frame(number)
         for tex, _, _ in self.strips.values():
             sdl.DestroyTexture(tex)
         self.strips.clear()
@@ -264,6 +345,11 @@ class Painter:
                     y, w, h = struct.unpack_from("<iii", body)
                     if 0 < w <= 4096 and 0 < h <= 4096 and len(body) == 12 + w * h * 4:
                         self.painted.put((self.epoch, y, w, h, body[12:]))
+                elif kind == b"m":
+                    number, *sizes = struct.unpack_from("<Iffff", body)
+                    self.measured = number, sizes + [[list(b) for b in struct.iter_unpack("<Iffff", body[20:])]]
+                elif kind == b"f":
+                    self.frame(body)
                 elif kind == b"c":
                     threading.Thread(target=self.answer_sheet, args=(body,), daemon=True).start()
                 elif kind == b"i":
@@ -278,6 +364,18 @@ class Painter:
         if not wanted:
             print("pagehost: stopped by itself, exit status", code)
         self.alive = False
+
+    def frame(self, body):
+        number, wait, count = struct.unpack_from("<IiI", body)
+        at, parts = 12, []
+        for _ in range(count):
+            x, y, w, h = struct.unpack_from("<iiii", body, at)
+            at += 16
+            if not (0 < w <= 4096 and 0 < h <= 4096 and at + w * h * 4 <= len(body)):
+                raise ValueError("frame")
+            parts.append((x, y, w, h, body[at:at + w * h * 4]))
+            at += w * h * 4
+        self.fresh_frames.put((number, self.epoch, wait, parts))
 
     def laid_out(self, body):
         serial, height, count, marked = struct.unpack_from("<IIII", body)
@@ -309,7 +407,10 @@ class Painter:
             self.where = where
             self.turn.notify_all()
         self.epoch += 1
-        self.layouts.put(StyledLayout(page, height, targets, anchors, zoom=zoom))
+        layout = StyledLayout(page, height, targets, anchors, zoom=zoom)
+        if self.measured and self.measured[0] == serial:
+            layout.measured = self.measured[1]
+        self.layouts.put(layout)
 
     # ------------------------------------------------------------ what the page refers to
     def check(self, url):
@@ -407,7 +508,7 @@ class Painter:
                     raw = url and url.startswith("http") and PICTURES.get(url)
                     if url and raw is None:
                         raw = self.get(url, "image/webp,image/svg+xml,image/png,image/jpeg,image/*;q=0.8",
-                                       net.MAX_IMAGE)[0]
+                                       MAX_GIF if urllib.parse.urlsplit(url).path.lower().endswith(".gif") else net.MAX_IMAGE)[0]
                         PICTURES.put(url, raw)
                 if not raw:
                     continue
@@ -420,6 +521,10 @@ class Painter:
                 if got and self.pixels + len(got[4]) <= MAX_PIXELS:
                     self.pixels += len(got[4])
                     self.send(b"I", struct.pack("<IIffii", number, 0, *got[:4]) + got[4])
+                    if self.motion and raw.startswith(b"GIF8") and self.movie_bytes + len(raw) <= MAX_GIFS:
+                        self.movie_bytes += len(raw)
+                        self.send(b"G", struct.pack("<I", number) + raw)
+                        self.fresh_movies.append(number)
             except Exception as exc:            # a missing picture is not worth a dialog
                 print("picture failed:", src[:200], exc)
 

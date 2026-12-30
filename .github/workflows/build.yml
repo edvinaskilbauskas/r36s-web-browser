@@ -61,7 +61,7 @@ jobs:
           name: helpers
           path: app
       - run: chmod +x app/js/jshost-* app/render/pagehost-*
-      - run: sudo apt-get update -q && sudo apt-get install -qy libsdl2-2.0-0 libsdl2-ttf-2.0-0 libsdl2-image-2.0-0
+      - run: sudo apt-get update -q && sudo apt-get install -qy libsdl2-2.0-0 libsdl2-ttf-2.0-0 libsdl2-image-2.0-0 ffmpeg
       - run: make test
         env:
           SLOW: 3

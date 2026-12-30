@@ -24,6 +24,11 @@ class Surface(C.Structure):
     _fields_ = [("flags", U32), ("format", P), ("w", I), ("h", I), ("pitch", I), ("pixels", P)]
 
 
+class AudioSpec(C.Structure):
+    _fields_ = [("freq", I), ("format", C.c_uint16), ("channels", U8), ("silence", U8), ("samples", C.c_uint16),
+                ("padding", C.c_uint16), ("size", U32), ("callback", P), ("userdata", P)]
+
+
 class Guid(C.Structure):
     _fields_ = [("data", U8 * 16)]
 
@@ -96,6 +101,13 @@ DeviceGuid = _sig(sdl, "SDL_JoystickGetDeviceGUID", Guid, I)
 JoyName = _sig(sdl, "SDL_JoystickNameForIndex", C.c_char_p, I)
 RWFromMem = _sig(sdl, "SDL_RWFromConstMem", P, C.c_char_p, I)
 SetTitle = _sig(sdl, "SDL_SetWindowTitle", None, P, C.c_char_p)
+InitMore = _sig(sdl, "SDL_InitSubSystem", I, U32)
+OpenAudio = _sig(sdl, "SDL_OpenAudioDevice", U32, C.c_char_p, I, C.POINTER(AudioSpec), C.POINTER(AudioSpec), I)
+PauseAudio = _sig(sdl, "SDL_PauseAudioDevice", None, U32, I)
+QueueAudio = _sig(sdl, "SDL_QueueAudio", I, U32, C.c_char_p, U32)
+QueuedAudio = _sig(sdl, "SDL_GetQueuedAudioSize", U32, U32)
+ClearAudio = _sig(sdl, "SDL_ClearQueuedAudio", None, U32)
+CloseAudio = _sig(sdl, "SDL_CloseAudioDevice", None, U32)
 if img:
     LoadImage = _sig(img, "IMG_Load_RW", C.POINTER(Surface), P, I)
 TtfInit = _sig(ttf, "TTF_Init", I)
@@ -104,6 +116,7 @@ SizeText = _sig(ttf, "TTF_SizeUTF8", I, P, C.c_char_p, C.POINTER(I), C.POINTER(I
 RenderText = _sig(ttf, "TTF_RenderUTF8_Blended", C.POINTER(Surface), P, C.c_char_p, Color)
 
 ARGB8888 = 0x16362004
+IYUV = 0x56555949
 # The button layout of the RK3326 handhelds, for pads missing from the database.
 FALLBACK_PAD = ("%s,%s,x:b2,a:b1,b:b0,y:b3,back:b12,start:b13,dpleft:b10,dpdown:b9,"
                 "dpright:b11,dpup:b8,leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,"
@@ -111,6 +124,15 @@ FALLBACK_PAD = ("%s,%s,x:b2,a:b1,b:b0,y:b3,back:b12,start:b13,dpleft:b10,dpdown:
                 "rightx:a2,righty:a3,platform:Linux,")
 CJK = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+
+
+def open_audio(rate):
+    """A speaker for 16 bit stereo, still paused, or None. Give it sound with QueueAudio."""
+    want = AudioSpec(freq=rate, format=0x8010, channels=2, samples=2048)
+    device = OpenAudio(None, 0, C.byref(want), None, 0) if InitMore(0x10) == 0 else 0
+    if not device:
+        print("no sound:", GetError().decode("utf-8", "replace"))
+    return device or None
 
 
 def _load_image(raw, max_w, max_h):

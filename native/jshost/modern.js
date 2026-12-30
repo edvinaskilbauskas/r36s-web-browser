@@ -274,6 +274,7 @@ export function addModern(G, window, document, { parseHTML, later, width, height
   }
   add('DOMRectReadOnly', DOMRectReadOnly); add('DOMRect', class DOMRect extends DOMRectReadOnly {});
   add('DOMPoint', class DOMPoint { constructor(x = 0, y = 0, z = 0, w = 1) { this.x = x; this.y = y; this.z = z; this.w = w; } });
+  add('SVGAnimatedString', class SVGAnimatedString { get baseVal() { return ''; } get animVal() { return ''; } });
   add('IntersectionObserverEntry', class IntersectionObserverEntry { get isIntersecting() { return true; } get intersectionRatio() { return 1; } get target() { return null; } get boundingClientRect() { return new DOMRectReadOnly(); } });
   add('ResizeObserverEntry', class ResizeObserverEntry { get contentRect() { return new DOMRectReadOnly(); } get contentBoxSize() { return []; } get borderBoxSize() { return []; } });
   add('XMLSerializer', class XMLSerializer { serializeToString(n) { return n.outerHTML ?? (n.documentElement ? n.documentElement.outerHTML : n.textContent); } });

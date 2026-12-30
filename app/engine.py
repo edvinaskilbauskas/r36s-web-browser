@@ -235,11 +235,16 @@ class Engine:
                 self.jobs.put((kind, m))
         elif kind == "dom":
             # Parsed here, off the main thread; only the newest one gets drawn.
+            began = time.time()
             page = Page(str(m.get("base") or self.url), "", js=True)
             page.feed(str(m["html"])[:net.MAX_PAGE * 2])
             page.close()
             page.title = str(m.get("title") or "")[:300]
+            page.serial = int(m.get("n") or 0)
             self.events.put(("dom", page))
+            took = time.time() - began
+            if took > 0.03:                     # the page's scripts should not be faster than we are
+                self.post({"t": "took", "ms": int(took * 1000)})
         elif kind == "cookie":
             net.set_page_cookie(self.url, str(m["v"]))
         elif kind == "store":
@@ -262,6 +267,8 @@ class Engine:
             if origin(new) == self.origin:
                 self.url = new
                 self.events.put((kind, dict(m, url=new)))
+        elif kind == "scroll":
+            self.events.put((kind, float(m["y"])))
         elif kind in ("nav", "back"):
             self.events.put((kind, m))
 

@@ -1,12 +1,12 @@
-.PHONY: build test test_core test_scripts test_render test_ui test_simple test_update test_speed package run
+.PHONY: build test test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places package run
 GAMES ?= $(HOME)/browser-test
 
 build:
 	native/build.sh
 
-test: test_core test_scripts test_render test_ui test_simple test_update test_speed
+test: test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places
 
-test_core test_scripts test_render test_ui test_update test_speed:
+test_core test_scripts test_render test_ui test_update test_speed test_video test_places:
 	python3 tests/$@.py
 
 test_simple:

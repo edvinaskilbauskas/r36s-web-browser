@@ -31,9 +31,11 @@ import zipfile
 import cache
 import engine
 import history
+import icons
 import net
 import sdl
 import styled
+import video
 from page import Field, Layout, Link, Page, clean_url, form_request
 
 APP_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -45,6 +47,7 @@ DEFAULTS = {
     "zoom_since": 6,            # the version that last changed this default; see load_data
     "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
+    "motion": True,             # GIF pictures move
     "javascript": True,
     "ads": False,               # ad and tracking scripts cost more than most pages
     "styled": True,             # pages as their makers meant them, not just text
@@ -99,6 +102,8 @@ class Browser:
         self.data = self.load_data()
         self.use_cache()
         self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
+        self.icons = icons.Icons(os.path.join(os.path.dirname(DATA_FILE), "icons"))
+        self.icons.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
         self.roots = [root]
@@ -418,6 +423,7 @@ class Browser:
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         began, self.working = time.time(), True
+        self.asked_at = began
         try:
             while thread.is_alive():
                 if not progress:
@@ -458,6 +464,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 .card{display:flex;gap:12px;align-items:center;padding:10px 13px;background:#232a3b;border:1px solid #303950;border-radius:12px}
 .card b{font-size:15px}.words{flex:1;min-width:0;line-height:1.35}
 .icon{width:36px;height:36px;line-height:36px;border-radius:10px;text-align:center;font-weight:bold;font-size:17px;color:#fff}
+.real{background:#fff}.real img{display:block;margin:0 auto;padding-top:6px}.big .real img{padding-top:7px;width:32px;height:32px}
+.top{display:flex;justify-content:space-between;align-items:baseline}.top small{font-size:16px;font-weight:bold}
 .big{background:#2b3349;border-color:#4a587a}.big b{font-size:16px}.big .icon{width:46px;height:46px;line-height:46px;font-size:22px}
 .bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#fa9820}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:14px}
@@ -476,8 +484,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return html.escape(text if len(text) <= length else text[:length - 1].rstrip() + "\u2026")
 
     def icon(self, url):
-        """A colored letter for a site. Real icons would need a request for each."""
-        name = history.site(url)
+        """The icon of a visited site, else a colored letter."""
+        name, picture = history.site(url), self.icons.get(url)
+        if picture:
+            return '<div class="icon real"><img src="%s" width="24" height="24" alt=""></div>' % picture
         return '<div class="icon" style="background:%s">%s</div>' % (
             self.TINTS[sum(name.encode("utf-8")) % len(self.TINTS)], html.escape(name[:1].upper()))
 
@@ -487,7 +497,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.short(history.host(visit["url"]), 40), below)
 
     def home_html(self):
-        out = ["<title>Start page</title>", self.OWN_CSS, "<h1>Web <span>Browser</span></h1>"]
+        out = ["<title>Start page</title>", self.OWN_CSS,
+               '<div class="top"><h1>Web <span>Browser</span></h1><small>%s</small></div>' % time.strftime("%H:%M")]
         if update.newer(self.data["latest"]):
             out.append('<a class="card new" href="about:update"><div class="words"><b>Version %s is here</b><br><small>'
                        "You have %s. Select this to update.</small></div></a>" % (
@@ -609,6 +620,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.open_visit(visit)
         if visit.data is None and visit.url.startswith("http") and not getattr(visit, "raw", None):
             self.past.visit(visit.url, visit.page.title)
+            self.icons.learn(visit.url, visit.page.html)
             visit.known = visit.url
 
     def note_place(self):
@@ -655,6 +667,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.times.setdefault("page", time.time())
         self.stop_engine()
         self.stop_painter()
+        self.told = [0, 0, 0.0]
         for item in self.images.values():
             if item:
                 sdl.DestroyTexture(item[0])
@@ -665,7 +678,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.images[visit.page.items[0][1]] = self.scr.image(visit.raw) or False
         if self.data["styled"] and styled.command() and not getattr(visit, "raw", None):
             try:
-                self.painter = styled.Painter(visit.url, self.scr, self.body, self.data["images"])
+                self.painter = styled.Painter(visit.url, self.scr, self.body, self.data["images"],
+                                              self.data["motion"])
                 if visit.goal is None and visit.scroll:
                     visit.goal = visit.scroll
                 self.plain = False
@@ -752,9 +766,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                                          f.value != f.default and f.kind not in ("submit", "button", "image")) and not getattr(f, "sent", False):
                 f.sent = True
                 p.set_field(f, new.page)
+        self.tell_place(new)
         return True
 
-    styled_at = 0
+    styled_at = asked_at = 0
     stats, times = {}, {}       # of the page on the screen
 
     def find_target(self, wanted):
@@ -807,6 +822,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     self.jump(m["url"].partition("#")[2])
             elif kind == "nav":
                 self.script_navigates(eng, m)
+            elif kind == "scroll":
+                if time.time() - self.acted < 5 and self.layout.measured:
+                    self.view.focus = None
+                    self.scroll_to(m * self.layout.measured[0])
             elif kind == "back":
                 if time.time() - self.acted < 5:
                     self.back(skip_engine=True)
@@ -819,6 +838,25 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if newest and eng is self.engine or newest and self.engine is None:
             self.replace_page(newest)
         return changed
+
+    def tell_place(self, layout=None):
+        """Tell the page's scripts where things are: after a layout, and when scrolling pauses."""
+        eng, view, now = self.engine, self.view, time.time()
+        if not eng or self.plain or not self.layout.measured:
+            return
+        zoom, width, height, total, boxes = self.layout.measured
+        if layout:
+            if layout.page.js:
+                eng.post({"t": "boxes", "n": layout.page.serial, "y": view.scroll / zoom, "w": width, "h": height, "page": total,
+                          "b": [[n] + [round(v, 1) for v in box] for n, *box in boxes]})
+                self.told = [view.scroll, view.scroll, now]
+        elif view.scroll != self.told[1]:
+            self.told[1:] = view.scroll, now
+        elif self.told[0] != view.scroll and now - self.told[2] > 0.15:
+            self.told[0] = view.scroll
+            eng.post({"t": "scroll", "y": view.scroll / zoom})
+
+    told = [0, 0, 0.0]          # the place scripts know, the last one seen, and since when
 
     def replace_page(self, page):
         """New content from the scripts; stay where the reader is."""
@@ -1059,6 +1097,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 s.round(s.w - 6, TOP + pos + 2, 4, bar - 4, 2, (130, 138, 152), 190)
         s.fill(0, 0, s.w, TOP, BAR)
         s.fill(0, s.h - BOTTOM, s.w, BOTTOM, BAR)
+        if view and (note or self.loading()):       # how far it is, as far as anyone can tell
+            began = self.times.get("began", 0) if not note else self.asked_at
+            share = 1 - 1 / (1 + max(0.0, time.time() - began) / 2.5)
+            s.fill(0, TOP - 3, int(s.w * (share * 0.4 if note else 0.4 + share * 0.55)), 3, PANEL_HI)
         if view:
             secure = view.url.startswith("https:")
             host = urllib.parse.urlsplit(view.url).hostname or ""
@@ -1237,7 +1279,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.view.focus is None:
             return
         target = self.layout.targets[self.view.focus][0]
-        if self.engine and target.jsid and (isinstance(target, Link) or target.kind in ("submit", "image", "checkbox", "radio")):
+        if isinstance(target, Link) and target.video:
+            self.watch(target.url)
+        elif self.engine and target.jsid and (isinstance(target, Link) or target.kind in ("submit", "image", "checkbox", "radio")):
             direct = isinstance(target, Link) and target.url and (lambda: self.go(target.url, referer=self.view.url))
             self.tell_page({"t": "click", "node": target.jsid}, direct or None)
         elif isinstance(target, Link):
@@ -1246,6 +1290,26 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.go(target.url, referer=self.view.url, hint=target.download)
         elif isinstance(target, Field):
             self.use_field(target)
+
+    def watch(self, url):
+        """Play a video, full screen. Gets ffmpeg first, if the console has none."""
+        referer = self.view.url if self.view else ""
+        if engine.private(url) and not engine.private(referer):
+            self.message("Could not play the video", "A website may not reach into your home network.")
+            return
+        try:
+            if not video.ffmpeg():
+                state = [None, "Needed once, to play videos"]
+                self.busy("Getting the video player",
+                          lambda cancelled: video.install(lambda text: state.__setitem__(1, text), cancelled), lambda: state)
+            video.Player(self, url, referer).run()
+        except net.Cancelled:
+            pass
+        except video.CannotInstall as exc:
+            self.message("Videos need ffmpeg", str(exc))
+        except Exception as exc:                # any site, any file
+            print("video failed:", type(exc).__name__, exc)
+            self.message("Could not play the video", net.explain(exc))
 
     def use_field(self, f):
         if f.kind in ("submit", "image"):
@@ -1368,6 +1432,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                      min(range(len(ZOOMS)), key=lambda n: abs(ZOOMS[n] - d["zoom"])), zoom),
                     switch("Left stick", "pointer", "jumps between links", "mouse pointer"),
                     switch("Pictures", "images", "off", "on"),
+                    switch("Moving pictures", "motion", "off", "on"),
                     switch("Page style", "styled", "simple text", "full"),
                     switch("JavaScript", "javascript", "off", "on"),
                     switch("Ads and trackers", "ads", "skipped", "allowed"),
@@ -1385,7 +1450,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         if view.url.startswith("http") and changed & {"javascript", "ads"}:
             self.go(view.url, view.data, view.referer, replace=True)
-        elif changed & {"images", "styled"}:
+        elif changed & {"images", "motion", "styled"}:
             view.goal = view.scroll
             self.open_visit(view)
         elif view.url in ("about:home", "about:history") and changed & {"engine", "history"}:
@@ -1444,8 +1509,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if pick is None:
             return
         self.past.clear()
+        self.icons.clear()
         if pick == 1:
-            self.data["history"] = self.past.on = not self.data["history"]
+            self.data["history"] = self.past.on = self.icons.on = not self.data["history"]
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
 
@@ -1606,6 +1672,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         host = urllib.parse.urlsplit(res.url).hostname or ""
         note = "%s\n%s, from %s" % (res.name, size, host)
         zipped = res.name.lower().endswith(".zip")
+        if res.data is None and res.name.lower().endswith((".mp4", ".m4v", ".webm", ".mov")):
+            pick = self.menu("Video", ["Play", "Download", "Cancel"], note)
+            if pick == 0:
+                self.watch(res.url)
+            if pick != 1:
+                return
         if zipped:
             # Look inside first, then ask: the zip's name rarely says which console.
             if self.menu("Download file?", ["Download", "Cancel"], note) != 0:
@@ -1730,7 +1802,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.inp.pointing = self.data["pointer"]
                 steered = self.inp.stick or any(self.inp.left)
                 spent = int((time.time() - last) * 1000)
-                keys = self.events(max(1, 16 - spent) if steered else 45 if self.moving() else 60)
+                keys = self.events(max(1, 16 - spent) if steered else
+                                   20 if self.painter and self.painter.playing() else 45 if self.moving() else 60)
                 for key in keys:
                     self.handle(key)
                 now = time.time()
@@ -1754,6 +1827,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
+        self.tell_place()
         return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom()
 
     def goodbye(self):

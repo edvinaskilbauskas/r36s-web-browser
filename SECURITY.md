@@ -11,6 +11,10 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   to open files, start programs or use the network, and their memory is limited.
 - The app makes requests on behalf of scripts. It applies the same-origin policy and
   refuses access from websites to devices in your home network.
+- Videos are played by `ffmpeg`, which is **not** sandboxed: it reads the file from the network itself. It starts
+  only when you press play, is limited to web addresses, and has certificates checked. If the console has no
+  `ffmpeg`, the browser installs it with `apt-get` as root, from the servers the system is set up with. It stops if
+  that would replace or remove any other package.
 - Updates come only from this repository's releases, over a checked connection, and have to
   match the release's checksum. They can write only the browser's own files. They are not
   signed separately, so they are as safe as this GitHub account.
@@ -21,7 +25,8 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   which sites were visited; **Start > Settings > Saved website files** deletes them or turns this off.
 - The history (`ports/webbrowser/history.json`) holds visited addresses, how far they were read, and
   searches. It stays on the card, unencrypted. Suggestions while typing come only from it and your
-  bookmarks; nothing is sent while you type. **Start > Settings > History** deletes it or turns it off.
+  bookmarks; nothing is sent while you type. The icons of visited sites are kept next to it, in `icons`; each was
+  fetched from its own site. **Start > Settings > History** deletes both or turns them off.
 
 This is a hobby project that has not been audited. Do not use it for banking or for
 accounts that matter to you.

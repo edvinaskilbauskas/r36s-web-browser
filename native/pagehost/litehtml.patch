@@ -335,6 +335,48 @@ index 3e60d40..3cccdb3 100644
              // Sort css selectors using CSS rules.
              {
                  LITEHTML_PERF_SCOPE("parse: sort_selectors");
+diff --git a/src/el_link.cpp b/src/el_link.cpp
+index f210e5c..284f41c 100644
+--- a/src/el_link.cpp
++++ b/src/el_link.cpp
+@@ -2,12 +2,28 @@
+ #include "document.h"
+ #include "document_container.h"
+ #include <cstring>
++#include <strings.h>
+ 
+ litehtml::el_link::el_link(const std::shared_ptr<document>& doc) :
+     litehtml::html_tag(doc)
+ {
+ }
+ 
++/** rel is a list of words, in any case. Alternate sheets are off until somebody picks them. */
++static bool is_stylesheet(const char* rel)
++{
++    bool sheet = false, alternate = false;
++    while(*rel)
++    {
++        rel += strspn(rel, " \t\r\n\f");
++        size_t n  = strcspn(rel, " \t\r\n\f");
++        sheet     = sheet || (n == 10 && !strncasecmp(rel, "stylesheet", n));
++        alternate = alternate || (n == 9 && !strncasecmp(rel, "alternate", n));
++        rel += n;
++    }
++    return sheet && !alternate;
++}
++
+ void litehtml::el_link::parse_attributes()
+ {
+     html_tag::parse_attributes();
+@@ -16,7 +32,7 @@ void litehtml::el_link::parse_attributes()
+     document::ptr doc = get_document();
+ 
+     const char* rel = get_attr("rel");
+-    if(rel && !strcmp(rel, "stylesheet"))
++    if(rel && is_stylesheet(rel))
+     {
+         const char* media = get_attr("media");
+         const char* href  = get_attr("href");
 diff --git a/src/element.cpp b/src/element.cpp
 index dad12a7..e63f21f 100644
 --- a/src/element.cpp
@@ -348,6 +390,20 @@ index dad12a7..e63f21f 100644
          {
              return true;
          }
+diff --git a/src/flex_item.cpp b/src/flex_item.cpp
+index f05dd1d..f3cb0af 100644
+--- a/src/flex_item.cpp
++++ b/src/flex_item.cpp
+@@ -509,7 +509,8 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
+         {
+             auto measured_height = el->height();
+             render(0_px, 0_px, self_size.new_width(full_width, size_mode), fmt_ctx);
+-            if(el->height() != measured_height)
++            // Text that cannot wrap must not make the item, and with it the line, wider than the container.
++            if(el->height() != measured_height || full_width < render_width)
+             {
+                 stretch_full_width   = true;
+                 stretch_render_width = full_width;
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
 index 24b701e..026c189 100644
 --- a/src/html_tag.cpp

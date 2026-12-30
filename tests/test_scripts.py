@@ -214,6 +214,13 @@ def main():
     check("but not what is of no use to it", "i.png" not in out and "<script" not in out, out)
     look.eng.stop()
 
+    rel = Tab(there + "/", """<link id=l rel="preload x"><p id=o></p><script>
+      const r = l.relList, had = [r.length, r.contains('x'), r.supports('modulepreload'), r.supports('nonsense')];
+      r.add('y', 'x'); r.remove('preload'); r.toggle('z'); r.replace('y', 'w');
+      o.textContent = JSON.stringify([had, l.rel, [...r].length, o.relList === undefined]);</script>""")
+    check("link roles as a list", '[[2,true,true,false],"x w z",3,true]' in rel.text(), rel.text())
+    rel.eng.stop()
+
     # Quick ways to find elements against linkedom's own: ":empty" is something only that knows.
     pick = Tab(there + "/", """<p id=o></p><div id=box></div><script>
       let seed = 7; const r = n => (seed = (seed * 1103515245 + 12345) % 2147483648, (seed >> 8) % n), of = a => a[r(a.length)];

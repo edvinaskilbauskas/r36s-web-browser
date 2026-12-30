@@ -1,0 +1,349 @@
+"""Videos, full screen: ffmpeg decodes, we show the pictures and play the sound.
+
+ffmpeg is not part of the browser, because it is larger than all the rest. If the
+console has none, install() gets it from the package servers of its own system.
+"""
+
+import os
+import queue
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+
+import net
+import sdl
+
+CERTIFICATES = "/etc/ssl/certs/ca-certificates.crt"
+ROOM = 300 * 1024 * 1024        # free space the system needs before we add to it
+RATE = 44100                    # of the sound: 16 bit, stereo
+SECOND = RATE * 4               # its bytes
+AHEAD = 12                      # decoded pictures to keep ready
+FASTEST = 30.0                  # pictures a second
+STEP = 10                       # seconds that left and right jump
+
+
+def ffmpeg():
+    return os.environ.get("BROWSER_FFMPEG") or shutil.which("ffmpeg")
+
+
+# ---------------------------------------------------------------- getting ffmpeg
+class CannotInstall(Exception):
+    pass
+
+
+def _run(args, cancelled=lambda: False):
+    """(exit status, output). Runs as root, without ever asking for a password."""
+    root = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    env = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C"]
+    try:
+        proc = subprocess.Popen(root + env + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+    except OSError as exc:
+        raise CannotInstall("This system does not let the browser install programs.") from exc
+    out = []
+    reader = threading.Thread(target=lambda: out.append(proc.stdout.read()), daemon=True)
+    reader.start()
+    while proc.poll() is None:
+        if cancelled():
+            # sudo belongs to root, so only root may stop it. It passes the signal on.
+            subprocess.call(root + ["kill", "-TERM", str(proc.pid)], stderr=subprocess.DEVNULL)
+            proc.wait()
+            raise net.Cancelled()
+        time.sleep(0.1)
+    reader.join(5)
+    text = b"".join(out).decode("utf-8", "replace")
+    print("%s: exit status %d\n%s" % (" ".join(args[:3]), proc.returncode, text[-1500:]))
+    return proc.returncode, text
+
+
+def install(status=lambda text: None, cancelled=lambda: False):
+    """Get ffmpeg with apt. Only adds packages: the system's own ones stay as they are."""
+    if not shutil.which("apt-get"):
+        raise CannotInstall("This system has no apt-get to install ffmpeg with.")
+    if shutil.disk_usage("/").free < ROOM:
+        raise CannotInstall("The system partition has less than 300 MB left.")
+    apt = ["apt-get", "-o", "DPkg::Lock::Timeout=60", "-o", "Acquire::Retries=2"]
+    want = ["install", "-y", "--no-install-recommends", "--no-remove", "ffmpeg"]
+    status("Looking for ffmpeg...")
+    if _run(["true"])[0]:
+        raise CannotInstall("This system does not let the browser install programs.")
+    _run(apt + ["update"], cancelled)       # may fail for one server and still do for ours
+    code, plan = _run(apt + ["-s"] + want, cancelled)
+    if code:
+        raise CannotInstall("The package servers of this system do not offer ffmpeg. Is Wi-Fi on?")
+    # Replacing a library the maker of the system has adapted could break games.
+    if re.search(r"^(Remv |Inst \S+ \[)", plan, re.M):
+        raise CannotInstall("It would replace other parts of the system, so nothing was changed.")
+    status("Downloading ffmpeg...")
+    if _run(apt + ["-d"] + want, cancelled)[0]:
+        raise CannotInstall("The download failed.")
+    if cancelled():
+        raise net.Cancelled()
+    status("Installing. Please do not switch off...")
+    if _run(apt + want)[0] or not ffmpeg():     # not to be stopped half way
+        raise CannotInstall("The installation failed. See log.txt.")
+
+
+# ---------------------------------------------------------------- playing
+def source(url, referer):
+    """The part of the command that opens the video. Nothing but web addresses."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname or re.search(r"[\0-\x20]", url):
+        raise ValueError("not a web address")
+    args = ["-protocol_whitelist", "http,https,tls,tcp,crypto", "-user_agent", net.USER_AGENT, "-rw_timeout", "20000000"]
+    if parts.scheme == "https":             # ffmpeg does not check certificates unless told to
+        args += ["-tls_verify", "1", "-ca_file", CERTIFICATES]
+    came = urllib.parse.urlsplit(referer or "")
+    if came.scheme in ("http", "https") and not (came.scheme == "https" and parts.scheme == "http"):
+        args += ["-referer", "%s://%s/" % (came.scheme, came.netloc.rpartition("@")[2])]
+    return args
+
+
+def describe(text):
+    """What ffmpeg says about a file: (seconds or 0, pictures a second or 0 without any, sound?)"""
+    found = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", text)
+    length = int(found.group(1)) * 3600 + int(found.group(2)) * 60 + float(found.group(3)) if found else 0.0
+    line = re.search(r"Stream #.*Video: .*", text)
+    rate = line and re.search(r"([\d.]+) (?:fps|tbr)", line.group())
+    return length, line and (float(rate.group(1)) if rate else 25.0) or 0.0, bool(re.search(r"Stream #.*Audio: ", text))
+
+
+def clock(seconds):
+    s = int(max(0, seconds))
+    return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60) if s >= 3600 else "%d:%02d" % (s // 60, s % 60)
+
+
+class Decoder:
+    """One run of ffmpeg, from some place in the video on."""
+
+    def __init__(self, url, referer, start, size, rate, sound):
+        self.start, self.rate = start, rate
+        self.size = size[0] * size[1] * 3 // 2
+        self.pictures = queue.Queue(AHEAD)      # (time, YUV bytes), then None
+        self.sound = queue.Queue()              # bytes, then None
+        self.alive, self.errors = True, ""
+        fit = "fps=%.3f,scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear," \
+              "pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1" % ((rate,) + size + size)
+        pipes = [os.pipe() for _ in range(2 if sound else 1)]
+        cmd = [ffmpeg(), "-hide_banner", "-nostdin", "-loglevel", "error"] + source(url, referer)
+        cmd += (["-ss", "%.2f" % start] if start else []) + ["-i", url]
+        cmd += ["-map", "0:v:0", "-vf", fit, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:%d" % pipes[0][1]]
+        if sound:
+            cmd += ["-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "s16le", "pipe:%d" % pipes[1][1]]
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.PIPE, pass_fds=[w for _, w in pipes], cwd="/")
+        except OSError:
+            for r, _ in pipes:
+                os.close(r)
+            raise
+        finally:
+            for _, w in pipes:
+                os.close(w)
+        jobs = [(self.read_pictures, os.fdopen(pipes[0][0], "rb")), (self.read_errors, self.proc.stderr)]
+        if sound:
+            jobs.append((self.read_sound, os.fdopen(pipes[1][0], "rb")))
+        self.threads = [threading.Thread(target=job, args=(pipe,), daemon=True) for job, pipe in jobs]
+        for t in self.threads:
+            t.start()
+
+    def _put(self, item):
+        while self.alive:
+            try:
+                self.pictures.put(item, timeout=0.2)
+                return
+            except queue.Full:
+                pass
+
+    def read_pictures(self, pipe):
+        n = 0
+        with pipe:
+            while self.alive:
+                data = pipe.read(self.size)
+                if len(data) < self.size:
+                    break
+                self._put((self.start + n / self.rate, data))
+                n += 1
+        self._put(None)
+
+    def read_sound(self, pipe):
+        with pipe:
+            while self.alive:
+                data = pipe.read(SECOND // 20)
+                if not data:
+                    break
+                self.sound.put(data)
+        self.sound.put(None)
+
+    def read_errors(self, pipe):
+        with pipe:
+            for line in pipe:
+                self.errors = (self.errors + line.decode("utf-8", "replace"))[-1000:]
+
+    def stop(self):
+        self.alive = False
+        self.proc.kill()
+        self.proc.wait()
+
+
+class Player:
+    def __init__(self, app, url, referer):
+        self.app, self.url, self.referer = app, url, referer
+        self.size = (app.scr.w & ~1, app.scr.h & ~1)
+        self.decoder = self.texture = self.speaker = None
+        self.length, self.rate, self.paused, self.shown = 0.0, 0.0, False, 0
+        self.place = 0.0                    # where we are, in seconds
+        self.next = None                    # a picture whose time has not come
+
+    def look(self, cancelled):
+        """Ask ffmpeg what this is."""
+        proc = subprocess.Popen([ffmpeg(), "-hide_banner", "-nostdin"] + source(self.url, self.referer) + ["-i", self.url],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd="/")
+        out = []
+        reader = threading.Thread(target=lambda: out.append(proc.stderr.read()), daemon=True)
+        reader.start()
+        end = time.time() + 45
+        while reader.is_alive():
+            if cancelled() or time.time() > end:
+                proc.kill()
+                proc.wait()
+                raise net.Cancelled() if cancelled() else net.FetchError("the server takes too long")
+            reader.join(0.05)
+        proc.wait()
+        text = b"".join(out).decode("utf-8", "replace")
+        self.length, rate, sound = describe(text)
+        if not rate:
+            print("video: not playable\n" + text[-1000:])
+            raise net.FetchError("ffmpeg cannot play this video")
+        self.rate = min(FASTEST, max(1.0, rate))
+        return sound
+
+    # ------------------------------------------------------------ time
+    def begin(self, at):
+        if self.decoder:
+            self.decoder.stop()
+        if self.speaker:
+            sdl.PauseAudio(self.speaker, 1)
+            sdl.ClearAudio(self.speaker)
+        self.decoder = Decoder(self.url, self.referer, at, self.size, self.rate, bool(self.speaker))
+        self.place, self.next, self.waiting, self.ended = at, None, True, False
+        self.fed, self.silent, self.ticked = 0, not self.speaker, time.time()
+        self.sounding = False
+
+    def feed(self):
+        """Hand sound to the speaker, half a second ahead."""
+        while not self.silent and sdl.QueuedAudio(self.speaker) < SECOND // 2:
+            try:
+                data = self.decoder.sound.get_nowait()
+            except queue.Empty:
+                return
+            if data is None:
+                self.silent = True
+                return
+            sdl.QueueAudio(self.speaker, data, len(data))
+            self.fed += len(data)
+
+    def tick(self):
+        """Move the time on: with the sound if there is any, else with the clock."""
+        now, passed = time.time(), time.time() - self.ticked
+        self.ticked = now
+        if self.speaker:
+            self.feed()
+            run = not self.paused and not self.waiting
+            if run != self.sounding:
+                sdl.PauseAudio(self.speaker, 0 if run else 1)
+                self.sounding = run
+            left = sdl.QueuedAudio(self.speaker)
+            if self.fed and (left or not self.silent):
+                self.place = max(self.place, self.decoder.start + (self.fed - left) / float(SECOND))
+                return
+        if not self.paused and not self.waiting and (self.next or self.silent and not self.speaker):
+            self.place += min(passed, 0.2)
+
+    def picture(self):
+        """The newest picture whose time has come, or None."""
+        due = None
+        while True:
+            if self.next is None:
+                try:
+                    self.next = self.decoder.pictures.get_nowait()
+                except queue.Empty:
+                    if not self.speaker and due is None and not self.waiting:
+                        self.place = min(self.place, self.last + 1 / self.rate)     # wait for it
+                    return due
+                if self.next is None:
+                    self.ended = True
+                    return due
+            if not self.waiting and self.next[0] > self.place:
+                return due
+            due, self.next = self.next[1], None
+            self.last = self.decoder.start if self.waiting else self.place
+            if self.waiting:
+                self.waiting = False
+                return due
+
+    # ------------------------------------------------------------ the screen
+    def draw(self, jump):
+        s = self.app.scr
+        s.clear((0, 0, 0))
+        if self.texture and self.shown:
+            s.picture(self.texture, 0, 0, s.w, s.h)
+        if self.waiting:
+            s.spinner(s.w // 2 - 24, s.h // 2 - 24, 48, (250, 152, 32), time.time())
+        if self.paused or jump is not None or time.time() < self.bar_until:
+            at = self.place if jump is None else jump
+            s.fill(0, s.h - 62, s.w, 62, (22, 26, 36))
+            s.round(16, s.h - 50, s.w - 32, 6, 3, (50, 58, 76))
+            if self.length:
+                s.round(16, s.h - 50, max(6, int((s.w - 32) * min(1, at / self.length))), 6, 3, (250, 152, 32))
+            text = clock(at) + (" / " + clock(self.length) if self.length else "")
+            s.text(16, s.h - 34, text, 16, (242, 244, 248), True)
+            self.app.hints(("A play" if self.paused else "A pause") + "   B back", s.w - 170, s.h - 32, 160)
+        s.show()
+
+    def run(self):
+        """Play until the end, or until B. Raises FetchError if that fails."""
+        if self.app.busy("Opening the video", self.look):
+            self.speaker = sdl.open_audio(RATE)
+        self.texture = sdl.CreateTexture(self.app.scr.ren, sdl.IYUV, 1, *self.size)
+        jump, jump_at, self.bar_until = None, 0, time.time() + 3
+        pointing, self.app.inp.pointing = self.app.inp.pointing, False
+        try:
+            self.begin(0)
+            while True:
+                for key in self.app.events(8):
+                    if key == "b":
+                        return
+                    if key == "a":
+                        self.paused = not self.paused
+                    elif key in ("left", "right") and self.length:
+                        jump = (self.place if jump is None else jump) + (STEP if key == "right" else -STEP)
+                        jump, jump_at = max(0.0, min(jump, self.length - 1)), time.time() + 0.4
+                    self.bar_until = time.time() + 3
+                if jump is not None and time.time() > jump_at:      # once, after the last press
+                    self.begin(max(0.0, jump))
+                    jump = None
+                self.tick()
+                got = self.picture()
+                if got:
+                    sdl.UpdateTexture(self.texture, None, got, self.size[0])
+                    self.shown += 1
+                if self.ended:
+                    if not self.shown:
+                        self.decoder.threads[1].join(1)
+                        print("video: nothing came\n" + self.decoder.errors)
+                        raise net.FetchError("ffmpeg cannot play this video")
+                    if not self.speaker or not sdl.QueuedAudio(self.speaker):
+                        return
+                self.draw(jump)
+        finally:
+            self.app.inp.pointing = pointing
+            if self.decoder:
+                self.decoder.stop()
+            if self.speaker:
+                sdl.CloseAudio(self.speaker)
+            if self.texture:
+                sdl.DestroyTexture(self.texture)

@@ -44,6 +44,7 @@
 #include "nanosvg.h"
 #define NANOSVGRAST_IMPLEMENTATION
 #include "nanosvgrast.h"
+#include "gif.h"
 #include "../sandbox.h"
 #include "pool.h"
 
@@ -347,6 +348,7 @@ struct Picture
     std::string svg;
     std::string made_for;               // color the cached drawing was made with
     std::unique_ptr<Surface> scaled;    // last size used
+    std::unique_ptr<Gif> gif;           // if it moves; its frames go into data
 };
 
 static std::string attribute(const std::string& tag, const char* name)
@@ -1214,6 +1216,7 @@ static float laid_width, page_w, page_h;
 static uint32_t load_serial;
 static std::unordered_map<int, lh::element::ptr> fields;
 static std::set<int> flows;             // pictures whose own size decides where things go
+static std::unordered_map<int, std::vector<lh::position>> spots;       // where pictures are seen
 static double layout_ms;                // how long the last layout took
 
 static double now_ms()
@@ -1276,6 +1279,8 @@ struct Rects
             {
                 const char* src = el->get_attr("src");
                 auto it = box.image_ids.find(box.base + '\0' + (src ? src : ""));
+                lh::position seen = el->get_placement();
+                if(it != box.image_ids.end() && cut(seen, clip) && spots[it->second].size() < 20) spots[it->second].push_back(seen);
                 if(it != box.image_ids.end() && placed.insert(it->second).second)
                 {
                     put<uint32_t>(places, uint32_t(it->second)); put<float>(places, el->get_placement().y.value() * box.zoom);
@@ -1313,6 +1318,29 @@ struct Rects
         for(auto& c : el->children()) walk(c, clip, depth + 1);
     }
 };
+
+/** Where the elements are that the page's scripts have asked about: number, x, y, w, h in CSS pixels. */
+static bool scripts_ask;
+static void measure(const lh::element::ptr& el, std::string& out, Rects& r, int depth = 0)
+{
+    if(depth > 500 || el->is_text() || el->css().get_display() == lh::display_none) return;
+    if(const char* n = el->get_attr("data-jsn"))
+    {
+        lh::position p = el->get_placement();
+        std::vector<lh::position> l;
+        if(el->css().get_display() == lh::display_inline || p.width.value() <= 0) r.boxes(el, l);
+        if(!l.empty())
+        {
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for(auto& q : l)
+                x0 = min(x0, q.x.value()), y0 = min(y0, q.y.value()), x1 = max(x1, q.right().value()), y1 = max(y1, q.bottom().value());
+            p.x = x0; p.y = y0; p.width = x1 - x0; p.height = y1 - y0;
+        }
+        put<uint32_t>(out, uint32_t(atoi(n)));
+        put<float>(out, p.x.value()); put<float>(out, p.y.value()); put<float>(out, p.width.value()); put<float>(out, p.height.value());
+    }
+    for(auto& c : el->children()) measure(c, out, r, depth + 1);
+}
 
 /** Backgrounds and pictures of a set size can arrive without moving anything. */
 static void find_flows(const lh::element::ptr& el, int depth = 0)
@@ -1358,6 +1386,7 @@ static void lay_out()
 static void report()
 {
     fields.clear();
+    spots.clear();
     Rects r;
     lh::position all;
     all.x = all.y = 0;
@@ -1365,6 +1394,11 @@ static void report()
     all.height = page_h;
     if(doc->root()) r.walk(doc->root(), all, 0);
     std::string m;
+    put<uint32_t>(m, load_serial);
+    put<float>(m, box.zoom); put<float>(m, box.view_w); put<float>(m, box.view_h); put<float>(m, page_h);
+    if(scripts_ask && doc->root()) measure(doc->root(), m, r);
+    say('m', m);
+    m.clear();
     put<uint32_t>(m, load_serial);
     put<uint32_t>(m, uint32_t(min(ceilf(page_h * box.zoom), 400000.f)));
     put<uint32_t>(m, r.count);
@@ -1385,7 +1419,9 @@ static void open_page(const std::string& body, const std::string& master)
     laid_width = 0;
     box.sheets = 0;
     lh::registered_properties.clear();
-    doc = lh::document::createFromString(lh::estring(r.rest(), lh::encoding::utf_8), &box, master, extra);
+    std::string source = r.rest();
+    scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
+    doc = lh::document::createFromString(lh::estring(source, lh::encoding::utf_8), &box, master, extra);
     lay_out();
     report();
 }
@@ -1412,28 +1448,93 @@ static bool take_picture(const std::string& body)
     for(Px& q : p.data) if(q >> 24 != 255) q = px(q >> 16 & 255, q >> 8 & 255, q & 255, q >> 24);
     return moves;
 }
-static void paint(const std::string& body)
+/** Paints part of the page, in screen pixels, into box.layers[0]. */
+static Surface& paint_part(int x, int y, int w, int h)
 {
-    Reader r{body};
-    int y = r.get<int32_t>(), w = r.get<int32_t>(), h = r.get<int32_t>();
-    if(!doc || w < 1 || h < 1 || w > 4096 || h > 4096) return;
     box.layers.clear();
     box.opacities.clear();
     box.masks.clear();
     box.layers.emplace_back(new Surface(w, h, 0xffffffff));
     Matrix m;
     m.sx = m.sy = box.zoom;
+    m.x = float(-x);
     m.y = float(-y);
     box.matrices.assign(1, m);
     lh::position clip;
-    clip.x = 0;
+    clip.x = float(x) / box.zoom;
     clip.y = float(y) / box.zoom;
     clip.width = float(w) / box.zoom;
     clip.height = float(h) / box.zoom;
     doc->draw(0, 0, 0, &clip);
+    return *box.layers[0];
+}
+static void paint(const std::string& body)
+{
+    Reader r{body};
+    int y = r.get<int32_t>(), w = r.get<int32_t>(), h = r.get<int32_t>();
+    if(!doc || w < 1 || h < 1 || w > 4096 || h > 4096) return;
+    Surface& s = paint_part(0, y, w, h);
     std::string head;
     put<int32_t>(head, y); put<int32_t>(head, w); put<int32_t>(head, h);
-    say('t', head, box.layers[0]->data.data(), box.layers[0]->data.size() * 4);
+    say('t', head, s.data.data(), s.data.size() * 4);
+}
+/** The file of a picture that is already here, in case it moves. */
+static void take_gif(const std::string& body)
+{
+    Reader r{body};
+    uint32_t id = r.get<uint32_t>();
+    if(id < 1 || id > box.pictures.size()) return;
+    Picture& p = *box.pictures[id - 1];
+    std::unique_ptr<Gif> g(new Gif);
+    if(!p.svg.empty() || p.data.empty() || !g->open(r.rest())) return;
+    p.bw = g->w; p.bh = g->h;
+    p.data.assign(size_t(p.bw) * size_t(p.bh), 0);
+    g->next(p.data);
+    p.scaled.reset();
+    p.gif = std::move(g);
+}
+/** The next frame of a moving picture: only its place on the page is painted, with all that lies over it. */
+static void play(const std::string& body)
+{
+    constexpr int FASTEST = 66;         // ms a frame stays at least; what comes sooner is skipped
+    double began = now_ms();
+    Reader r{body};
+    uint32_t id = r.get<uint32_t>();
+    int top = r.get<int32_t>(), bottom = r.get<int32_t>(), width = r.get<int32_t>(), late = r.get<int32_t>();
+    std::string out;
+    put<uint32_t>(out, id);
+    Picture* p = id >= 1 && id <= box.pictures.size() ? box.pictures[id - 1].get() : nullptr;
+    struct Area { int x, y, w, h; };
+    std::vector<Area> areas;
+    if(doc && p && p->gif && width > 0 && width <= 4096)
+        for(auto& s : spots[int(id)])
+        {
+            int x0 = max(int(floorf(s.x.value() * box.zoom)), 0), y0 = max(int(floorf(s.y.value() * box.zoom)), 0);
+            int x1 = min(int(ceilf(s.right().value() * box.zoom)), width), y1 = int(ceilf(s.bottom().value() * box.zoom));
+            if(x1 > x0 && y1 > y0 && y1 > top && y0 < bottom && y1 - y0 <= 1024 && areas.size() < 4) areas.push_back({x0, y0, x1 - x0, y1 - y0});
+        }
+    int wait = p && p->gif ? 0 : -1;                // 0: out of sight, -1: does not move (any more)
+    if(!areas.empty())
+    {
+        Gif& g = *p->gif;
+        late -= g.delay;
+        bool more = g.next(p->data);
+        for(int n = 0; more && late > g.delay && n < 6; n++) late -= g.delay, more = g.next(p->data);
+        wait = more ? max(g.delay - max(late, 0), FASTEST) : -1;
+        p->scaled.reset();
+    }
+    std::string parts;
+    for(auto& a : areas)
+    {
+        put<int32_t>(parts, a.x); put<int32_t>(parts, a.y); put<int32_t>(parts, a.w); put<int32_t>(parts, a.h);
+        Surface& s = paint_part(a.x, a.y, a.w, a.h);
+        parts.append(reinterpret_cast<const char*>(s.data.data()), s.data.size() * 4);
+    }
+    // On a slow processor fewer frames, so that scrolling and clicks still get their turn.
+    if(wait > 0) wait = max(wait, int((now_ms() - began) * 3));
+    put<int32_t>(out, wait);
+    put<uint32_t>(out, uint32_t(areas.size()));
+    say('f', out + parts);
 }
 /** The user filled in a field. */
 static void set_field(const std::string& body)
@@ -1516,6 +1617,8 @@ int main(int argc, char** argv)
             stale = true;
             break;
         case 'T': paint(body); break;
+        case 'G': take_gif(body); break;
+        case 'N': play(body); break;
         case 'V': set_field(body); break;
         default: break;
         }

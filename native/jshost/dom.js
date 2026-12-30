@@ -397,6 +397,113 @@ function idOf(node) {
 }
 const G_WeakRef = G.WeakRef;
 
+// ------------------------------------------------------------------ sizes and places
+/* pagehost knows them, but it works on its own time. So the first question about an element gets
+ * a guess and marks it; from the next layout on, its real place comes along. Observers wait for that. */
+const MOST_WATCHED = 500;
+const watched = new Set(), places = new Map();      // ids; id -> [x, y, w, h] on the page, in CSS pixels
+const batches = new Map();                          // number of a sent page -> the watched ids in it
+const view = { y: 0, w: 640, h: 422, page: 422, known: false };
+const observers = new Set(), wishes = new Map();    // those with targets; id -> where to scroll once it is known
+let batch = 0;
+function place(node) {
+  if (!node || !node.isConnected) return null;
+  const id = idOf(node);
+  if (!watched.has(id) && watched.size < MOST_WATCHED) { watched.add(id); dirty = true; }
+  return places.get(id) || null;
+}
+const isRoot = e => e === document.documentElement || e === document.body;
+function rectOf(e, guess) {
+  let [x, y, w, h] = isRoot(e) ? [0, 0, view.w, view.page] : place(e) || [0, view.y, guess, 24];
+  y -= view.y;
+  return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h, toJSON() { return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h }; } };
+}
+function scrollPage(y, smooth) {                    // only where the reader has just done something
+  y = Math.max(0, Math.min(+y || 0, view.page - view.h));
+  if (clock() - gesture < 5000 && Math.abs(y - view.y) >= 1) send({ t: 'scroll', y });
+}
+const scrollArgs = (x, y) => x && typeof x === 'object' ? x.top : y;
+function measured(m) {
+  const sent = batches.get(m.n);
+  for (const n of batches.keys()) if (n <= m.n) batches.delete(n);
+  const first = !view.known, wide = view.w !== m.w;
+  Object.assign(view, { y: m.y, w: m.w, h: m.h, page: m.page, known: true });
+  const got = new Set();
+  for (const [id, ...p] of m.b) { places.set(id, p); got.add(id); }
+  if (sent) for (const id of sent) if (!got.has(id)) places.set(id, [0, 0, 0, 0]);     // not displayed
+  for (const [id, block] of wishes) if (places.has(id)) { wishes.delete(id); scrollTowards(places.get(id), block); }
+  if (wide && loaded && !first) fire(G, 'resize', { bubbles: false });
+  look();
+}
+function scrollTowards([, y, , h], block) {
+  scrollPage(block === 'center' ? y - (view.h - h) / 2 : block === 'end' ? y + h - view.h : block === 'nearest' ? (y < view.y ? y : y + h > view.y + view.h ? y + h - view.h : view.y) : y);
+}
+function look() { for (const o of [...observers]) o._look(); }
+function scrolled(y) {
+  if (y === view.y) return;
+  view.y = y;
+  fire(document, 'scroll', { cancelable: false });
+  fire(document, 'scrollend', { cancelable: false });
+  look();
+}
+class Observer {
+  constructor(f) { if (typeof f !== 'function') throw new TypeError('callback expected'); this._f = f; this._seen = new Map(); }
+  observe(e) {
+    if (!e || this._seen.has(e)) return;
+    this._seen.set(e, { last: null, times: 0, since: clock() }); observers.add(this); place(e);
+    // Without a layout, as in the simple view, everything counts as visible once.
+    G_setTimeout(() => this._look(), 0); G_setTimeout(() => this._look(true), 6000);
+  }
+  unobserve(e) { this._seen.delete(e); if (!this._seen.size) observers.delete(this); }
+  disconnect() { this._seen.clear(); observers.delete(this); }
+  takeRecords() { return []; }
+  _look(late) {
+    const out = [];
+    for (const [e, s] of this._seen) {
+      const p = isRoot(e) && view.known ? [0, 0, view.w, view.page] : place(e);
+      if (!p && !(late && clock() - s.since > 5900 && s.last === null)) continue;
+      const entry = s.times < 60 && this._entry(e, p, s);
+      if (entry) { s.times++; out.push(entry); }
+    }
+    if (out.length) guard(this._f, this, out, this);
+  }
+}
+const pixels = (v, all) => { const n = parseFloat(v) || 0; return /%$/.test(v) ? n * all / 100 : n; };
+class IntersectionObserver extends Observer {
+  constructor(f, o) {
+    super(f); o = o || {};
+    this.root = o.root || null; this.rootMargin = o.rootMargin || '0px 0px 0px 0px';
+    const t = o.threshold; this.thresholds = (Array.isArray(t) ? [...t] : [t ?? 0]).map(Number).sort((a, b) => a - b);
+    const m = this.rootMargin.trim().split(/\s+/); this._top = m[0]; this._bottom = m[2] ?? m[0];
+  }
+  _entry(e, p, s) {
+    let ratio = 1, inside = true;
+    if (p) {
+      const [, y, w, h] = p, shown = w > 0 || h > 0 || y > 0;
+      // One screen ahead, because this console needs a moment to load and paint what comes.
+      const from = view.y - pixels(this._top, view.h), to = view.y + view.h * 2 + pixels(this._bottom, view.h);
+      inside = shown && y <= to && y + h >= from;
+      ratio = !inside ? 0 : h > 0 ? Math.max(0, Math.min(to, y + h) - Math.max(from, y)) / h : 1;
+      if (inside && h > view.h) ratio = Math.max(ratio, Math.min(1, view.h / h) >= (this.thresholds[0] || 0) ? ratio : 1);
+    }
+    const step = inside ? this.thresholds.filter(t => ratio >= t).length + 1 : 0;
+    if (s.last === step) return null;
+    s.last = step;
+    const r = rectOf(e, view.w), none = { ...r, width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, x: 0, y: 0 };
+    return { target: e, isIntersecting: inside && ratio >= (this.thresholds[0] || 0), intersectionRatio: ratio, time: G.performance.now(), boundingClientRect: r, intersectionRect: inside ? r : none,
+      rootBounds: { x: 0, y: 0, left: 0, top: 0, right: view.w, bottom: view.h, width: view.w, height: view.h } };
+  }
+}
+class ResizeObserver extends Observer {
+  _entry(e, p, s) {
+    const [, , w, h] = p || [0, 0, view.w, 24];
+    if (s.last && Math.abs(s.last[0] - w) < 1 && Math.abs(s.last[1] - h) < 1) return null;
+    s.last = [w, h];
+    const size = [{ inlineSize: w, blockSize: h }];
+    return { target: e, contentRect: { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h }, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
+  }
+}
+
 function formEntries(form, by) {
   const out = [];
   for (const e of form.querySelectorAll('input,select,textarea,button')) {
@@ -419,20 +526,30 @@ function submitForm(form, by) {
   else { const u = new URL(action); u.search = body; send({ t: 'nav', url: u.href, user }); }
 }
 
-function patchDom(wide) {        // nothing is measured here: every element is said to be this wide
+function patchDom(wide) {        // wide: the guess, until an element has been measured
   const proto = name => window[name] && window[name].prototype;
   const El = proto('HTMLElement'), E = proto('Element'), N = proto('Node'), ET = proto('EventTarget');
   const define = (p, name, d) => { if (p) try { Object.defineProperty(p, name, { configurable: true, ...d }); } catch {} };
   const method = (p, name, f) => define(p, name, { writable: true, value: f });
-  const rect = () => ({ x: 0, y: 0, left: 0, top: 0, right: wide, bottom: 24, width: wide, height: 24, toJSON() { return this; } });
   for (const p of [E, proto('HTMLStyleElement'), proto('HTMLLinkElement')]) define(p, 'sheet', { get() { return this.localName === 'style' || this.localName === 'link' ? sheetOf(this) : undefined; } });
-  method(E, 'getBoundingClientRect', rect);
-  method(E, 'getClientRects', () => [rect()]);
-  for (const [k, v] of [['offsetWidth', wide], ['offsetHeight', 24], ['clientWidth', wide], ['clientHeight', 422], ['scrollWidth', wide], ['scrollHeight', 422], ['offsetTop', 0], ['offsetLeft', 0], ['clientTop', 0], ['clientLeft', 0]])
-    define(E, k, { get: () => v });
-  define(E, 'offsetParent', { get() { return this.parentElement; } });
-  for (const k of ['scrollTop', 'scrollLeft']) define(E, k, { get: () => 0, set() {} });
-  for (const k of ['scrollIntoView', 'scrollTo', 'scrollBy', 'scroll', 'setPointerCapture', 'releasePointerCapture', 'showPopover', 'hidePopover'])
+  method(E, 'getBoundingClientRect', function () { return rectOf(this, wide); });
+  method(E, 'getClientRects', function () { const r = rectOf(this, wide); return r.width || r.height ? [r] : []; });
+  const size = (n, guess) => function () { const p = isRoot(this) ? [0, 0, view.w, view.page] : place(this); return p ? Math.round(p[n]) : guess; };
+  const inner = (n, guess) => { const f = size(n, guess); return function () { return isRoot(this) ? Math.round(n === 2 ? view.w : view.h) : f.call(this); }; };
+  for (const [k, f] of [['offsetWidth', size(2, wide)], ['offsetHeight', size(3, 24)], ['scrollWidth', size(2, wide)], ['scrollHeight', size(3, 422)],
+    ['clientWidth', inner(2, wide)], ['clientHeight', inner(3, 422)], ['offsetTop', size(1, 0)], ['offsetLeft', size(0, 0)], ['clientTop', () => 0], ['clientLeft', () => 0]])
+    define(E, k, { get: f });
+  // Places are counted from the page, so the page is what everything is placed in.
+  define(E, 'offsetParent', { get() { if (isRoot(this)) return null; const p = place(this); return p && !p[2] && !p[3] ? null : document.body; } });
+  define(E, 'scrollTop', { get() { return this === document.documentElement ? view.y : 0; }, set(v) { if (isRoot(this)) scrollPage(v); } });
+  define(E, 'scrollLeft', { get: () => 0, set() {} });
+  method(E, 'scrollIntoView', function (o) {
+    const p = place(this), block = o && typeof o === 'object' ? o.block : o === false ? 'end' : 'start';
+    if (p) scrollTowards(p, block); else wishes.set(idOf(this), block);
+  });
+  for (const k of ['scrollTo', 'scroll']) method(E, k, function (x, y) { if (isRoot(this)) scrollPage(scrollArgs(x, y)); });
+  method(E, 'scrollBy', function (x, y) { if (isRoot(this)) scrollPage(view.y + (+scrollArgs(x, y) || 0)); });
+  for (const k of ['setPointerCapture', 'releasePointerCapture', 'showPopover', 'hidePopover'])
     method(E, k, () => {});
   method(E, 'animate', () => ({ finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, finish() {}, addEventListener() {}, set onfinish(f) { G_setTimeout(f, 0); } }));
   method(E, 'getAnimations', () => []);
@@ -455,6 +572,30 @@ function patchDom(wide) {        // nothing is measured here: every element is s
     fixed(name, { get: () => f, set() {} });
   G.DOMTokenList = L.constructor;
   fixed(Symbol.iterator, { get: () => L.values, set() {} });
+
+  // The same kind of list over "rel". Vite asks it whether modules can be
+  // preloaded, and fetches every one of them by itself when they cannot.
+  const RELS = new Set(['stylesheet', 'preload', 'modulepreload', 'prefetch', 'preconnect', 'dns-prefetch', 'icon', 'alternate', 'noopener', 'noreferrer', 'nofollow']);
+  class RelList {
+    #of;
+    constructor(e) { this.#of = e; }
+    get #all() { return [...new Set((this.#of.getAttribute('rel') || '').split(/\s+/).filter(Boolean))]; }
+    #set(all) { this.#of.setAttribute('rel', all.join(' ')); }
+    get length() { return this.#all.length; }
+    get value() { return this.#of.getAttribute('rel') || ''; }
+    set value(v) { this.#of.setAttribute('rel', v); }
+    contains(t) { return this.#all.includes(String(t)); }
+    add(...t) { this.#set([...new Set([...this.#all, ...t.map(String)])]); }
+    remove(...t) { this.#set(this.#all.filter(x => !t.includes(x))); }
+    toggle(t, force = !this.contains(t)) { force ? this.add(t) : this.remove(t); return !!force; }
+    replace(a, b) { if (!this.contains(a)) return false; this.#set([...new Set(this.#all.map(x => x === a ? String(b) : x))]); return true; }
+    supports(t) { return RELS.has(String(t).toLowerCase()); }
+    item(i) { return this.#all[i] ?? null; }
+    forEach(f, me) { this.#all.forEach((t, i) => f.call(me, t, i, this)); }
+    [Symbol.iterator]() { return this.#all.values(); }
+    toString() { return this.value; }
+  }
+  define(E, 'relList', { get() { return /^(a|area|link|form)$/.test(this.localName) ? new RelList(this) : undefined; }, set(v) { if (this.localName) this.setAttribute('rel', v); } });
 
   // linkedom builds most elements as plain HTMLElement, so form features go
   // there, guarded by tag name, and instanceof is taught to look at the tag.
@@ -663,7 +804,7 @@ function userInput(node, value, enter) {
 }
 
 // ------------------------------------------------------------------ sending the page
-const DROP = new Set(['script', 'template', 'iframe', 'object', 'embed', 'video', 'audio', 'canvas', 'math', 'noscript', 'meta']);
+const DROP = new Set(['script', 'template', 'iframe', 'object', 'embed', 'audio', 'canvas', 'math', 'noscript', 'meta']);
 const VOID = new Set(['br', 'hr', 'img', 'input', 'wbr', 'source', 'area', 'col', 'base', 'link']);
 const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src']);
 const NAMES = new Map(), ATTRIBUTES = new Map();     // is it fit for the page we send?
@@ -685,7 +826,7 @@ class Sheet {
 const sheetOf = n => { let s = sheets.get(n); if (!s) { sheets.set(n, s = new Sheet()); s.ownerNode = n; } return s; };
 
 function serialize() {
-  const out = []; let size = 0;
+  const out = [], seen = new Set(); let size = 0;
   const style = (css, media) => { css = css.replace(/<\/style/gi, ''); size += css.length; out.push(`<style${media ? ` media="${escapeAttribute(media)}"` : ''}>`, css, '</style>'); };
   const walk = (node, depth) => {
     if (size > 4e6 || depth > 400) return;
@@ -706,7 +847,11 @@ function serialize() {
       if (goodAttribute(k) && (v.length < 400 || LONG.has(k) && v.length < 60000)) s += ` ${k}="${escapeAttribute(v)}"`;
     });
     if (gone) return;
+    // page.py makes a link of it, which plays full screen.
+    if (name === 'video' && !node.hasAttribute('src') && typeof node.src === 'string' && node.src) s += ` src="${escapeAttribute(node.src)}"`;
     const control = CONTROL.has(name);
+    const id = watched.size && ids.get(node);
+    if (id && watched.has(id)) { seen.add(id); s += ` data-jsn="${id}"`; }
     // Containers that listen on behalf of what is inside them are not targets.
     if (control || (listens || clickable.has(node)) &&
         !node.querySelector('a[href],button,input,select,textarea,[onclick]') && node.textContent.length < 300)
@@ -725,13 +870,17 @@ function serialize() {
   const adopted = [...document.adoptedStyleSheets || []].map(x => x.css ? x.css() : '').join('\n');
   walk(document.documentElement, 0);
   if (adopted) style(adopted);
-  return '<!DOCTYPE html>' + out.join('');
+  for (const id of watched) if (!seen.has(id)) {
+    const e = byId.get(id).deref();
+    if (e && e.isConnected) places.set(id, [0, 0, 0, 0]); else { watched.delete(id); places.delete(id); }
+  }
+  return ['<!DOCTYPE html>' + out.join(''), seen];
 }
-let lastHtml = null, lastTitle = null, cost = 0;
+let lastHtml = null, lastTitle = null, cost = 0, reading = 0;     // ms it takes to write a page, and browser.py to read it
 function push(force) {
   dirty = false;
-  const began = clock(), html = serialize(), title = document.title;
-  if (force || html !== lastHtml || title !== lastTitle) send({ t: 'dom', html: lastHtml = html, title: lastTitle = title, base });
+  const began = clock(), [html, seen] = serialize(), title = document.title;
+  if (force || html !== lastHtml || title !== lastTitle) { batches.set(++batch, seen); send({ t: 'dom', n: batch, html: lastHtml = html, title: lastTitle = title, base }); }
   lastSent = clock(); cost = lastSent - began;
 }
 
@@ -750,19 +899,21 @@ function install(o) {
   for (const n of ['MouseEvent', 'PointerEvent', 'KeyboardEvent', 'FocusEvent', 'UIEvent', 'TouchEvent', 'WheelEvent', 'SubmitEvent', 'ErrorEvent', 'PopStateEvent', 'HashChangeEvent', 'MessageEvent', 'ProgressEvent', 'StorageEvent', 'TransitionEvent', 'AnimationEvent', 'PromiseRejectionEvent', 'InputEvent'])
     G[n] = class extends window.Event { constructor(t, i) { super(t, i ??= {}); for (const k in i) if (!(k in this)) this[k] = i[k]; }
       getModifierState() { return false; } initMouseEvent() {} };
-  const view = new Proxy({}, { get: (_, k) => G[k] });
-  window = view;
+  const inner = new Proxy({}, { get: (_, k) => G[k] });
+  window = inner;
 
   Object.assign(G, { Headers, Request, Response, fetch, FormData, Blob, File, TextEncoder, TextDecoder });
   const define = (k, d) => Object.defineProperty(G, k, { configurable: true, enumerable: true, ...d });
   for (const k of ['window', 'self', 'top', 'parent', 'frames']) define(k, { get: () => G, set() {} });
   define('document', { get: () => document }); define('location', { get: () => location, set: v => navigate(v) });
+  Object.assign(view, { w: o.width || 640, h: o.height || 422 });
+  for (const k of ['scrollY', 'pageYOffset']) define(k, { get: () => view.y, set() {} });
   define('history', { value: history }); define('origin', { get: () => docURL.origin });
   define('localStorage', { value: storage('local', o.local) }); define('sessionStorage', { value: storage('session', o.session) });
   Object.assign(G, {
     name: '', closed: false, opener: null, length: 0, frameElement: null, isSecureContext: docURL.protocol === 'https:',
     innerWidth: o.width || 640, innerHeight: o.height || 422, outerWidth: 640, outerHeight: 480, devicePixelRatio: 1, screenX: 0, screenY: 0,
-    scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0,
+    scrollX: 0, pageXOffset: 0,
     screen: { width: 640, height: 480, availWidth: 640, availHeight: 480, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, addEventListener() {} } },
     navigator: { userAgent: o.ua, appVersion: o.ua.replace(/^Mozilla\//, ''), appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', vendor: '', platform: 'Linux aarch64', language: 'en-US', languages: ['en-US', 'en'], onLine: true, cookieEnabled: true, hardwareConcurrency: 1, deviceMemory: 1, maxTouchPoints: 0, doNotTrack: '1', webdriver: false, plugins: [], mimeTypes: [], sendBeacon: () => true, javaEnabled: () => false, vibrate: () => false, permissions: { query: () => Promise.resolve({ state: 'denied', addEventListener() {} }) }, clipboard: { writeText: () => Promise.reject(new Error('NotAllowedError')) }, mediaDevices: undefined },
     addEventListener: (t, f, op) => listeners.add(t, f, op), removeEventListener: (t, f) => listeners.remove(t, f),
@@ -777,7 +928,7 @@ function install(o) {
     confirm: m => askSync({ t: 'dialog', kind: 'confirm', text: String(m) }, 120000).value === true,
     prompt: (m, d = '') => askSync({ t: 'dialog', kind: 'prompt', text: String(m), value: String(d) }, 300000).value ?? null,
     open: u => { if (u && clock() - gesture < 3000) navigate(u); return null; }, close() {}, print() {}, stop() {}, focus() {}, blur() {},
-    scrollTo() {}, scrollBy() {}, scroll() {}, moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
+    scrollTo: (x, y) => scrollPage(scrollArgs(x, y)), scroll: (x, y) => scrollPage(scrollArgs(x, y)), scrollBy: (x, y) => scrollPage(view.y + (+scrollArgs(x, y) || 0)), moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
     getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt: () => null }),
     getComputedStyle: e => { const inl = e && e.style; const base = { display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', width: 'auto', height: 'auto', boxSizing: 'content-box', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || base[k] || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
     matchMedia: q => ({ matches: mediaMatches(q, G.innerWidth, G.innerHeight), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
@@ -800,13 +951,8 @@ function install(o) {
     static abort(r) { const s = new G.AbortSignal(); s._go(r); return s; } };
   G.AbortController = class AbortController { signal = new G.AbortSignal(); abort(r) { this.signal._go(r); } };
 
-  const observer = answer => class { constructor(f) { this.f = f; this.seen = new Set(); }
-    observe(e) { if (this.seen.has(e)) return; this.seen.add(e); if (answer) G_setTimeout(() => { if (this.seen.has(e)) guard(this.f, this, [answer(e)], this); }, 0); }
-    unobserve(e) { this.seen.delete(e); } disconnect() { this.seen.clear(); } takeRecords() { return []; } };
-  // Everything counts as visible once, so lazy content appears; it never
-  // fires again, so endless feeds stay finite.
-  G.IntersectionObserver = observer(target => ({ target, isIntersecting: true, intersectionRatio: 1, time: 0, boundingClientRect: target.getBoundingClientRect(), intersectionRect: target.getBoundingClientRect(), rootBounds: null }));
-  G.ResizeObserver = observer(target => ({ target, contentRect: target.getBoundingClientRect(), borderBoxSize: [{ inlineSize: 640, blockSize: 24 }], contentBoxSize: [{ inlineSize: 640, blockSize: 24 }] }));
+  G.IntersectionObserver = IntersectionObserver; G.ResizeObserver = ResizeObserver;
+  const observer = () => class { observe() {} disconnect() {} takeRecords() { return []; } };
   G.PerformanceObserver = observer(null); G.PerformanceObserver.supportedEntryTypes = [];
   G.MessageChannel = class { constructor() { const port = () => ({ onmessage: null, start() {}, close() {}, addEventListener(_, f) { this.onmessage = f; } }); const a = port(), b = port();
     const link = (x, y) => { x.postMessage = d => G_setTimeout(() => y.onmessage && guard(y.onmessage, y, { data: d, target: y }), 0); }; link(a, b); link(b, a); this.port1 = a; this.port2 = b; } };
@@ -935,7 +1081,7 @@ host.step = () => {
     if (clock() - now > 400) break;             // let messages in between
   }
   // Send changes at a pace the console can draw: never more than 1/5 of the time.
-  const pause = Math.max(loaded ? 150 : 1200, cost * 5);
+  const pause = Math.max(loaded ? 150 : 1200, cost * 5, reading * 4);
   if (dirty && !stages.length && clock() - lastSent >= pause) push();
   if (backlog.length || stages.length) return 0;
   let wait = 60000;
@@ -948,6 +1094,9 @@ function handle(m) {
   if (m.cookies !== undefined) cookies = m.cookies;
   if (m.id && waiting.has(m.id)) { const f = waiting.get(m.id); waiting.delete(m.id); guard(f, null, m); return; }
   if (m.t === 'load') begin(m);
+  else if (m.t === 'took') reading = m.ms;
+  else if (m.t === 'boxes') measured(m);
+  else if (m.t === 'scroll') scrolled(m.y);
   else if (m.t === 'goback') { gesture = clock(); history.go(-1); }
   else if (m.t === 'click' || m.t === 'input') {
     const ref = byId.get(m.node), node = ref && ref.deref();

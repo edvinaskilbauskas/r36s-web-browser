@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.7.0
+
+- GIF pictures move. They can be stopped under Start > Settings > Moving pictures
+- Videos in MP4 and WebM files play full screen, with sound: A pauses, left and right jump, B goes back.
+  The first one downloads ffmpeg through the console's own system, if it is not there yet
+- More modern sites work: scripts now learn the real size and place of what is on the page, and when you
+  scroll. Lists that go on load more as you get there, and links inside a page can scroll to their target
+- Sites made with Vite and VitePress, such as vuejs.org, open whole, and those that load their style sheets early show their design
+- Long titles no longer run over their neighbours, such as in the game lists of itch.io
+- Start page with the real icons of the sites you visited, and the time
+- A bar at the top shows that a page is loading
+- Less work on heavy pages: their scripts wait until the console has caught up
+
 ## 0.6.0
 
 - Settings stay open while you change them: left and right switch a value, and so does A. B closes them
