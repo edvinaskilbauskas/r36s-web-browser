@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 
+import cache
 import net
 from page import Page, clean_url
 
@@ -85,7 +86,8 @@ class Engine:
         self.logged = 0
         self.seq = 0
         self.finished = 0
-        self.jobs = queue.Queue()
+        self.jobs = queue.Queue()       # requests of the page
+        self.letters = queue.Queue()    # messages to it; on their own, so a click never waits for a download
         self.lock = threading.Lock()
         self.flights, self.early, self.coming = {}, set(), queue.Queue()
         self.flight_lock = threading.Lock()
@@ -95,6 +97,7 @@ class Engine:
             preexec_fn=lambda: os.nice(5))      # the picture stays smooth
         for _ in range(4):
             threading.Thread(target=self.worker, daemon=True).start()
+        threading.Thread(target=self.writer, daemon=True).start()
         threading.Thread(target=self.reader, daemon=True).start()
         for _ in range(5):
             threading.Thread(target=self.scout, daemon=True).start()
@@ -110,7 +113,7 @@ class Engine:
 
     def post(self, message):
         """Queued and written by a thread: a busy script must not block the screen."""
-        self.jobs.put(("write", message))
+        self.letters.put(message)
 
     def user(self, message):
         self.seq += 1
@@ -127,6 +130,7 @@ class Engine:
             self.jobs.put(None)
         for _ in range(5):
             self.coming.put(None)
+        self.letters.put(None)
         # Close our end quietly; there may be unsent data for the dead process.
         threading.Thread(target=self._close, daemon=True).start()
 
@@ -146,15 +150,19 @@ class Engine:
             except (OSError, ValueError):
                 pass
 
+    def writer(self):
+        while True:
+            message = self.letters.get()
+            if message is None or not self.alive:
+                return
+            self._write(message)
+
     def worker(self):
         while True:
             job = self.jobs.get()
             if job is None or not self.alive:
                 return
             kind, m = job
-            if kind == "write":
-                self._write(m)
-                continue
             try:
                 answer = self.fetch(m) if kind == "fetch" else self.script(m)
             except urllib.error.HTTPError as exc:
@@ -263,13 +271,11 @@ class Engine:
                 raise flight[2] or net.FetchError("timed out")
             return flight[1]
         try:
-            with net.request(url, headers={"Accept": "*/*", "Accept-Encoding": "gzip"},
-                             referer=self.url, cookies=same_site(self.url, url)) as resp:
-                self.check(resp.geturl())
-                ctype = resp.headers.get("Content-Type") or ""
-                if "html" in ctype or "json" in ctype:      # not a script: do not hand it over
-                    raise net.FetchError("not a script")
-                body = net.decode(net.read_limited(resp, net.MAX_PAGE, lambda: not self.alive), ctype)
+            raw, ctype, _ = cache.get(url, self.origin, "*/*", net.MAX_PAGE, self.url, check=self.check,
+                                      cookies=same_site(self.url, url), cancelled=lambda: not self.alive)
+            if "html" in ctype or "json" in ctype:      # not a script: do not hand it over
+                raise net.FetchError("not a script")
+            body = net.decode(raw, ctype)
         except Exception as exc:
             flight[2] = exc
             flight[0].set()

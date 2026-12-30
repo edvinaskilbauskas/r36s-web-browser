@@ -31,6 +31,7 @@ Keys: arrows, Enter (A), Esc (B), F1 (Start), F2 (Y), F3 (X), F4 (Select), Page 
 ```mermaid
 flowchart LR
     B["browser.py<br>screens, menus, downloads"] --> N["net.py<br>requests, cookies, zips"]
+    N --- C["cache.py<br>files kept on the card"]
     B --> E["engine.py<br>rules for scripts"]
     B --> S["styled.py<br>CSS pages"]
     B --> P["page.py<br>simple text pages"]
@@ -60,6 +61,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_render.py` | CSS layout and painting, the sandbox |
 | `test_ui.py` | the whole app, driven with gamepad events; `--simple` for the text view |
 | `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
+| `test_speed.py` | kept connections, files kept on the card, order of the pictures |
 | `test_install.sh` | the installers, against a made-up card |
 
 They use local servers only, never the internet.

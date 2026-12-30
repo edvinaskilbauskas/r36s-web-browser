@@ -88,7 +88,7 @@ def main(styled):
     def busy():
         """A page or file is being fetched (the app's own worker threads do not count)."""
         p = app.painter
-        return app.waiting or p and p.alive and (p.sent or app.queued or not p.layouts.empty()) or any(getattr(t, "loading", False) for t in threading.enumerate())
+        return app.waiting or app.engine and not app.engine.events.empty() or p and p.alive and (p.sent or app.queued or not p.layouts.empty()) or any(getattr(t, "loading", False) for t in threading.enumerate())
 
     def play(*keys):
         """The main loop, until the script runs out."""

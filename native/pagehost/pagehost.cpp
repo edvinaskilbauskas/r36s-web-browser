@@ -21,6 +21,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <map>
+#include <set>
 #include <memory>
 #include <poll.h>
 #include <string>
@@ -1208,7 +1209,9 @@ struct Rects
 {
     std::string out;
     std::string marks;
+    std::string places;                 // where pictures are: number, y
     uint32_t count = 0, marked = 0;
+    std::set<int> placed;
     void rect(std::string& s, const lh::position& p) const
     {
         put<float>(s, p.x.value() * box.zoom); put<float>(s, p.y.value() * box.zoom);
@@ -1250,6 +1253,15 @@ struct Rects
                 if(h1 || main) add(h1 ? "\1h1" : "\1main");
                 if(id && *id) add(id);
                 else if(name && *name) add(name);
+            }
+            if(!strcmp(el->get_tagName(), "img"))
+            {
+                const char* src = el->get_attr("src");
+                auto it = box.image_ids.find(box.base + '\0' + (src ? src : ""));
+                if(it != box.image_ids.end() && placed.insert(it->second).second)
+                {
+                    put<uint32_t>(places, uint32_t(it->second)); put<float>(places, el->get_placement().y.value() * box.zoom);
+                }
             }
             if(t && count < 5000)
             {
@@ -1316,7 +1328,7 @@ static void report()
     put<uint32_t>(m, uint32_t(min(ceilf(page_h * box.zoom), 400000.f)));
     put<uint32_t>(m, r.count);
     put<uint32_t>(m, r.marked);
-    say('l', m + r.out + r.marks);
+    say('l', m + r.out + r.marks + r.places);
 }
 
 static void open_page(const std::string& body, const std::string& master)

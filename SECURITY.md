@@ -15,6 +15,9 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   match the release's checksum. They can write only the browser's own files. They are not
   signed separately, so they are as safe as this GitHub account.
 - Cookies and site storage stay in memory and are gone on exit.
+- Style sheets, scripts and pictures are kept on the card (`ports/webbrowser/cache`), where
+  servers allow it, and separately for each site. Pages themselves are not. These files show
+  which sites were visited; **Start > Saved website files** deletes them or turns this off.
 
 This is a hobby project that has not been audited. Do not use it for banking or for
 accounts that matter to you.

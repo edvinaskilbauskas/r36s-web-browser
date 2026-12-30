@@ -35,10 +35,11 @@
   unpacked, and broken connections resume.
 - **Made for buttons.** Jump between links with the D-pad, scroll with the stick, type on
   the on-screen keyboard.
-- **Light.** A 5 MB download, built for 1 GB of memory. Long pages are painted as you scroll.
+- **Light.** A 5 MB download, built for 1 GB of memory. Long pages are painted as you scroll,
+  and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.
 - **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
-  are forgotten on exit. No accounts, no telemetry.
+  are forgotten on exit. Saved website files can be deleted or turned off in the menu. No accounts, no telemetry.
 
 ## Screenshots
 

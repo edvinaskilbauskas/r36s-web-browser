@@ -7,8 +7,10 @@ import http.cookiejar
 import io
 import os
 import re
+import select
 import shutil
 import ssl
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -57,11 +59,149 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
             self, req, fp, code, msg, headers, clean_url(newurl))
 
 
+# What a page cost, for the log: connections opened, requests, answers from the card.
+STATS = {"opened": 0, "requests": 0, "kept": 0, "bytes": 0}
+
+
+class _Response(http.client.HTTPResponse):
+    """Hands its connection back once it has been read to the end."""
+    lender = None
+
+    def close(self):
+        lender, self.lender = self.lender, None
+        complete = self.isclosed() and not self.will_close
+        http.client.HTTPResponse.close(self)
+        if lender:
+            lender(complete)
+
+
+class _Connections:
+    """Open connections, for the next request to the same server.
+
+    A page needs 50 to 100 files from a handful of servers. Setting up a secure
+    connection for each costs several round trips and a lot of processor time.
+    """
+    IDLE, PER_SERVER, TOTAL = 25, 6, 24         # seconds, connections
+
+    def __init__(self):
+        self.lock, self.free = threading.Lock(), []     # (since, key, connection), oldest first
+
+    def take(self, key):
+        found = None
+        with self.lock:
+            limit = time.monotonic() - self.IDLE
+            stale = [c for c in self.free if c[0] < limit]
+            self.free = [c for c in self.free if c[0] >= limit]
+            for n in range(len(self.free) - 1, -1, -1):
+                if self.free[n][1] == key:
+                    found = self.free.pop(n)[2]
+                    break
+        for _, _, old in stale:
+            old.close()
+        if found:
+            try:        # nothing should arrive on an idle one, except that it was closed
+                if found.sock and not select.select([found.sock], [], [], 0)[0]:
+                    return found
+            except (OSError, ValueError):
+                pass
+            found.close()
+        return None
+
+    def give(self, key, conn):
+        drop = []
+        with self.lock:
+            self.free.append((time.monotonic(), key, conn))
+            same = [c for c in self.free if c[1] == key]
+            if len(same) > self.PER_SERVER:
+                drop.append(same[0])
+            elif len(self.free) > self.TOTAL:
+                drop.append(self.free[0])
+            for c in drop:
+                self.free.remove(c)
+        for c in drop:
+            c[2].close()
+
+    def open(self, req, make):
+        """Like urllib's do_open, but with a connection that may have been used before."""
+        key = (req.type, req.host)
+        headers = dict(req.unredirected_hdrs)
+        headers.update({k: v for k, v in req.headers.items() if k not in headers})
+        headers = {k.title(): v for k, v in headers.items()}
+        STATS["requests"] += 1
+        # Sending something twice could order something twice. Those get a new connection.
+        conn = self.take(key) if req.data is None and req.get_method() in ("GET", "HEAD") else None
+        while True:
+            used = conn is not None
+            if used:
+                conn.sock.settimeout(req.timeout if isinstance(req.timeout, (int, float)) else None)
+            else:
+                conn = make(req.host, timeout=req.timeout)
+                conn.response_class = _Response
+                STATS["opened"] += 1
+            try:
+                try:
+                    conn.request(req.get_method(), req.selector, req.data, headers,
+                                 encode_chunked=req.has_header("Transfer-encoding"))
+                except OSError as exc:
+                    if used:
+                        raise
+                    raise urllib.error.URLError(exc)
+                resp = conn.getresponse()
+                break
+            except (ConnectionError, http.client.BadStatusLine, ssl.SSLError):
+                conn.close()
+                if not used:
+                    raise
+                conn = None                     # it had just been closed: once more, afresh
+            except BaseException:
+                conn.close()
+                raise
+
+        def lender(complete, conn=conn):
+            if complete and conn.sock:
+                self.give(key, conn)
+            else:
+                conn.close()
+        resp.lender = lender
+        resp.url, resp.msg = req.get_full_url(), resp.reason
+        return resp
+
+
+class _Http(urllib.request.HTTPHandler):
+    def __init__(self, pool):
+        urllib.request.HTTPHandler.__init__(self)
+        self.pool = pool
+
+    def http_open(self, req):
+        if req.has_proxy():
+            return urllib.request.HTTPHandler.http_open(self, req)
+        return self.pool.open(req, http.client.HTTPConnection)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def __init__(self, pool):
+        # Python's usual settings, made once because reading the certificates is slow. No own
+        # mix: sites such as Wikipedia take a client with unusual settings for a crawler.
+        self.tls = http.client.HTTPSConnection("localhost")._context
+        urllib.request.HTTPSHandler.__init__(self, context=self.tls)
+        self.pool = pool
+
+    def https_open(self, req):
+        if req._tunnel_host or req.has_proxy():
+            return urllib.request.HTTPSHandler.https_open(self, req)
+        return self.pool.open(req, lambda host, timeout: http.client.HTTPSConnection(
+            host, timeout=timeout, context=self.tls))
+
+
+def _opener(*more):
+    pool = _Connections()       # one each: requests with and without cookies do not share
+    return urllib.request.build_opener(_Http(pool), _Https(pool), _Redirects(), *more)
+
+
 # Cookies live in memory only: closing the browser signs you out everywhere.
 COOKIES = http.cookiejar.CookieJar()
-OPENER = urllib.request.build_opener(
-    urllib.request.HTTPCookieProcessor(COOKIES), _Redirects())
-ANONYMOUS = urllib.request.build_opener(_Redirects())
+OPENER = _opener(urllib.request.HTTPCookieProcessor(COOKIES))
+ANONYMOUS = _opener()
 
 
 def page_cookies(url):
@@ -136,6 +276,7 @@ def read_limited(resp, limit, cancelled=lambda: False):
             break
         out.write(block)
     raw = out.getvalue()
+    STATS["bytes"] += len(raw)
     encoding = (resp.headers.get("Content-Encoding") or "").lower()
     if encoding in ("gzip", "x-gzip", "deflate"):
         for wbits in ((31,) if "gzip" in encoding else (15, -15)):

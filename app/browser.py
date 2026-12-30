@@ -27,6 +27,7 @@ import traceback
 import urllib.parse
 import zipfile
 
+import cache
 import engine
 import net
 import sdl
@@ -42,6 +43,7 @@ DEFAULTS = {
     "javascript": True,
     "ads": False,               # ad and tracking scripts cost more than most pages
     "styled": True,             # pages as their makers meant them, not just text
+    "cache": True,              # keep style sheets, scripts and pictures on the card
     "updates": True,            # look for a new version now and then
     "checked": 0,               # when that last worked
     "latest": "",               # and the version it found
@@ -85,6 +87,7 @@ class Browser:
         self.scr = sdl.Screen("Web Browser", os.path.join(APP_DIR, "fonts"), windowed)
         self.inp = sdl.Input(self.scr)
         self.data = self.load_data()
+        self.use_cache()
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
         self.roots = [root]
         if root == "/roms" and os.path.ismount("/roms2"):
@@ -390,6 +393,9 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             self.update()
             return
         visit = Visit(url, data, referer)
+        self.report_speed()
+        self.stats = dict(net.STATS)
+        self.times = {"began": time.time()}
         for _ in range(4):                      # meta refresh, bounded
             if url.startswith("about:"):
                 visit.page = Page(url, self.downloads_html() if url == "about:downloads" else self.home_html())
@@ -438,6 +444,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
 
     def open_visit(self, visit):
         self.generation += 1
+        self.times.setdefault("page", time.time())
         self.stop_engine()
         self.stop_painter()
         for item in self.images.values():
@@ -508,6 +515,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         new = p.newest()
         if not new:
             return changed
+        self.times.setdefault("styled", time.time())
         old, was_plain = self.layout, self.plain
         self.styled_at = time.time()
         focus = old.targets[view.focus][0] if view.focus is not None else None
@@ -541,6 +549,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         return True
 
     styled_at = 0
+    stats, times = {}, {}       # of the page on the screen
 
     def find_target(self, wanted):
         """The same link or field in the current layout, or None."""
@@ -597,6 +606,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     self.back(skip_engine=True)
             elif kind == "dialog":
                 self.script_dialog(eng, m)
+            elif kind == "loaded":
+                self.times.setdefault("scripts", time.time())
             elif kind == "dead":
                 self.engine = None
         if newest and eng is self.engine or newest and self.engine is None:
@@ -762,10 +773,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                 continue
             raw = None
             try:
-                with net.request(url, headers={"Accept": "image/webp,image/png,image/jpeg,image/*;q=0.8"},
-                                 referer=referer, timeout=15) as resp:
-                    raw = net.read_limited(resp, net.MAX_IMAGE,
-                                           lambda: generation != self.generation)
+                raw = cache.get(url, engine.origin(referer), "image/webp,image/png,image/jpeg,image/*;q=0.8",
+                                net.MAX_IMAGE, referer, 15, cancelled=lambda: generation != self.generation)[0]
             except Exception as exc:            # a missing picture is not worth a dialog
                 print("image failed:", exc)
             self.arrived.put((generation, url, raw))
@@ -1026,6 +1035,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     ("Page style: %s" % ("full" if self.data["styled"] else "simple text"), self.toggle_styled),
                     ("JavaScript: %s" % ("on" if self.data["javascript"] else "off"), self.toggle_js),
                     ("Ads and trackers: %s" % ("allowed" if self.data["ads"] else "skipped"), self.toggle_ads),
+                    ("Saved website files", self.saved_files),
                     ("Buttons", self.help),
                     ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",
                      self.update),
@@ -1081,6 +1091,40 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                      "L1 / R1: page up / down     L2 / R2: top / end\n"
                      "A: open     B: back     Y: address or search\n"
                      "X: next link     Start: menu\nSelect: skip past the site's menus\nStart + Select: exit")
+
+    # ------------------------------------------------------------ speed
+    def report_speed(self):
+        """One line in log.txt for every page: seconds since it was asked for, and what it took."""
+        times, self.times = self.times, {}
+        if "page" not in times or not self.view or not self.view.url.startswith("http"):
+            return
+        steps = ["%s %.1f" % (k, times[k] - times["began"]) for k in ("page", "styled", "scripts") if k in times]
+        used = {k: v - self.stats.get(k, 0) for k, v in net.STATS.items()}
+        print("speed: %s: %s s, %d requests on %d connections, %d from the card, %d KB" % (
+            urllib.parse.urlsplit(self.view.url).hostname, ", ".join(steps), used["requests"], used["opened"],
+            used["kept"], used["bytes"] // 1024))
+
+    def use_cache(self):
+        cache.FOLDER = os.path.join(os.path.dirname(DATA_FILE), "cache") if self.data["cache"] else None
+        if cache.FOLDER:
+            threading.Thread(target=cache.tidy, daemon=True).start()
+
+    def saved_files(self):
+        folder = cache.FOLDER
+        note = ("Style sheets, scripts and pictures of websites stay on the card, so that sites open faster "
+                "the next time. They show which sites you visited.")
+        pick = self.menu("Saved website files", ["Delete them now (%s)" % net.human(cache.size() if folder else 0),
+                                                 "Keep files: %s" % ("on" if folder else "off")], note)
+        if pick is None:
+            return
+        if folder:
+            cache.clear()
+        if pick == 1:
+            self.data["cache"] = not self.data["cache"]
+            self.save_data()
+            self.use_cache()
+        self.message("Saved website files", "Files are kept from now on." if pick == 1 and self.data["cache"]
+                     else "They are deleted.")
 
     # ------------------------------------------------------------ updates
     def look_for_update(self):
@@ -1326,6 +1370,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     dirty = False
         except Quit:
             pass
+        self.report_speed()
         self.stop_engine()
         self.goodbye()
         self.stop_painter()

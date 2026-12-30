@@ -18,6 +18,7 @@ import time
 import urllib.parse
 from collections import OrderedDict
 
+import cache
 import engine
 import net
 import sdl
@@ -89,7 +90,10 @@ class Painter:
         self.alive = True
         self.layouts = queue.Queue()        # for the main loop
         self.painted = queue.Queue()
-        self.jobs = queue.Queue()           # pictures to fetch
+        self.wanted = {}                    # pictures to fetch: number -> (base, src)
+        self.where = None                   # number -> y, once there is a layout
+        self.scroll = self.fetched = 0
+        self.turn = threading.Condition()   # guards these four
         self.out = queue.Queue()            # bytes for pagehost
         self.sheets = {}                    # url -> [event, text]
         self.sheet_lock = threading.Lock()
@@ -99,7 +103,6 @@ class Painter:
         self.epoch = 0                      # goes up with every new layout
         self.strips = OrderedDict()         # number -> (texture, h, epoch)
         self.asked = {}                     # number -> epoch
-        self.asked_pictures = 0
         self.pixels = 0
         self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, close_fds=True, cwd="/")
@@ -164,6 +167,10 @@ class Painter:
 
     def draw(self, top, scroll, height):
         """Draw what is painted, ask for what is not, then for what comes next."""
+        if scroll != self.scroll:
+            with self.turn:
+                self.scroll = scroll
+                self.turn.notify_all()
         first, last = scroll // STRIP, (scroll + self.body - 1) // STRIP
         for n in list(range(first, last + 1)) + [last + 1, first - 1, last + 2]:
             if n < 0 or n * STRIP >= max(height, self.body):
@@ -188,8 +195,8 @@ class Painter:
         except OSError:
             pass
         self.out.put(None)
-        for _ in range(4):
-            self.jobs.put(None)
+        with self.turn:
+            self.turn.notify_all()
         for tex, _, _ in self.strips.values():
             sdl.DestroyTexture(tex)
         self.strips.clear()
@@ -266,6 +273,10 @@ class Painter:
             name = body[at:end].decode("utf-8", "replace").replace("\1", "\0")
             anchors.setdefault(name, int(struct.unpack_from("<f", body, end + 1)[0]))
             at = end + 5
+        where = dict(struct.iter_unpack("<If", body[at:]))
+        with self.turn:
+            self.where = where
+            self.turn.notify_all()
         self.epoch += 1
         self.layouts.put(StyledLayout(page, height, targets, anchors))
 
@@ -276,11 +287,8 @@ class Painter:
         return url
 
     def get(self, url, accept, limit):
-        with net.request(self.check(url), headers={"Accept": accept, "Accept-Encoding": "gzip"},
-                         referer=self.url, timeout=12, cookies=engine.same_site(self.url, url)) as resp:
-            self.check(resp.geturl())
-            return (net.read_limited(resp, limit, lambda: not self.alive),
-                    resp.headers.get("Content-Type") or "", resp.geturl())
+        return cache.get(self.check(url), engine.origin(self.url), accept, limit, self.url, 12,
+                         engine.same_site(self.url, url), lambda: not self.alive, self.check)
 
     def sheet(self, url):
         """Text of a style sheet. Several threads may ask; one fetches."""
@@ -324,16 +332,40 @@ class Painter:
     def want_picture(self, body):
         number = struct.unpack_from("<I", body)[0]
         base, _, src = body[4:].decode("utf-8", "replace").partition("\0")
-        self.asked_pictures += 1
-        if self.asked_pictures <= MAX_PICTURES:
-            self.jobs.put((number, base, src))
+        with self.turn:
+            self.wanted[number] = (base, src)
+            self.turn.notify()
+
+    def next_picture(self):
+        """Number of the picture to fetch now, or None. What is on the screen goes first."""
+        if self.fetched >= MAX_PICTURES or not self.wanted:
+            return None
+        if self.where is None:                  # no layout yet: the first few are likely at the top
+            return min(self.wanted) if self.fetched < 6 else None
+        best = None
+        for n in self.wanted:
+            y = self.where.get(n)
+            if y is None:                       # backgrounds: no place known, so after the screen
+                distance = self.body
+            else:
+                distance = max(self.scroll - y, y - self.scroll - self.body, 0)
+                if distance > 2 * self.body:    # far away: when the reader gets closer
+                    continue
+            if best is None or (distance, n) < best:
+                best = (distance, n)
+        return best and best[1]
 
     def fetcher(self):
         while True:
-            job = self.jobs.get()
-            if job is None or not self.alive:
-                return
-            number, base, src = job
+            with self.turn:
+                number = self.next_picture()
+                while number is None and self.alive:
+                    self.turn.wait()
+                    number = self.next_picture()
+                if not self.alive:
+                    return
+                base, src = self.wanted.pop(number)
+                self.fetched += 1
             try:
                 if src.startswith("data:"):
                     raw = data_url(src)
