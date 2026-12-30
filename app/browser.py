@@ -135,6 +135,7 @@ class Browser:
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
         self.downloads = downloads.Downloads()
+        self.unasked = []           # zips that came in the background, to ask about
         self.shown_downloads = ""   # what the bar at the top says about them
         for _ in range(2):
             threading.Thread(target=self.image_worker, daemon=True).start()
@@ -511,6 +512,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         base, _, field = self.engine_url().partition("?")
         out.append('<form action="%s"><input type="search" name="%s" placeholder="Search or type an address">'
                    '<input type="submit" value="Search"></form>' % (html.escape(base), html.escape(field.rstrip("="))))
+        jobs = self.downloads.active()
+        if jobs:
+            out.append('<h4>Downloading now</h4><a class="card big" href="about:downloads"><div class="words"><b>%s</b><br>'
+                       "<small>Select to see how far, or to cancel</small></div></a>" % html.escape(
+                           ", ".join(d.name for d in jobs[:3]) + (" and %d more" % (len(jobs) - 3) if len(jobs) > 3 else "")))
         visits = self.past.visits if self.data["history"] else []
         if visits:
             last, bar = visits[0], ""
@@ -1139,18 +1145,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if note or self.loading():
                 s.spinner(right - 18, 7, 18, PANEL_HI, time.time())
                 right -= 26
-            if self.shown_downloads:
-                far = "\u2193 " + self.shown_downloads
-                right -= s.measure(far, 14, True)[0]
-                s.text(right, 8, far, 14, PANEL_HI, True)
-                right -= 12
             s.text(right - tw, 8, tag, 14, BAR_DIM if secure else (240, 170, 90))
             s.text(10, 6, self.fit(view.page.title or view.url, 16, right - tw - 26, True), 16, BAR_FG, True)
+            room = s.w - self.draw_downloads()
             if note:
-                self.hints("B cancel", 8, s.h - BOTTOM + 4, s.w)
-                s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, s.w - 110), 13, BAR_DIM)
+                self.hints("B cancel", 8, s.h - BOTTOM + 4, room)
+                s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, room - 110), 13, BAR_DIM)
             elif focus is not None and isinstance(focus, Link):
-                s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, s.w - 20), 13, BAR_DIM)
+                s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
             else:
                 self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
         if time.time() < self.toast[1]:
@@ -1158,6 +1160,25 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             tw = s.measure(text, 18, True)[0]
             s.round((s.w - tw) // 2 - 20, s.h - BOTTOM - 58, tw + 40, 40, 20, BAR, 235)
             s.text((s.w - tw) // 2, s.h - BOTTOM - 49, text, 18, BAR_FG, True)
+
+    def draw_downloads(self):
+        """What comes in meanwhile: name and progress in the bottom right corner. Returns the width it takes."""
+        jobs, s = self.downloads.active(), self.scr
+        if not jobs:
+            return 0
+        w, h = 194, BOTTOM - 4
+        x, y = s.w - w - 2, s.h - BOTTOM + 2
+        s.round(x, y, w, h, 5, PANEL_HI)
+        far = self.downloads.summary().rpartition(": ")[2]
+        fw = s.measure(far, 13, True)[0]
+        s.text(x + w - fw - 7, y + 1, far, 13, BAR, True)
+        name = jobs[0].name if len(jobs) == 1 else "%d downloads" % len(jobs)
+        s.text(x + 7, y + 1, self.fit("\u2193 " + name, 13, w - fw - 24, True), 13, BAR, True)
+        total = sum(d.total for d in jobs)
+        if total and all(d.total for d in jobs):
+            s.fill(x + 6, y + h - 4, w - 12, 2, (190, 110, 20))
+            s.fill(x + 6, y + h - 4, max(2, (w - 12) * min(1.0, sum(d.got for d in jobs) / float(total))), 2, BAR)
+        return w + 4
 
     def loading(self):
         """Is more of this page on its way?"""
@@ -1477,7 +1498,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if web:
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
         options += [("History", lambda: self.go("about:history")),
-                    ("Downloads", lambda: self.go("about:downloads")),
+                    ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
+                     lambda: self.go("about:downloads")),
                     ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
         if web and self.data["javascript"] and engine.available():
             options.append(("Scripts on %s: %s" % (self.site(view.url), "on" if self.scripts_on(view.url) else "off"),
@@ -1814,7 +1836,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 if "b" in keys:
                     self.downloads.cancel(job)
                 elif "a" in keys and not job.stopped.is_set() and time.time() - began > 0.25:
-                    self.toast = ("Downloading. See Start > Downloads", time.time() + 2.5)
+                    self.toast = ("Goes on in the corner below", time.time() + 2.5)
                     return False
         finally:
             self.working = False
@@ -1868,7 +1890,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         for job in ended:
             if job.state == "done":
                 self.keep_download(job)
-                text = job.name + (" is here. See Start > Downloads" if job.zipped else " is saved")
+                text = job.name + (" is here" if job.zipped else " is saved")
+                if job.zipped and self.unplaced(job.path):
+                    self.unasked.append(job.path)
             elif job.state == "failed":
                 text = "Failed: " + job.name
             else:
@@ -1877,6 +1901,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         now = self.downloads.summary()
         changed = bool(ended) or now != self.shown_downloads
         self.shown_downloads = now
+        if ended and self.view.url == "about:home":
+            self.list_downloads()
         if changed and self.view.url == "about:downloads" and (ended or time.time() - self.listed > 2):
             self.list_downloads()
         return changed
@@ -1913,6 +1939,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.view.url == "about:downloads":
             self.list_downloads()
 
+    def ask_unpack(self):
+        """A zip came in the background: ask where its games go, but never under a button being pressed."""
+        if not self.unasked or time.time() - self.acted < 1.5:
+            return False
+        path = self.unasked.pop(0)
+        saved = self.data["downloads"]
+        if path in saved and self.unplaced(path) and os.path.exists(path):
+            self.unpack_later(saved.index(path))
+        return True
+
     def unpack_later(self, n):
         """A zip that came while the reader was elsewhere."""
         saved = self.data["downloads"]
@@ -1944,20 +1980,26 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         inner = next((n for n in names if os.path.splitext(n)[1].lower() in net.ROM_DIRS), None)
         listing = ", ".join(os.path.basename(n) for n in names[:3]) + (" ..." if len(names) > 3 else "")
         note = "%d file%s inside: %s" % (len(names), "" if len(names) == 1 else "s", listing)
-        folder = self.choose_dest("Where should it go?", os.path.basename(path), note, inner)
-        if not folder:
+        folders = [os.path.join(root, d) for root in self.roots
+                   for d in net.folders_for(inner or os.path.basename(path), root)[0]]
+        options = ["Unpack in " + f for f in folders] + ["Unpack in another folder...", "Keep it zipped...", "Decide later"]
+        pick = self.menu(os.path.basename(path), options, note + "\nThe zip is deleted once it is unpacked.")
+        if pick is None or pick == len(options) - 1:
             return path
-        os.makedirs(folder, exist_ok=True)
-        how = self.menu("Unpack the zip?", ["Unpack it", "Keep it zipped"],
-                        "Most cartridge games also run zipped. Disc games and WADs need unpacking.")
-        if how is None:
-            return path
-        if how == 0:
+        if pick <= len(folders):
+            folder = folders[pick] if pick < len(folders) else self.pick_folder(inner or os.path.basename(path))
+            if not folder:
+                return path
+            os.makedirs(folder, exist_ok=True)
             written = self.busy("Unpacking", lambda cancelled: net.unzip(path, folder, cancelled),
                                 lambda: (None, "Unpacking..."))
             os.remove(path)
             wanted = [w for w in written if os.path.splitext(w)[1].lower() in net.ROM_DIRS]
             return (wanted or written or [folder])[0]
+        folder = self.choose_dest("Where should the zip go?", os.path.basename(path), note, inner)
+        if not folder:
+            return path
+        os.makedirs(folder, exist_ok=True)
         if folder == os.path.dirname(path):
             return path
         target = self.free_path(folder, os.path.basename(path))
@@ -2053,7 +2095,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if now - self.noted > 15:           # these consoles are often just switched off
                 self.note_place()
                 self.past.save()
-            if self.collect() or keys or dirty:
+            if self.collect() or self.ask_unpack() or keys or dirty:
                 self.draw_page()
                 self.scr.show()
                 dirty = False

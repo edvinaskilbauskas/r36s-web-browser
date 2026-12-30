@@ -352,12 +352,13 @@ def background(app, base, play, check, script):
     app.go(base + "slow.gb")
     done()
     check("a download can go on in the background", len(app.downloads.active()) == 1 and app.view.url == base
-          and "Downloading" in app.toast[0], (app.view.url, app.toast))
+          and "Goes on" in app.toast[0], (app.view.url, app.toast))
     app.go(base + "find?meanwhile")
     play()
     check("while other pages open", app.view.url.endswith("/find?meanwhile") and app.downloads.active())
     app.collect()
-    check("the bar at the top says how far it is", app.shown_downloads == "0%", app.shown_downloads)
+    check("the corner below says how far it is", app.shown_downloads == "0%" and app.draw_downloads() > 100, app.shown_downloads)
+    check("and the start page names it", app.downloads.active()[0].name in app.home_html())
     script.append("a")
     done = later(["a"])
     app.go(base + "slow2.gb")
@@ -404,10 +405,20 @@ def background(app, base, play, check, script):
     play()
     check("the list offers to unpack it", "Unpack or move" in words(), words())
     os.remove(ROMS + "/nes/homebrew.nes")
-    pick("about:unpack?")
-    play("a", "a", "a", "a")                    # into nes, Unpack it, OK
+    app.acted = time.time()
+    check("nothing is asked under a button being pressed", app.unasked and not app.ask_unpack() and app.unasked)
+    app.acted = 0
+    script.append("b")
+    check("then it asks, and the zip can wait", app.ask_unpack() and not app.unasked and not app.ask_unpack()
+          and os.listdir(ROMS + "/downloads") == ["slow.zip"], os.listdir(ROMS + "/downloads"))
+    play()
+    app.unasked.append(ROMS + "/downloads/slow.zip")
+    script.extend(["a", "a"])                   # Unpack in nes, OK
+    app.acted = 0
+    app.ask_unpack()
     check("and does", os.listdir(ROMS + "/nes") == ["homebrew.nes"] and os.listdir(ROMS + "/downloads") == [],
           (os.listdir(ROMS + "/nes"), os.listdir(ROMS + "/downloads")))
+    play()                                      # the list is drawn up again
 
     script.extend(["a", "a"])                   # Save in gb, OK
     app.go(base + "once", b"id=1", referer=base)
@@ -530,8 +541,8 @@ def main(styled):
     play("a", "a", "a", "a")                # same file again: Keep both
     check("existing file is kept", sorted(os.listdir(ROMS + "/gb")) == ["free (2).gb", "free.gb"],
           os.listdir(ROMS + "/gb"))
-    # Download, into nes (guessed from the contents), Unpack, OK
-    play("down", "a", "a", "a", "a", "a")
+    # Download, unpack in nes (guessed from the contents), OK
+    play("down", "a", "a", "a", "a")
     check("zip is unpacked into the right folder", os.listdir(ROMS + "/nes") == ["homebrew.nes"],
           os.listdir(ROMS + "/nes"))
     check("the zip is gone afterwards", os.listdir(ROMS + "/downloads") == [])

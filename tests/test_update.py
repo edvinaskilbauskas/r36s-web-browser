@@ -79,7 +79,7 @@ def publish(number, extra=(), damage=False, small=False):
             path = os.path.join(folder, name)
             inside = os.path.relpath(path, os.path.join(ROOT, "app"))
             if not inside.startswith((".", "data.json", "log.txt")) and name != "Web Browser.sh" \
-                    and not (small and os.path.getsize(path) > 100000):
+                    and not (small and os.path.getsize(path) > 250000):
                 with open(path, "rb") as fh:
                     files["ports/webbrowser/" + inside] = fh.read()
     files["ports/webbrowser/VERSION"] = number.encode()

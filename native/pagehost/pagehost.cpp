@@ -1520,7 +1520,8 @@ struct Rects
                 if(css.get_overflow_y() == lh::overflow_visible) p.y = clip.y, p.height = clip.height;
                 if(css.get_overflow_x() == lh::overflow_visible) p.x = clip.x, p.width = clip.width;
                 cut(clip, p);
-            } else if(l.empty() && css.get_display() != lh::display_inline && css.get_display() != lh::display_contents) return;
+            } else if(l.empty() && css.get_overflow_y() != lh::overflow_visible     // else what is inside shows below it
+                      && css.get_display() != lh::display_inline && css.get_display() != lh::display_contents) return;
         }
         for(auto& c : el->children()) walk(c, clip, depth + 1);
     }
@@ -1600,9 +1601,65 @@ static void find_flows(const lh::element::ptr& el, int depth = 0)
     }
     for(auto& c : el->children()) find_flows(c, depth + 1);
 }
+/** Boxes about as tall as the screen that cut off a scrolling area inside them: that one is laid out in
+    full, so they have to let it through. Returns how far down such areas reach; opened tells of any change. */
+static float open_up(const lh::element::ptr& el, bool& opened, bool inside = false, int depth = 0)
+{
+    if(depth > 500 || el->is_text() || el->css().get_display() == lh::display_none) return 0;
+    float reach = 0;
+    const auto& css = el->css();
+    inside = inside || (css.is_unrolled() && el->tag() != lh::_html_ && el->tag() != lh::_body_);
+    for(auto& c : el->children()) reach = max(reach, open_up(c, opened, inside, depth + 1));
+    const lh::position p = el->get_placement();
+    const float bottom = p.bottom().value();
+    if(css.get_overflow_y() == lh::overflow_visible) return inside ? max(reach, bottom) : reach;
+    if(reach <= bottom + 1) return inside ? bottom : reach;
+    if(p.height.value() < box.view_h * 0.5f) return inside ? bottom : 0;    // a small box may hide what it likes
+    el->css().unroll();
+    opened = true;
+    return reach;
+}
+/** Bars fixed to the bottom of the screen: they go below the end of the page, not over the middle of it. */
+static std::vector<std::pair<std::weak_ptr<lh::render_item>, float>> sunk;     // with how far they were moved
+static void find_feet(const lh::element::ptr& el, std::vector<std::shared_ptr<lh::render_item>>& feet, float& tall, int depth = 0)
+{
+    if(depth > 500 || el->is_text()) return;
+    const auto& css = el->css();
+    if(css.get_display() == lh::display_none) return;
+    if(css.was_fixed() && css.get_offsets().top.is_predefined() && !css.get_offsets().bottom.is_predefined() && !el->renders().empty())
+        if(auto r = el->renders().front().lock())
+        {
+            lh::position p = r->get_placement();
+            const float up = box.view_h - p.y.value();
+            if(p.width.value() >= page_w * 0.5f && up > 0 && up <= box.view_h * 0.25f)
+            {
+                feet.push_back(r);
+                tall = max(tall, up);
+            }
+            return;
+        }
+    for(auto& c : el->children()) find_feet(c, feet, tall, depth + 1);
+}
+static void sink_feet()
+{
+    std::vector<std::shared_ptr<lh::render_item>> feet;
+    float tall = 0;
+    if(!doc->root() || page_h <= box.view_h) return;
+    find_feet(doc->root(), feet, tall);
+    if(feet.empty()) return;
+    page_h += tall;
+    for(auto& r : feet)
+    {
+        r->pos().y += page_h - box.view_h;
+        sunk.emplace_back(r, page_h - box.view_h);
+    }
+    doc->root_render()->calc_bounds();
+}
 static void lay_out()
 {
     double began = now_ms();
+    for(auto& s : sunk) if(auto r = s.first.lock()) r->pos().y -= s.second;
+    sunk.clear();
     // Pages wider than the screen shrink a little, as on a phone, before anything is cut off.
     for(int turn = 0; turn < 2; turn++)
     {
@@ -1615,9 +1672,13 @@ static void lay_out()
         box.view_w = w;
         doc->media_changed();
     }
+    bool opened = false;
+    if(doc->root()) open_up(doc->root(), opened);
+    if(opened) doc->render(box.view_w);
     laid_width = box.view_w;
     page_w = box.view_w;
     page_h = doc->height().value();
+    sink_feet();
     flows.clear();
     if(doc->root()) find_flows(doc->root());
     layout_ms = now_ms() - began;

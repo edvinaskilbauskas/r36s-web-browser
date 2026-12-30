@@ -1,20 +1,31 @@
 diff --git a/include/litehtml/css_properties.h b/include/litehtml/css_properties.h
-index 1a54ba8..a9b2124 100644
+index 1a54ba8..80c137f 100644
 --- a/include/litehtml/css_properties.h
 +++ b/include/litehtml/css_properties.h
-@@ -43,6 +43,7 @@ namespace litehtml
+@@ -43,6 +43,8 @@ namespace litehtml
          css_direction    m_direction   = css_direction_ltr;
          text_align       m_text_align    = text_align_start;
          text_overflow    m_text_overflow = text_overflow_clip;
 +        bool             m_unrolled    = false; // dArkOS browser: overflow-y was auto or scroll
++        bool             m_was_fixed   = false; // dArkOS browser: position was fixed
          overflow         m_overflow_x  = overflow_visible;
          overflow         m_overflow_y  = overflow_visible;
          white_space      m_white_space   = white_space_normal;
-@@ -183,6 +184,7 @@ namespace litehtml
+@@ -183,6 +185,17 @@ namespace litehtml
          void      snap_border_width(css_length& width, const std::shared_ptr<document>& doc);
  
        public:
 +        bool is_unrolled() const { return m_unrolled; }
++        bool was_fixed() const { return m_was_fixed; }
++        void unroll()
++        {
++            m_unrolled   = true;
++            m_overflow_y = overflow_visible;
++            if(m_overflow_x != overflow_visible)
++            {
++                m_overflow_x = overflow_clip; // "hidden" would keep the content out of the page's height
++            }
++        }
          void compute(const html_tag* el, const std::shared_ptr<document>& doc);
  
          std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
@@ -261,17 +272,18 @@ index befe651..8b76296 100644
              if(!idx.has_value() || idx.value() == css_units_none || idx.value() == css_units_percentage)
              {
 diff --git a/src/css_properties.cpp b/src/css_properties.cpp
-index f0cf112..0c0e7e3 100644
+index f0cf112..87927cb 100644
 --- a/src/css_properties.cpp
 +++ b/src/css_properties.cpp
-@@ -63,6 +63,21 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -63,6 +63,24 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      };
      m_overflow_x = compute_overflow(overflow_x, overflow_y);
      m_overflow_y = compute_overflow(overflow_y, overflow_x);
 +
 +    // dArkOS browser: the page is one long picture that scrolls as a whole. Nothing stays put
 +    // while scrolling, and areas that would scroll on their own are laid out in full instead.
-+    if(m_el_position == element_position_fixed)
++    m_was_fixed = m_el_position == element_position_fixed;
++    if(m_was_fixed)
 +    {
 +        m_el_position = element_position_absolute;
 +    }
@@ -280,13 +292,15 @@ index f0cf112..0c0e7e3 100644
 +    m_unrolled          = unrolled;
 +    if(unrolled)
 +    {
-+        m_overflow_x = is_one_of(m_overflow_x, overflow_auto, overflow_scroll) ? overflow_visible : m_overflow_x;
++        m_overflow_x = is_one_of(m_overflow_x, overflow_auto, overflow_scroll) ? overflow_visible
++                       : m_overflow_x == overflow_hidden                      ? overflow_clip
++                                                                              : m_overflow_x;
 +        m_overflow_y = overflow_visible;
 +    }
      m_text_align =
          static_cast<text_align>(el->get_property<int>(_text_align_, true, text_align_start, offset(m_text_align)));
      m_text_overflow = static_cast<text_overflow>(
-@@ -282,6 +297,11 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -282,6 +300,11 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_css_max_height = el->get_property<css_length>(_max_height_, false, none, offset(m_css_max_height));
  
      doc->cvt_units(m_css_width, m_font_metrics, 0_px);
@@ -298,7 +312,7 @@ index f0cf112..0c0e7e3 100644
      doc->cvt_units(m_css_height, m_font_metrics, 0_px);
  
      doc->cvt_units(m_css_min_width, m_font_metrics, 0_px);
-@@ -437,6 +457,16 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -437,6 +460,16 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      // The computed value of opacity is clamped to [0, 1]. https://drafts.csswg.org/css-color-4/#propdef-opacity
      m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
      m_transform = el->get_property<transform_vector>(_transform_, false, {}, offset(m_transform));
@@ -375,6 +389,29 @@ index 3e60d40..afb37ff 100644
      bool document::lang_changed()
      {
          if(m_root)
+diff --git a/src/el_input.cpp b/src/el_input.cpp
+index 00ece47..f11ba55 100644
+--- a/src/el_input.cpp
++++ b/src/el_input.cpp
+@@ -89,6 +89,18 @@ namespace litehtml
+         m_name = get_attr("name", "");
+         parse_type(get_attr("type", "text"));
+ 
++        if(m_type == input_type::image) // dArkOS browser: sized like <img>
++        {
++            if(const char* width = get_attr("width"))
++            {
++                map_to_dimension_property(_width_, width);
++            }
++            if(const char* height = get_attr("height"))
++            {
++                map_to_dimension_property(_height_, height);
++            }
++        }
++
+         switch(m_type)
+         {
+         case input_type::text:
 diff --git a/src/el_link.cpp b/src/el_link.cpp
 index f210e5c..284f41c 100644
 --- a/src/el_link.cpp
@@ -445,7 +482,7 @@ index f05dd1d..f3cb0af 100644
                  stretch_full_width   = true;
                  stretch_render_width = full_width;
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
-index 24b701e..026c189 100644
+index 24b701e..8b5bab0 100644
 --- a/src/html_tag.cpp
 +++ b/src/html_tag.cpp
 @@ -224,6 +224,25 @@ namespace litehtml
@@ -507,6 +544,16 @@ index 24b701e..026c189 100644
          return false;
      }
  
+@@ -1315,7 +1348,8 @@ namespace litehtml
+         const pixel_t reach      = box_shadow_reach(m_css->get_box_shadows());
+         position      reach_box  = border_box_in;
+         reach_box               += margins{reach, reach, reach, reach};
+-        if(!reach_box.does_intersect(clip))
++        // dArkOS browser: the root's background covers the whole page, however short its own box is.
++        if(!is_root() && !reach_box.does_intersect(clip))
+         {
+             return;
+         }
 diff --git a/src/media_query.cpp b/src/media_query.cpp
 index a914b18..9e9ab70 100644
 --- a/src/media_query.cpp
@@ -592,6 +639,39 @@ index dc79d14..9195139 100644
                                  }
                              }
  
+diff --git a/src/render_item.cpp b/src/render_item.cpp
+index 8d7e381..799286b 100644
+--- a/src/render_item.cpp
++++ b/src/render_item.cpp
+@@ -1147,11 +1147,13 @@ void litehtml::render_item::render_positioned_children(render_item&
+             (el_position == element_position_fixed && rt != render_no_fixed)))
+         {
+             auto* block = &containing_block;
+-            if(el_position == element_position_fixed)
++            // dArkOS browser: fixed boxes are laid out as absolute ones, but still in the first screenful.
++            const bool was_fixed = el->css().was_fixed();
++            if(el_position == element_position_fixed || was_fixed)
+             {
+                 for(auto ancestor = el->parent(); ancestor; ancestor = ancestor->parent())
+                 {
+-                    if(ancestor->has_transform())
++                    if(ancestor->has_transform() || (was_fixed && ancestor->is_root()))
+                     {
+                         block = ancestor.get();
+                         break;
+diff --git a/src/render_table.cpp b/src/render_table.cpp
+index ded6d69..ef61af2 100644
+--- a/src/render_table.cpp
++++ b/src/render_table.cpp
+@@ -659,7 +659,7 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
+         // Move the table grid below the captions.
+         for(int row = 0; row < m_grid->rows_count(); row++)
+         {
+-            m_grid->row(row).el_row->pos().y = m_grid->row(row).top + top_captions;
++            // dArkOS browser: not the rows as well, cells are placed from the table and would move twice.
+             for(int col = 0; col < m_grid->cols_count(); col++)
+             {
+                 table_cell* cell = m_grid->cell(col, row);
 diff --git a/src/style.cpp b/src/style.cpp
 index 165b2ff..1264edd 100644
 --- a/src/style.cpp

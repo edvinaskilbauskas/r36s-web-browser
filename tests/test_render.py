@@ -277,6 +277,36 @@ def main():
     check("rounded corners", s.at(1, 81) == (16, 32, 48) and s.at(50, 100) == (255, 255, 255), (s.at(1, 81), s.at(50, 100)))
     check("opacity", close(s.at(50, 140), (136, 144, 152)), s.at(50, 140))
     check("fixed boxes stay with the page", s.at(20, 310) == (255, 255, 255), s.at(20, 310))
+    shell = Shown(here, """<html><head><style>html{overflow:hidden} body{margin:0;background:#102030}
+      #main{position:absolute;top:40px;left:0;right:0;bottom:60px;overflow:auto} .row{height:100px}
+      #foot{position:fixed;left:0;right:0;bottom:0;height:60px;background:#f00}</style></head><body>
+      <div id=main>%s<a href="/in">in</a><div id=foot></div></div></body></html>""" % ("<div class=row></div>" * 9), height=1200)
+    inside = [t.url for t, _ in shell.layout.targets if isinstance(t, Link)]
+    check("its links can be chosen", inside == [here + "in"], inside)
+    ends = shell.layout.height
+    check("page with its own scrolling area: background everywhere", all(shell.at(300, y) == (16, 32, 48) for y in range(5, 930, 25)),
+          [shell.at(300, y) for y in range(5, 930, 100)])
+    check("and what is fixed to the bottom comes last", 1000 <= ends <= 1030 and shell.at(300, int(ends) - 10) == (255, 0, 0), ends)
+    shell.p.stop()
+    shell = Shown(here, """<html><head><style>body{margin:0;background:#102030} .row{height:100px}
+      #main{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;overflow:hidden}
+      #in{flex:1 1 auto;overflow:auto} #few{height:50px;overflow:hidden}</style></head><body>
+      <div id=main><div id=few>%s</div><div id=in>%s<div class=row style="background:#0f0"></div></div></div></body></html>"""
+                  % ("<div class=row></div>" * 9, "<div class=row></div>" * 8), height=1000)
+    check("a scrolling area in a box that hides the rest shows whole", 948 <= shell.layout.height <= 952
+          and shell.at(300, 900) == (0, 255, 0), (shell.layout.height, shell.at(300, 900)))
+    shell.p.stop()
+    table = Shown("http://127.0.0.1:1/", "<html><head><style>body{margin:0} a{background:#f00;color:#f00}</style></head><body><table>"
+                  "<caption>Name</caption>%s</table></body></html>" % ("<tr><td><a href='/row'>row</a></td></tr>" * 8))
+    middles = [boxes[0].y + boxes[0].h / 2 for t, boxes in table.layout.targets if isinstance(t, Link)]
+    check("links in a table with a caption are where they are drawn", len(middles) == 8 and all(
+        close(table.at(12, int(y)), (255, 0, 0)) and table.at(12, int(y) + 11) != (255, 0, 0) for y in middles), middles)
+    table.p.stop()
+    button = Shown(here, "<html><body style='margin:0;background:#102030'><form><input type=image src=blue.png width=40 height=20 "
+                         "style='display:block'></form></body></html>")
+    check("picture buttons have the size they ask for", close(button.at(20, 10), (0, 0, 220)) and button.at(60, 10) == (16, 32, 48)
+          and button.at(20, 30) == (16, 32, 48), (button.at(20, 10), button.at(60, 10), button.at(20, 30)))
+    button.p.stop()
     links = [t.url for t, _ in s.layout.targets if isinstance(t, Link)]
     check("links found, hidden ones not", links == [here + "next"], links)
     r = s.rect(lambda t: isinstance(t, Link))
