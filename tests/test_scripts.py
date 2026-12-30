@@ -80,8 +80,8 @@ document.getElementById('o').textContent='failed: ['+r.join(' | ')+']'})().catch
 class Tab:
     """The part of browser.py that talks to an Engine, without a screen."""
 
-    def __init__(self, url, html):
-        self.eng, self.page, self.other = engine.Engine(url, html), None, []
+    def __init__(self, url, html, dark=False):
+        self.eng, self.page, self.other = engine.Engine(url, html, dark=dark), None, []
         self.wait(lambda: not self.eng.loading)
         self.settle()
 
@@ -283,6 +283,27 @@ def main():
           and not engine.same_site("https://a.co.uk/", "https://b.co.uk/")
           and not engine.same_site("https://notexample.com/", "https://example.com/"))
 
+    likes = []
+    for dark in (False, True):
+        one = Tab(here + "/", "<p id=p></p><script>p.textContent = matchMedia('(prefers-color-scheme: dark)').matches</script>", dark)
+        likes.append("true" if "true" in one.page.html else "false")
+        one.eng.stop()
+    check("scripts know whether dark colors are wanted", likes == ["false", "true"], likes)
+    one = Tab(here + "/", """<x-a><p>light</p></x-a><x-a></x-a><script>customElements.define('x-a', class extends HTMLElement {
+        constructor() { super(); const r = this.attachShadow({mode: 'open'}), s = new CSSStyleSheet();
+          r.innerHTML = '<style>:host{color:red}:host([b]) a{color:blue}::slotted(p){margin:0}</style><slot></slot>';
+          s.replaceSync('b{color:green}'); r.adoptedStyleSheets = [s]; } })</script>""")
+    one.eng.stop()
+    html = one.page.html
+    check("styles of a component stay in it", html.count("<style>") == 2 and html.count('<x-a data-scope="1 2">') == 2 and
+          ':where([data-scope~="1"]){&{color:red}&:is([b]) a{color:blue}slot>:is(p){margin:0}}' in html and
+          ':where([data-scope~="2"]){b{color:green}' in html, html)
+    one = Tab(here + "/", """<x-b><template shadowrootmode="open"><b>made</b><x-c><template shadowrootmode="open"><i>deep</i></template></x-c>
+        <slot></slot></template><u>light</u></x-b><x-d><template shadowrootmode="open">old</template></x-d><p id=p></p><script>
+        customElements.define('x-d', class extends HTMLElement { constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = 'new'; } });
+        p.textContent = document.querySelector('x-b').shadowRoot.querySelector('b').textContent + document.querySelectorAll('template').length</script>""")
+    one.eng.stop()
+    check("components that come ready-made in the HTML", " ".join(one.text().split()) == "made deep light new made0", one.text())
     stuck = engine.Engine(here + "/", "<script>for(;;);</script>")
     time.sleep(0.5)
     stuck.stop()

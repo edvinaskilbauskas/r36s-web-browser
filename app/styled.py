@@ -95,7 +95,7 @@ class StyledLayout:
 class Painter:
     """One visited page. Loads can be repeated, when scripts change the page."""
 
-    def __init__(self, url, screen, body, pictures, motion=True, fonts=True):
+    def __init__(self, url, screen, body, pictures, motion=True, fonts=True, dark=False):
         self.fonts, self.font_bytes = fonts, 0      # the ones a site brings along
         self.motion = motion                # GIF pictures move
         self.movies = {}                    # number -> [time of the next frame, of the last one, asked, where it was not seen from, where we asked]
@@ -129,7 +129,7 @@ class Painter:
         self.strips = OrderedDict()         # number -> (texture, h, epoch)
         self.asked = {}                     # number -> epoch
         self.pixels = 0
-        self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")], stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")] + ["dark"] * dark, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, close_fds=True, cwd="/")
         threading.Thread(target=self.writer, daemon=True).start()
         threading.Thread(target=self.reader, daemon=True).start()

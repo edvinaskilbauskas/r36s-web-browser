@@ -555,15 +555,24 @@ index 24b701e..8b5bab0 100644
              return;
          }
 diff --git a/src/media_query.cpp b/src/media_query.cpp
-index a914b18..9e9ab70 100644
+index a914b18..d75ff16 100644
 --- a/src/media_query.cpp
 +++ b/src/media_query.cpp
-@@ -112,6 +112,19 @@ namespace litehtml
+@@ -7,6 +7,8 @@
+ 
+ namespace litehtml
+ {
++    extern bool dark_pages; // web_color.cpp
++
+     namespace
+     {
+         constexpr auto less_than_or_equal_to    = u'\u2A7D';
+@@ -112,6 +114,19 @@ namespace litehtml
              return compare(pointer_keyword(feat.pointer));
          case _any_pointer_:
              return compare(pointer_keyword(feat.any_pointer));
 +        case _prefers_color_scheme_:
-+            return compare(_light_);
++            return compare(dark_pages ? _dark_ : _light_);
 +        case _prefers_reduced_motion_: // nothing is animated
 +            return compare(_reduce_);
 +        case _prefers_reduced_transparency_:
@@ -578,7 +587,7 @@ index a914b18..9e9ab70 100644
          default:
              assert(0); // must never happen, unknown media features are handled in parse_media_feature
              return false;
-@@ -528,6 +541,19 @@ namespace litehtml
+@@ -528,6 +543,19 @@ namespace litehtml
          {"pointer",             {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
          {"any-pointer",         {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
  
@@ -1116,10 +1125,10 @@ index 3873c64..1a5835d 100644
              {
                  // Universal ::selection rules are collected by the document once; only the scoped ones are kept
 diff --git a/src/web_color.cpp b/src/web_color.cpp
-index 4893bcc..0236c57 100644
+index 4893bcc..0e4fd81 100644
 --- a/src/web_color.cpp
 +++ b/src/web_color.cpp
-@@ -477,9 +477,337 @@ namespace litehtml
+@@ -477,9 +477,339 @@ namespace litehtml
      }
  
      // https://drafts.csswg.org/css-color-5/#typedef-color-function
@@ -1441,7 +1450,8 @@ index 4893bcc..0236c57 100644
 +        return true;
 +    }
 +
-+    // light-dark( <color> , <color> ): pages are shown light
++    // light-dark( <color> , <color> ): as the user likes it
++    bool dark_pages = false; // dArkOS browser
 +    static bool parse_light_dark(const css_token& tok, web_color& color, document_container* container)
 +    {
 +        if(tok.type != CV_FUNCTION || lowcase(tok.name()) != "light-dark")
@@ -1449,7 +1459,8 @@ index 4893bcc..0236c57 100644
 +            return false;
 +        }
 +        const auto list = parse_comma_separated_list(tok.value);
-+        return list.size() == 2 && list[0].size() == 1 && parse_color(list[0][0], color, container);
++        return list.size() == 2 && list[0].size() == 1 && list[1].size() == 1 &&
++               parse_color(list[dark_pages ? 1 : 0][0], color, container);
 +    }
 +
 +    bool parse_func_color(const css_token& tok, web_color& color, document_container* container)
@@ -1459,7 +1470,7 @@ index 4893bcc..0236c57 100644
      }
  
      std::string resolve_name(const std::string& name, document_container* container)
-@@ -523,7 +851,7 @@ namespace litehtml
+@@ -523,7 +853,7 @@ namespace litehtml
      // https://drafts.csswg.org/css-color-5/#typedef-color
      bool parse_color(const css_token& tok, web_color& color, document_container* container)
      {

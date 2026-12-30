@@ -14,7 +14,7 @@ import 'core-js/actual/btoa';
 import { parseHTML } from 'linkedom';
 import { NEXT, VALUE } from 'linkedom-symbols';
 import { speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
-import { ReadableStream, addModern, drain, mediaMatches } from './modern.js';
+import { ReadableStream, addModern, drain, mediaMatches, preferDark } from './modern.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -858,8 +858,21 @@ class Sheet {
 }
 const sheetOf = n => { let s = sheets.get(n); if (!s) { sheets.set(n, s = new Sheet()); s.ownerNode = n; } return s; };
 
+/** The styles of a web component hold inside it only: its element gets their numbers, and they are nested in a rule for those. */
+const scopes = new Map();
+const scoped = (css, id) => `:where([data-scope~="${id}"]){` + css.replace(/:host-context\(/g, '&:is(').replace(/:host\(/g, '&:is(').replace(/:host\b/g, '&')
+  .replace(/([\w\])*]?)::slotted\(/g, (_, on) => (on || 'slot') + '>:is(') + '}';
+function stylesIn(root) {
+  const all = [...root.querySelectorAll('style')].map(n => {
+    const css = n.textContent + (sheets.has(n) ? sheets.get(n).css() : ''), media = n.getAttribute('media');
+    return media ? `@media ${media}{${css}}` : css;
+  });
+  for (const x of root.adoptedStyleSheets || []) if (x.css) all.push(x.css());
+  return all.filter(css => css.trim()).map(css => { if (!scopes.has(css)) scopes.set(css, scopes.size + 1); return [scopes.get(css), css]; });
+}
+
 function serialize() {
-  const out = [], seen = new Set(); let size = 0;
+  const out = [], seen = new Set(), written = new Set(); let size = 0;
   const style = (css, media) => { css = css.replace(/<\/style/gi, ''); size += css.length; out.push(`<style${media ? ` media="${escapeAttribute(media)}"` : ''}>`, css, '</style>'); };
   const walk = (node, depth) => {
     if (size > 4e6 || depth > 400) return;
@@ -869,7 +882,7 @@ function serialize() {
     if (type !== 1) return;
     const name = node.localName;
     if (!goodName(name)) return;
-    if (name === 'style') { style(node.textContent + (sheets.has(node) ? sheets.get(node).css() : ''), node.getAttribute('media')); return; }
+    if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(node.textContent + (sheets.has(node) ? sheets.get(node).css() : ''), node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
     if (name === 'dialog' && !node.hasAttribute('open')) return;
     let s = '<' + name, gone = false, listens = false;
@@ -882,6 +895,8 @@ function serialize() {
     if (gone) return;
     // page.py makes a link of it, which plays full screen.
     if (name === 'video' && !node.hasAttribute('src') && typeof node.src === 'string' && node.src) s += ` src="${escapeAttribute(node.src)}"`;
+    const own = node.shadowRoot ? stylesIn(node.shadowRoot) : [];
+    if (own.length) s += ` data-scope="${own.map(x => x[0]).join(' ')}"`;
     const control = CONTROL.has(name);
     const id = watched.size && ids.get(node);
     if (id && watched.has(id)) { seen.add(id); s += ` data-jsn="${id}"`; }
@@ -891,6 +906,7 @@ function serialize() {
       s += ` data-jsid="${idOf(node)}"` + (control && name !== 'summary' ? '' : ' data-jsclick');
     out.push(s + '>'); size += s.length;
     if (VOID.has(name)) return;
+    for (const [n, css] of own) if (!written.has(n)) { written.add(n); style(scoped(css, n)); }
     if (name === 'details' && !node.hasAttribute('open')) { const sum = node.querySelector('summary'); if (sum) walk(sum, depth + 1); }
     else if (node.shadowRoot) eachChild(node.shadowRoot, inside);
     else if (name === 'slot' && node.getRootNode && node.getRootNode().host) {
@@ -1031,17 +1047,36 @@ function install(o) {
   };
   patchDom(Math.min(640, o.width || 640));
   speedUpDom(window, document, host.scan);
-  addModern(G, window, document, { parseHTML, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
+  addModern(G, window, document, { parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
   G.CSSStyleSheet = Sheet;
 }
 
 // ------------------------------------------------------------------ life of a page
 let stages = [];
+/** <template shadowrootmode>: components that come ready-made in the page's HTML. */
+const readyMade = new WeakSet();
+function declared(root) {
+  for (const t of root.querySelectorAll('template[shadowrootmode]')) {
+    const host = t.parentNode, inside = t.content || t;
+    t.remove();
+    if (!host || host.nodeType !== 1 || host.shadowRoot) continue;
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.append(...inside.childNodes); readyMade.add(host);
+    declared(shadow);
+  }
+}
 function begin(o) {
-  started = clock(); allowAds = !!o.ads;
+  started = clock(); allowAds = !!o.ads; preferDark(!!o.dark);
   docURL = new URL(o.url); base = o.url; states[0][1] = docURL.href; cookies = o.cookies;
   install(o);
   nameGlobals();
+  const E = window.Element.prototype, attach = E.attachShadow;
+  E.attachShadow = function (init) {        // a component may start over with what the HTML gave it
+    if (!readyMade.delete(this)) return attach.call(this, init);
+    this.shadowRoot.replaceChildren(); return this.shadowRoot;
+  };
+  Object.defineProperty(window.HTMLTemplateElement.prototype, 'shadowRootMode', { configurable: true, get() { return this.getAttribute('shadowrootmode') || ''; } });
+  declared(document);
   const b = document.querySelector('base[href]');
   if (b) base = absolute(b.getAttribute('href')) || base;
   new G.MutationObserver(records => {

@@ -1919,9 +1919,12 @@ static void set_field(const std::string& body)
     doc->set_focus(nullptr, false, none);
 }
 
+namespace litehtml { extern bool dark_pages; }
+
 int main(int argc, char** argv)
 {
     if(argc < 2 || FT_Init_FreeType(&ft)) return 2;
+    lh::dark_pages = argc > 2 && !strcmp(argv[2], "dark");
     std::string dir = std::string(argv[1]) + "/";
     const char* own[] = {"LiberationSans-Regular", "LiberationSans-Bold", "LiberationSans-Italic", "LiberationSans-BoldItalic",
                          "LiberationSerif-Regular", "LiberationSerif-Bold", "LiberationMono-Regular", "LiberationMono-Bold"};

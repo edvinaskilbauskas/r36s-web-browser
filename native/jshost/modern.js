@@ -155,6 +155,7 @@ export async function drain(stream) {
 const PX = { px: 1, em: 16, rem: 16, '': 1, dppx: 1, x: 1, dpi: 1 / 96 };
 const FIXED = { 'prefers-color-scheme': 'light', 'prefers-reduced-motion': 'reduce', 'prefers-reduced-transparency': 'no-preference', 'prefers-contrast': 'no-preference',
   'forced-colors': 'none', hover: 'none', 'any-hover': 'none', pointer: 'coarse', 'any-pointer': 'coarse', 'display-mode': 'browser', scripting: 'enabled', update: 'fast', 'color-gamut': 'srgb' };
+export const preferDark = on => { FIXED['prefers-color-scheme'] = on ? 'dark' : 'light'; };
 export function mediaMatches(query, width, height) {
   const have = { width, height, 'device-width': width, 'device-height': height, resolution: 1, '-webkit-device-pixel-ratio': 1, 'aspect-ratio': width / height, color: 8, monochrome: 0 };
   const number = s => { const m = /^(-?[\d.]+)\s*(?:\/\s*([\d.]+)|([a-z]*))$/.exec(s.trim()); return m ? m[2] ? m[1] / m[2] : m[1] * (PX[m[3]] ?? NaN) : have[s.trim()] ?? NaN; };
@@ -226,7 +227,7 @@ function sha256(bytes) {
 }
 
 // ------------------------------------------------------------------ putting it in place
-export function addModern(G, window, document, { parseHTML, later, width, height }) {
+export function addModern(G, window, document, { parseHTML, declared, later, width, height }) {
   const add = (name, value) => { if (G[name] === undefined) Object.defineProperty(G, name, { configurable: true, writable: true, value }); };
   const E = window.Element.prototype;
   const onto = (o, name, d) => { if (o && !(name in o)) try { Object.defineProperty(o, name, { configurable: true, ...d }); } catch {} };
@@ -316,7 +317,7 @@ export function addModern(G, window, document, { parseHTML, later, width, height
     return { updateCallbackDone: done, ready: done.then(() => {}), finished: done.then(() => {}), skipTransition() {} };
   });
   method(E, 'getHTML', function () { return this.innerHTML; });
-  method(E, 'setHTMLUnsafe', function (s) { this.innerHTML = s; });
+  method(E, 'setHTMLUnsafe', function (s) { this.innerHTML = s; declared(this); });
   method(E, 'moveBefore', function (n, before) { this.insertBefore(n, before); });
   onto(E, 'outerText', { get() { return this.innerText ?? this.textContent; }, set(s) { this.replaceWith(document.createTextNode(String(s))); } });
   for (const [name, attribute] of [['inert', 'inert'], ['autofocus', 'autofocus']]) onto(E, name, { get() { return this.hasAttribute(attribute); }, set(v) { this.toggleAttribute(attribute, !!v); } });

@@ -53,6 +53,7 @@ DEFAULTS = {
     "javascript": True,
     "scriptless": [],           # websites whose scripts stay off, by name
     "ads": False,               # ad and tracking scripts cost more than most pages
+    "dark": False,              # ask websites for their dark colors
     "styled": True,             # pages as their makers meant them, not just text
     "engine": "DuckDuckGo",     # one of ENGINES
     "history": True,            # remember visited pages and searches
@@ -73,6 +74,8 @@ DEFAULTS = {
 BG, FG = (250, 250, 247), (32, 33, 36)
 COLORS = {"text": FG, "head": (15, 40, 80), "dim": (110, 112, 118), "accent": (120, 50, 20)}
 LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 214, 130), (240, 130, 10)
+DARK_BG, DARK_LINK, DARK_FOCUS_BG = (20, 22, 27), (130, 175, 255), (92, 62, 20)      # simple pages, and before a page is drawn
+DARK_COLORS = {"text": (222, 224, 230), "head": (160, 195, 255), "dim": (150, 154, 164), "accent": (240, 170, 120)}
 BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
 PANEL, PANEL_HI, KEY = (32, 38, 51), (250, 152, 32), (50, 58, 76)
 TOP, BOTTOM = 32, 26
@@ -709,7 +712,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.data["styled"] and styled.command() and not getattr(visit, "raw", None):
             try:
                 self.painter = styled.Painter(visit.url, self.scr, self.body, self.data["images"],
-                                              self.data["motion"], self.data["fonts"])
+                                              self.data["motion"], self.data["fonts"], self.data["dark"])
                 if visit.goal is None and visit.scroll:
                     visit.goal = visit.scroll
                 self.plain = False
@@ -726,7 +729,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             try:
                 k = 16.0 / self.size()
                 self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
-                                            self.data["ads"])
+                                            self.data["ads"], self.data["dark"])
             except OSError as exc:
                 print("cannot start JavaScript:", exc)
 
@@ -752,7 +755,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if not self.plain:
                 self.show_plain()
             return True
-        if self.queued and not p.sent and time.time() - self.styled_at > 2 * p.took:
+        if self.queued and not p.sent and time.time() - self.styled_at > 2 * p.took + (min(4 * p.took, 4) if self.calm() else 0):
             page, self.queued = self.queued, None
             p.load(page, self.size(), True)
         if p.sent and not self.plain and not self.layout.ready and time.time() - p.sent > PATIENCE:
@@ -1087,7 +1090,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def draw_page(self, note=""):
         s, view = self.scr, self.view
-        s.clear(BG)
+        dark = self.data["dark"]
+        s.clear(DARK_BG if dark else BG)
         if view:
             s.clip(0, TOP, s.w, self.body)
             off = TOP - view.scroll
@@ -1106,8 +1110,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     hot = b.focus is not None and b.focus is focus
                     if b.kind == "text":
                         if hot:
-                            s.fill(b.x - 2, y - 1, b.w + 4, b.h + 2, FOCUS_BG)
-                        color = LINK if b.style.link else COLORS[b.style.kind]
+                            s.fill(b.x - 2, y - 1, b.w + 4, b.h + 2, DARK_FOCUS_BG if dark else FOCUS_BG)
+                        color = (DARK_LINK if dark else LINK) if b.style.link else (DARK_COLORS if dark else COLORS)[b.style.kind]
                         s.text(b.x, y, b.data, self.px(b.style.size), color, b.style.bold)
                         if b.style.link:
                             s.fill(b.x, y + b.h - 2, b.w, 1, FOCUS if hot else (170, 190, 230))
@@ -1180,10 +1184,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             s.fill(x + 6, y + h - 4, max(2, (w - 12) * min(1.0, sum(d.got for d in jobs) / float(total))), 2, BAR)
         return w + 4
 
+    def calm(self):
+        """The page is there, and nobody presses anything: what still changes may take its time."""
+        return bool(self.layout.ready and not self.plain and not (self.engine and self.engine.loading) and
+                    time.time() - max(self.acted, self.times.get("began", 0)) > 4)
+
     def loading(self):
         """Is more of this page on its way?"""
         eng, p = self.engine, self.painter
-        return bool(eng and eng.loading and time.time() - eng.started < 60 or p and (p.sent or self.queued))
+        return bool(eng and eng.loading and time.time() - eng.started < 60 or p and (p.sent or self.queued) and not self.calm())
 
     def moving(self):
         """Does the screen change by itself?"""
@@ -1199,7 +1208,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 s.spinner(s.w // 2 - 24, TOP + self.body // 2 - 24, 48, PANEL_HI, time.time())
                 return
             text = "This page came up empty. It may need a bigger browser."
-            s.text((s.w - s.measure(text, 17)[0]) // 2, TOP + self.body // 2 - 12, text, 17, COLORS["dim"])
+            s.text((s.w - s.measure(text, 17)[0]) // 2, TOP + self.body // 2 - 12, text, 17,
+                   (DARK_COLORS if self.data["dark"] else COLORS)["dim"])
             return
         factor = self.size() / float(self.layout.zoom)
         if factor != 1:
@@ -1533,6 +1543,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     switch("Moving pictures", "motion", "off", "on"),
                     switch("Website fonts", "fonts", "off", "on"),
                     switch("Page style", "styled", "simple text", "full"),
+                    switch("Website colors", "dark", "as usual", "dark, if they have it"),
                     switch("JavaScript", "javascript", "off", "on"),
                     switch("Ads and trackers", "ads", "skipped", "allowed"),
                     ("Search with", names, names.index(d["engine"]) if d["engine"] in names else 0,
@@ -1547,9 +1558,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         changed = {k for k in before if before[k] != d[k]}
         if view is not self.view:
             return
-        if view.url.startswith("http") and changed & {"javascript", "ads"}:
+        if view.url.startswith("http") and changed & {"javascript", "ads"} or "dark" in changed and self.engine:
             self.go(view.url, view.data, view.referer, replace=True)
-        elif changed & {"images", "motion", "fonts", "styled"}:
+        elif changed & {"images", "motion", "fonts", "styled", "dark"}:
             view.goal = view.scroll
             self.open_visit(view)
         elif view.url in ("about:home", "about:history") and changed & {"engine", "history"}:

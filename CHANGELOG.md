@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.10.0
+
+- Dark websites: Start > Settings > Website colors asks sites for their dark colors. Many modern ones have them;
+  the others stay as they are. Simple text pages turn dark too
+- Pages that keep changing by themselves are drawn again less often while you read, and at once when you press something
+- Sites built from web components look right: the styles of a component stay inside it, and components that come
+  ready-made in the HTML show. On MDN, links no longer break sentences apart, and search, menus and icons are there
+
 ## 0.9.0
 
 - Downloads go on while other pages are open. The corner at the bottom right shows how far they are, and the start page

@@ -96,7 +96,7 @@ IN_PAGE = re.compile(r"""<(?:script\b[^>]*?\bsrc|link\b(?=[^>]*\bmodulepreload)[
 
 
 class Engine:
-    def __init__(self, url, html, size=(640, 422), ads=False):
+    def __init__(self, url, html, size=(640, 422), ads=False, dark=False):
         self.url, self.origin = url, origin(url)
         self.events = queue.Queue()     # for the main loop: (type, message)
         self.alive = True
@@ -130,7 +130,7 @@ class Engine:
         for ref in IN_PAGE.findall(html)[:60]:
             self.ahead(base, ref.replace("&amp;", "&"))
         self.post({"t": "load", "url": url, "html": html, "ua": net.USER_AGENT,
-                   "width": size[0], "height": size[1], "ads": ads,
+                   "width": size[0], "height": size[1], "ads": ads, "dark": dark,
                    "cookies": net.page_cookies(url),
                    "local": STORAGE.get(("local", self.origin), {}),
                    "session": STORAGE.get(("session", self.origin), {})})

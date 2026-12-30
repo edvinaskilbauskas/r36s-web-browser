@@ -187,9 +187,9 @@ MODERN = {
 class Shown:
     """A page, laid out at one screen pixel per CSS pixel, and its first strip."""
 
-    def __init__(self, url, html, zoom=16, height=480):
+    def __init__(self, url, html, zoom=16, height=480, dark=False):
         self.page = Page(url, html)
-        self.p = styled.Painter(url, Scr, 422, True)
+        self.p = styled.Painter(url, Scr, 422, True, dark=dark)
         self.p.load(self.page, zoom, False)
         self.layout, end = None, time.time() + 15 * SLOW
         while time.time() < end and self.p.alive and not self.layout:
@@ -214,6 +214,16 @@ class Shown:
 
 def close(a, b, by=6):
     return all(abs(x - y) <= by for x, y in zip(a, b))
+
+
+def scopes(here):
+    css = "body{margin:0}i{display:block;width:100px;height:40px;background:#00f}"
+    own = ":where([data-scope~='1']){&{padding-top:40px;display:block}&:is([b]) i{background:#0f0}i{background:#f00}slot>:is(i){background:#ff0}}"
+    s = Shown(here, "<html><head><style>%s</style></head><body><div data-scope='1 2'><style>%s</style><i></i><slot><i></i></slot></div><i></i>"
+              "</body></html>" % (css, own), height=200)
+    got = [s.at(20, y) for y in (20, 60, 100, 140)]
+    s.p.stop()
+    check("styles of a component hold inside it only", got[1:] == [(255, 0, 0), (255, 255, 0), (0, 0, 255)], got)
 
 
 def fonts(here):
@@ -243,7 +253,7 @@ def fonts(here):
         got = width("@font-face{font-family:F;src:url(%s)}body{font:20px F,sans-serif}" % name)
         check("falls back: " + name, close([got], [narrow], 1), got)
     keep = styled.Painter.__init__.__defaults__
-    styled.Painter.__init__.__defaults__ = (True, False)
+    styled.Painter.__init__.__defaults__ = (True, False, False)
     del FETCHED[:]
     check("can be turned off", close([width(css % ("ttf", ""))], [narrow], 1) and "/m.ttf" not in FETCHED, FETCHED)
     styled.Painter.__init__.__defaults__ = keep
@@ -302,6 +312,14 @@ def main():
     check("links in a table with a caption are where they are drawn", len(middles) == 8 and all(
         close(table.at(12, int(y)), (255, 0, 0)) and table.at(12, int(y) + 11) != (255, 0, 0) for y in middles), middles)
     table.p.stop()
+    page = ("<html><head><style>body{margin:0;background:#fff}#a,#b{width:100px;height:40px}#b{background:light-dark(#f00,#0f0)}"
+            "@media (prefers-color-scheme:dark){body{background:#102030}}</style></head><body><div id=a></div><div id=b></div></body></html>")
+    seen = []
+    for dark in (False, True):
+        one = Shown("http://127.0.0.1:1/", page, height=96, dark=dark)
+        seen.append((one.at(20, 20), one.at(20, 60)))
+        one.p.stop()
+    check("dark colors, for those who want them", seen == [((255, 255, 255), (255, 0, 0)), ((16, 32, 48), (0, 255, 0))], seen)
     button = Shown(here, "<html><body style='margin:0;background:#102030'><form><input type=image src=blue.png width=40 height=20 "
                          "style='display:block'></form></body></html>")
     check("picture buttons have the size they ask for", close(button.at(20, 10), (0, 0, 220)) and button.at(60, 10) == (16, 32, 48)
@@ -405,6 +423,7 @@ def main():
             app.collect()
             app.draw_page()
         return until()
+    scopes(here)
     fonts(here)
     app.go("about:home")
     check("the app shows it", spin(lambda: app.layout.ready and app.painter.complete(0)) and not app.plain)
