@@ -166,14 +166,14 @@ def main():
     publish("2.0.0")
     stage()
     check("staging leaves the running app alone", version() == "1.0.0" and not os.path.exists(os.path.join(APP, "new.txt")))
-    code, log = start(lambda: version() == "2.0.0" and not os.path.exists(waiting))
+    # Until it has shown a page: stopped before that, it would count as not starting.
+    code, log = start(lambda: version() == "2.0.0" and not os.path.exists(waiting) and not os.path.exists(previous))
     check("update is put in place at the start", version() == "2.0.0" and os.path.exists(os.path.join(APP, "new.txt")), log)
     check("launcher is updated, a removed one stays away", "2.0.0" in read("ports", "Web Browser.sh")
           and not os.listdir(os.path.join(CARD, "tools")))
     check("settings are kept", json.loads(read("ports", "webbrowser", "data.json"))["zoom"] == 22)
     check("helpers can still be started", all(os.access(os.path.join(APP, d, f), os.X_OK)
           for d in ("js", "render") for f in os.listdir(os.path.join(APP, d)) if "host-" in f))
-    start(lambda: not os.path.exists(previous))
     check("the old version is dropped once the new one runs", version() == "2.0.0" and not os.path.exists(previous))
 
     # A release that crashes: started once, then the next start goes back.

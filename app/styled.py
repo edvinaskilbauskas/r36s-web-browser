@@ -77,7 +77,8 @@ class Rect:
 class StyledLayout:
     lines = ()
 
-    def __init__(self, page, height, targets, anchors, ready=True):
+    def __init__(self, page, height, targets, anchors, ready=True, zoom=0):
+        self.zoom = zoom                # it was made with
         self.ready = ready              # False: a stand-in until pagehost is through
         self.page, self.height, self.targets, self.anchors = page, height, targets, anchors
 
@@ -97,7 +98,9 @@ class Painter:
         self.out = queue.Queue()            # bytes for pagehost
         self.sheets = {}                    # url -> [event, text]
         self.sheet_lock = threading.Lock()
-        self.pages = {}                     # serial -> Page
+        self.pages = {}                     # serial -> (Page, zoom)
+        self.ghost = None                   # strips from before a zoom, until there are new ones
+        self.ghost_epoch = 0
         self.serial = 0
         self.sent = self.took = 0.0         # time of the last load, and how long it took
         self.epoch = 0                      # goes up with every new layout
@@ -114,7 +117,7 @@ class Painter:
     # ------------------------------------------------------------ main thread
     def load(self, page, zoom, scripts):
         self.serial += 1
-        self.pages[self.serial] = page
+        self.pages[self.serial] = (page, zoom)
         self.sent = time.time()
         source = page.styled_html()
         for tag in re.findall(r"<link\b[^>]{0,1000}>", source[:300000], re.I)[:20]:
@@ -153,6 +156,8 @@ class Painter:
                 epoch, y, w, h, pixels = self.painted.get_nowait()
             except queue.Empty:
                 return fresh
+            if epoch < self.ghost_epoch:        # painted before the zoom
+                continue
             n, fresh = y // STRIP, True
             old = self.strips.pop(n, None)
             if old:
@@ -165,12 +170,37 @@ class Painter:
                 self.asked.pop(gone, None)
                 sdl.DestroyTexture(old[0])
 
+    def zoomed(self, scroll, factor):
+        """A layout with another zoom is here. Show the old strips, scaled, until it is painted."""
+        self.drop_ghost()
+        self.ghost, self.ghost_epoch = (self.strips, scroll, factor), self.epoch
+        self.strips, self.asked = OrderedDict(), {}
+
+    def drop_ghost(self):
+        if self.ghost:
+            for tex, _, _ in self.ghost[0].values():
+                sdl.DestroyTexture(tex)
+        self.ghost = None
+
+    def draw_scaled(self, strips, top, scroll, factor):
+        """A quick preview of a zoom, around the middle of the screen."""
+        mid_x, mid_y = self.scr.w / 2.0, self.body / 2.0
+        for n, (tex, h, _) in strips.items():
+            y, end = ((n * STRIP + d - scroll - mid_y) * factor + mid_y for d in (0, h))
+            if end > 0 and y < self.body:
+                self.scr.picture(tex, mid_x - mid_x * factor, top + int(y), self.scr.w * factor, int(end) - int(y))
+
     def draw(self, top, scroll, height):
         """Draw what is painted, ask for what is not, then for what comes next."""
         if scroll != self.scroll:
             with self.turn:
                 self.scroll = scroll
                 self.turn.notify_all()
+        if self.ghost:
+            if self.complete(scroll):
+                self.drop_ghost()
+            else:
+                self.draw_scaled(self.ghost[0], top, *self.ghost[1:])
         first, last = scroll // STRIP, (scroll + self.body - 1) // STRIP
         for n in list(range(first, last + 1)) + [last + 1, first - 1, last + 2]:
             if n < 0 or n * STRIP >= max(height, self.body):
@@ -197,6 +227,7 @@ class Painter:
         self.out.put(None)
         with self.turn:
             self.turn.notify_all()
+        self.drop_ghost()
         for tex, _, _ in self.strips.values():
             sdl.DestroyTexture(tex)
         self.strips.clear()
@@ -250,7 +281,7 @@ class Painter:
 
     def laid_out(self, body):
         serial, height, count, marked = struct.unpack_from("<IIII", body)
-        page = self.pages.get(serial)
+        page, zoom = self.pages.get(serial, (None, 0))
         if page is None:
             return
         for old in [s for s in self.pages if s < serial]:
@@ -278,7 +309,7 @@ class Painter:
             self.where = where
             self.turn.notify_all()
         self.epoch += 1
-        self.layouts.put(StyledLayout(page, height, targets, anchors))
+        self.layouts.put(StyledLayout(page, height, targets, anchors, zoom=zoom))
 
     # ------------------------------------------------------------ what the page refers to
     def check(self, url):

@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.3.0
+
+- Mouse pointer on the left stick: it slows down over links and scrolls at the edges
+- Zoom with L2 and R2, from 60% to 200%
+- New look: spinner instead of status texts, round menus and keys, button badges
+- The page stays in view while the next one loads
+- Settings have their own menu, where the left stick can go back to jumping between links
+- Top and end of the page moved from L2 / R2 to a click of the right stick
+
 ## 0.2.0
 
 - Faster: connections stay open between requests, instead of a new one for every file

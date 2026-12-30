@@ -39,6 +39,7 @@ DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
 SEARCH = "https://html.duckduckgo.com/html/?q="
 DEFAULTS = {
     "zoom": 18,
+    "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
     "javascript": True,
     "ads": False,               # ad and tracking scripts cost more than most pages
@@ -59,10 +60,12 @@ DEFAULTS = {
 
 BG, FG = (250, 250, 247), (32, 33, 36)
 COLORS = {"text": FG, "head": (15, 40, 80), "dim": (110, 112, 118), "accent": (120, 50, 20)}
-LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 224, 130), (225, 120, 0)
-BAR, BAR_FG, BAR_DIM = (30, 36, 48), (240, 240, 240), (160, 170, 185)
-PANEL, PANEL_HI = (42, 50, 66), (235, 140, 20)
+LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 214, 130), (240, 130, 10)
+BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
+PANEL, PANEL_HI, KEY = (32, 38, 51), (250, 152, 32), (50, 58, 76)
 TOP, BOTTOM = 32, 26
+ZOOMS = (11, 13, 14, 16, 18, 21, 23, 27, 32, 36)        # text size in pixels; 18 is called 100%
+SNAP = 14                       # the pointer reaches links this many pixels away
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
 
@@ -108,6 +111,10 @@ class Browser:
         self.waiting = False        # a click is being handled by the page's scripts
         self.acted = 0              # when the user last did something
         self.auto = 0               # things scripts did on their own since then
+        self.pointer = [self.scr.w / 2.0, self.scr.h / 2.0]
+        self.pointed = 0            # when it last moved; 0: the directions are used instead
+        self.toast = ("", 0)        # a short note, and until when to show it
+        self.zoom_at = 0            # when the zoom was changed, until the page follows
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
         for _ in range(2):
@@ -121,7 +128,7 @@ class Browser:
                 saved = json.load(fh)
             data.update({k: v for k, v in saved.items()
                          if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
-            data["zoom"] = min(32, max(12, data["zoom"]))
+            data["zoom"] = min(ZOOMS[-1], max(ZOOMS[0], data["zoom"]))
         except (OSError, ValueError, AttributeError):
             pass
         return data
@@ -180,16 +187,32 @@ class Browser:
 
     # ------------------------------------------------------------ dialogs
     def panel(self, title, height, hint):
+        self.inp.pointing = False               # in here the stick steps through the choices
         s = self.scr
         self.draw_page()
-        s.fill(0, 0, s.w, s.h, (0, 0, 0), 150)
+        s.fill(0, 0, s.w, s.h, (8, 10, 16), 165)
         w, h = min(s.w - 24, 600), min(height, s.h - 16)
         x, y = (s.w - w) // 2, (s.h - h) // 2
-        s.fill(x, y, w, h, PANEL)
-        s.frame(x, y, w, h, PANEL_HI, 2)
-        s.text(x + 14, y + 10, self.fit(title, 19, w - 28, True), 19, BAR_FG, True)
-        s.text(x + 14, y + h - 24, self.fit(hint, 14, w - 28), 14, BAR_DIM)
-        return x + 14, y + 42, w - 28, h - 72
+        s.round(x - 1, y - 1, w + 2, h + 2, 17, (66, 76, 98))
+        s.round(x, y, w, h, 16, PANEL)
+        s.text(x + 18, y + 12, self.fit(title, 19, w - 36, True), 19, BAR_FG, True)
+        self.hints(hint, x + 16, y + h - 27, w - 32)
+        return x + 18, y + 46, w - 36, h - 78
+
+    def hints(self, hint, x, y, width):
+        """Button names on small badges: "A open   L1/R1 page"."""
+        s = self.scr
+        for part in hint.split("   "):
+            name, _, what = part.partition(" ")
+            badge = max(18, s.measure(name, 12, True)[0] + 10)
+            end = x + badge + 6 + s.measure(what, 13)[0]
+            if end > self.scr.w or width and end > x + width:
+                return
+            s.round(x, y, badge, 18, 9, (74, 84, 106))
+            s.text(x + (badge - s.measure(name, 12, True)[0]) // 2, y + 2, name, 12, BAR_FG, True)
+            s.text(x + badge + 6, y + 1, what, 13, BAR_DIM)
+            width -= end + 16 - x
+            x = end + 16
 
     def menu(self, title, options, note="", start=0):
         """Returns the index chosen, or None. options: list of strings."""
@@ -197,7 +220,7 @@ class Browser:
         lines = self.wrap(note, 16, min(self.scr.w - 24, 600) - 28)[:9] if note else []
         note_h = len(lines) * 20 + (8 if lines else 0)
         while True:
-            x, y, w, h = self.panel(title, 80 + note_h + 30 * len(options), "A choose    B back")
+            x, y, w, h = self.panel(title, 80 + note_h + 30 * len(options), "A choose   B back")
             for i, line in enumerate(lines):
                 self.scr.text(x, y + i * 20, line, 16, BAR_FG)
             rows = max(1, (h - note_h) // 30)
@@ -205,12 +228,12 @@ class Browser:
             for i in range(first, min(first + rows, len(options))):
                 top = y + note_h + (i - first) * 30
                 if i == pos:
-                    self.scr.fill(x - 6, top, w + 12, 28, PANEL_HI)
+                    self.scr.round(x - 8, top, w + 16, 28, 8, PANEL_HI)
                 self.scr.text(x, top + 3, self.fit(options[i], 17, w), 17,
                               (20, 20, 20) if i == pos else BAR_FG, i == pos)
             if len(options) > rows:
-                self.scr.fill(x + w + 8, y + note_h + (rows * 30 - 24) * pos // max(1, len(options) - 1),
-                              3, 24, BAR_DIM)
+                self.scr.round(x + w + 11, y + note_h + (rows * 30 - 24) * pos // max(1, len(options) - 1),
+                               4, 24, 2, BAR_DIM)
             self.scr.show()
             for key in self.events(60):
                 if key == "up":
@@ -242,7 +265,7 @@ class Browser:
         while True:
             x, y, w, h = self.panel(title, 330, "A type   X delete   Y space   L1/R1 shift   Start done   B cancel")
             s = self.scr
-            s.fill(x, y, w, 34, (255, 255, 255))
+            s.round(x, y, w, 34, 8, (255, 255, 255))
             shown = "*" * len(value) if secret else value
             while shown and s.measure(shown, 18)[0] > w - 20:
                 shown = shown[max(1, len(shown) // 40):]
@@ -253,13 +276,13 @@ class Browser:
                 for c, ch in enumerate(line):
                     kx, ky = x + c * cw, y + 44 + r * 38
                     here = (r, c) == (row, col)
-                    s.fill(kx + 2, ky + 2, cw - 4, 34, PANEL_HI if here else (66, 76, 96))
+                    s.round(kx + 2, ky + 2, cw - 4, 34, 7, PANEL_HI if here else KEY)
                     tw = s.measure(ch, 19)[0]
                     s.text(kx + (cw - tw) / 2, ky + 7, ch, 19, (20, 20, 20) if here else BAR_FG)
             for c, name in enumerate(extra):
                 kw = w / 5.0
                 here = row == 4 and col // 2 == c
-                s.fill(x + c * kw + 2, y + 44 + 4 * 38 + 2, kw - 4, 34, PANEL_HI if here else (52, 60, 78))
+                s.round(x + c * kw + 2, y + 44 + 4 * 38 + 2, kw - 4, 34, 7, PANEL_HI if here else (42, 49, 65))
                 tw = s.measure(name, 16)[0]
                 s.text(x + c * kw + (kw - tw) / 2, y + 44 + 4 * 38 + 9, name, 16,
                        (20, 20, 20) if here else BAR_FG)
@@ -308,7 +331,7 @@ class Browser:
                             return value
 
     def busy(self, title, work, progress=None):
-        """Run work(cancelled) in a thread behind a panel. B cancels."""
+        """Run work(cancelled) in a thread. B cancels. Without progress, the page stays in view."""
         stop = threading.Event()
         box = {}
 
@@ -318,21 +341,21 @@ class Browser:
             except BaseException as exc:        # handed to the caller below
                 box["error"] = exc
         thread = threading.Thread(target=run, daemon=True)
-        thread.loading = True
         thread.start()
-        began = time.time()
+        began, self.working = time.time(), True
         try:
             while thread.is_alive():
-                if time.time() - began > 0.25:
-                    x, y, w, h = self.panel(title, 140, "Stopping..." if stop.is_set() else "B cancel")
-                    share, text = progress() if progress else (None, "")
-                    self.scr.text(x, y, self.fit(text or "Please wait...", 16, w), 16, BAR_FG)
-                    self.scr.fill(x, y + 30, w, 14, (66, 76, 96))
-                    if share is None:
-                        slide = int((time.time() * 180) % (w - 60))
-                        self.scr.fill(x + slide, y + 30, 60, 14, PANEL_HI)
-                    else:
-                        self.scr.fill(x, y + 30, w * share, 14, PANEL_HI)
+                if not progress:
+                    self.draw_page(title)
+                    self.scr.show()
+                elif time.time() - began > 0.25:
+                    x, y, w, h = self.panel(title, 140, "B " + ("stopping..." if stop.is_set() else "cancel"))
+                    share, text = progress()
+                    self.scr.text(x, y, self.fit(text or "Please wait...", 16, w - 40), 16, BAR_FG)
+                    self.scr.spinner(x + w - 26, y - 2, 26, PANEL_HI, time.time())
+                    if share is not None:
+                        self.scr.round(x, y + 34, w, 8, 4, KEY)
+                        self.scr.round(x, y + 34, max(8, w * share), 8, 4, PANEL_HI)
                     self.scr.show()
                 if "b" in self.events(40):
                     stop.set()
@@ -342,6 +365,8 @@ class Browser:
             stop.set()
             thread.join(5)                      # let it remove its partial file
             raise
+        finally:
+            self.working = False
         if "error" in box:
             raise box["error"]
         return box.get("value")
@@ -370,7 +395,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                 '<input type="submit" value="Search"></form>'
                 "<h4>Bookmarks</h4><ul>" + rows + "</ul>"
                 "<p><small>Y types an address. Start opens the menu. If a site misbehaves, try the simple page "
-                "style, or turning JavaScript off, in the menu. Only download games you own or that are "
+                "style, or turning JavaScript off, in the settings. Only download games you own or that are "
                 "free to share.</small></p>")
 
     def downloads_html(self):
@@ -527,6 +552,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             if pick is not None and view.scroll:
                 mark = (old.targets[pick][0], old.targets[pick][1][0].y - view.scroll)
         share = view.scroll / float(max(1, old.height))
+        if not was_plain and old.ready and old.zoom != new.zoom:
+            p.zoomed(view.scroll, new.zoom / float(old.zoom))
         view.page, view.focus = new.page, None
         self.layout, self.plain = new, False
         if focus is not None:
@@ -541,7 +568,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             self.scroll_to(share * new.height)
         else:
             n = self.find_target(mark[0]) if mark else None
-            self.scroll_to(new.targets[n][1][0].y - mark[1] if n is not None else view.scroll)
+            self.scroll_to(new.targets[n][1][0].y - mark[1] if n is not None else
+                           view.scroll if old.zoom == new.zoom else share * new.height)
         for f in new.page.targets:
             if isinstance(f, Field) and (f.value != f.default or f.checked != f.was_checked) and not getattr(f, "sent", False):
                 f.sent = True
@@ -683,7 +711,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             if "b" in keys:
                 return
             if self.collect_engine() | self.collect_painter() or time.time() - began > 0.3:
-                self.draw_page("working...")
+                self.draw_page("Working")
                 self.scr.show()
         self.collect_engine()
 
@@ -841,46 +869,73 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                             s.frame(b.x, y, b.w, b.h, FOCUS, 3)
                     elif b.kind == "field":
                         self.draw_field(b, y, hot)
+            if self.pointed and self.inp.pointing and time.time() - self.pointed < 5:
+                s.pointer(*self.pointer)
             s.clip()
             if self.layout.height > self.body:
                 bar = max(16, self.body * self.body // self.layout.height)
                 pos = (self.body - bar) * view.scroll // max(1, self.layout.height - self.body)
-                s.fill(s.w - 4, TOP + pos, 4, bar, (170, 175, 185))
+                s.round(s.w - 6, TOP + pos + 2, 4, bar - 4, 2, (130, 138, 152), 190)
         s.fill(0, 0, s.w, TOP, BAR)
         s.fill(0, s.h - BOTTOM, s.w, BOTTOM, BAR)
         if view:
             secure = view.url.startswith("https:")
             host = urllib.parse.urlsplit(view.url).hostname or ""
             tag = ("" if secure else "not secure  ") + host if host else ""
-            if not note and self.engine and self.engine.loading:
-                note = "scripts..."
-            if not note and self.painter and (self.painter.sent or self.queued):
-                note = "styling..."
-            tag = "   ".join(t for t in (note, tag) if t)
             tw = s.measure(tag, 14)[0] if tag else 0
-            s.text(s.w - tw - 8, 8, tag, 14, BAR_DIM if secure else (240, 170, 90))
-            s.text(8, 6, self.fit(view.page.title or view.url, 16, s.w - tw - 30, True), 16, BAR_FG, True)
-            hint = "A open   B back   Y address   Start menu   Select skip menus"
-            if focus is not None and isinstance(focus, Link):
-                hint = focus.url or "A press"
-            s.text(8, s.h - BOTTOM + 5, self.fit(hint, 13, s.w - 16), 13, BAR_DIM)
+            right = s.w - 10
+            if note or self.loading():
+                s.spinner(right - 18, 7, 18, PANEL_HI, time.time())
+                right -= 26
+            s.text(right - tw, 8, tag, 14, BAR_DIM if secure else (240, 170, 90))
+            s.text(10, 6, self.fit(view.page.title or view.url, 16, right - tw - 26, True), 16, BAR_FG, True)
+            if note:
+                self.hints("B cancel", 8, s.h - BOTTOM + 4, s.w)
+                s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, s.w - 110), 13, BAR_DIM)
+            elif focus is not None and isinstance(focus, Link):
+                s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, s.w - 20), 13, BAR_DIM)
+            else:
+                self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
+        if time.time() < self.toast[1]:
+            tw = s.measure(self.toast[0], 18, True)[0]
+            s.round((s.w - tw) // 2 - 20, s.h - BOTTOM - 58, tw + 40, 40, 20, BAR, 235)
+            s.text((s.w - tw) // 2, s.h - BOTTOM - 49, self.toast[0], 18, BAR_FG, True)
+
+    def loading(self):
+        """Is more of this page on its way?"""
+        eng, p = self.engine, self.painter
+        return bool(eng and eng.loading and time.time() - eng.started < 60 or p and (p.sent or self.queued))
+
+    def moving(self):
+        """Does the screen change by itself?"""
+        return bool(self.loading() or self.zoom_at or time.time() < self.toast[1] + 0.1 or
+                    self.pointed and 5 <= time.time() - self.pointed < 5.2)
 
     def draw_styled(self, off):
         s, view = self.scr, self.view
         words = any(i[0] in ("word", "img", "field") for i in view.page.items)
         if not self.layout.ready or not words and not self.layout.targets:
             idle = self.layout.ready and not (self.engine and self.engine.loading) and not self.painter.sent
-            text = "This page came up empty. It may need a bigger browser." if idle else "One moment..."
+            if not idle:
+                s.spinner(s.w // 2 - 24, TOP + self.body // 2 - 24, 48, PANEL_HI, time.time())
+                return
+            text = "This page came up empty. It may need a bigger browser."
             s.text((s.w - s.measure(text, 17)[0]) // 2, TOP + self.body // 2 - 12, text, 17, COLORS["dim"])
             return
+        factor = self.data["zoom"] / float(self.layout.zoom)
+        if factor != 1:
+            self.painter.draw_scaled(self.painter.strips, TOP, view.scroll, factor)
+            return
         self.painter.draw(TOP, view.scroll, self.layout.height)
+        if self.painter.ghost:
+            return
         if view.focus is not None:
             for b in self.layout.targets[view.focus][1]:
                 x, y = max(2, b.x - 2), b.y + off - 2
                 w, h = min(b.w + 4, s.w - x - 2), b.h + 4
                 if y < s.h - BOTTOM and y + h > TOP:
-                    s.fill(x, y, w, h, FOCUS_BG, 70)
-                    s.frame(x, y, w, h, FOCUS, 2)
+                    s.round(x, y, w, h, 7, FOCUS_BG, 70)
+                    s.outline(x, y, w, h, FOCUS)
 
     def draw_field(self, b, y, hot):
         s, f = self.scr, b.data
@@ -938,6 +993,64 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                 view.focus = fresh[0] if step > 0 else fresh[-1]
             elif view.focus is not None and not self.on_screen(view.focus):
                 view.focus = None
+
+    def target_at(self, x, y):
+        """The link or field at a place on the screen, or the nearest one within reach."""
+        if self.placed is not self.layout:      # targets by height, so that this stays quick
+            self.placed, self.rows = self.layout, {}
+            for n, (_, boxes) in enumerate(self.layout.targets):
+                for b in boxes:
+                    for row in range(int(b.y - SNAP) // 128, int(b.y + min(b.h, 20000) + SNAP) // 128 + 1):
+                        self.rows.setdefault(row, []).append((n, b))
+        y += self.view.scroll - TOP
+        best = None
+        for n, b in self.rows.get(int(y) // 128, ()):
+            away = max(b.x - x, x - b.x - b.w, 0) + max(b.y - y, y - b.y - b.h, 0)
+            if away <= SNAP and (best is None or (away, b.w * b.h) < best[0]):
+                best = ((away, b.w * b.h), n)
+        return best and best[1]
+
+    placed = rows = None
+    working = False             # busy() is waiting for something
+
+    def glide(self, seconds):
+        """Move the pointer and the page as far as the sticks say. True if anything moved."""
+        x, y = self.inp.left if self.data["pointer"] else (0, 0)
+        turn, before = self.inp.stick, self.view.scroll
+        if turn:
+            self.view_y += (300 * abs(turn) + 1300 * turn * turn) * seconds * (1 if turn > 0 else -1)
+        push = min(1.0, (x * x + y * y) ** 0.5)
+        if push:
+            if not self.pointed:
+                self.pointer = self.beside_focus()
+            self.pointed = time.time()
+            # Small tilts are for aiming, big ones for crossing the screen. Slower over links.
+            speed = 70 + 630 * push ** 2.2
+            if self.view.focus is not None:
+                speed *= 0.6
+            self.pointer[0] = max(2, min(self.scr.w - 4, self.pointer[0] + x / push * speed * seconds))
+            down = self.pointer[1] + y / push * speed * seconds
+            self.pointer[1] = max(TOP + 4, min(self.scr.h - BOTTOM - 6, down))
+            if down != self.pointer[1]:         # pushing against the edge scrolls
+                self.view_y += (down - self.pointer[1]) * 1.6
+        if abs(self.view_y) >= 1:
+            step = int(self.view_y)
+            self.view_y -= step
+            self.scroll_to(self.view.scroll + step)
+        scrolled = self.view.scroll != before
+        if self.pointed and (push or scrolled):
+            self.view.focus = self.target_at(*self.pointer)
+        return bool(push or scrolled)
+
+    view_y = 0.0                # parts of a pixel still to scroll
+
+    def beside_focus(self):
+        """Where the pointer appears: on what the directions had chosen, or where it was."""
+        n = self.view.focus
+        if n is not None and self.on_screen(n):
+            b = self.layout.targets[n][1][0]
+            return [min(self.scr.w - 8.0, b.x + min(b.w / 2.0, 40)), min(self.scr.h - BOTTOM - 8.0, b.y + min(b.h / 2.0, 30) + TOP - self.view.scroll)]
+        return self.pointer
 
     def activate(self):
         if self.view.focus is None:
@@ -1029,18 +1142,25 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         if web:
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
         options += [("Downloads", lambda: self.go("about:downloads")),
-                    ("Bigger text", lambda: self.zoom(2)),
-                    ("Smaller text", lambda: self.zoom(-2)),
-                    ("Pictures: %s" % ("on" if self.data["images"] else "off"), self.toggle_images),
-                    ("Page style: %s" % ("full" if self.data["styled"] else "simple text"), self.toggle_styled),
-                    ("JavaScript: %s" % ("on" if self.data["javascript"] else "off"), self.toggle_js),
-                    ("Ads and trackers: %s" % ("allowed" if self.data["ads"] else "skipped"), self.toggle_ads),
-                    ("Saved website files", self.saved_files),
+                    ("Zoom: %d%%" % self.percent(), self.pick_zoom),
+                    ("Settings", self.settings),
                     ("Buttons", self.help),
                     ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",
                      self.update),
                     ("Exit browser", self.leave)]
         pick = self.menu("Menu", [o[0] for o in options])
+        if pick is not None:
+            options[pick][1]()
+
+    def settings(self):
+        d = self.data
+        options = [("Left stick: %s" % ("mouse pointer" if d["pointer"] else "jump between links"), self.toggle_pointer),
+                   ("Pictures: %s" % ("on" if d["images"] else "off"), self.toggle_images),
+                   ("Page style: %s" % ("full" if d["styled"] else "simple text"), self.toggle_styled),
+                   ("JavaScript: %s" % ("on" if d["javascript"] else "off"), self.toggle_js),
+                   ("Ads and trackers: %s" % ("allowed" if d["ads"] else "skipped"), self.toggle_ads),
+                   ("Saved website files", self.saved_files)]
+        pick = self.menu("Settings", [o[0] for o in options])
         if pick is not None:
             options[pick][1]()
 
@@ -1055,12 +1175,41 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         self.data["bookmarks"] = kept
         self.save_data()
 
+    def percent(self, size=None):
+        return int(round((size or self.data["zoom"]) / 18.0 * 20)) * 5
+
+    def pick_zoom(self):
+        now = min(range(len(ZOOMS)), key=lambda n: abs(ZOOMS[n] - self.data["zoom"]))
+        pick = self.menu("Zoom", ["%d%%" % self.percent(z) for z in ZOOMS], start=now)
+        if pick is not None:
+            self.set_zoom(ZOOMS[pick])
+
     def zoom(self, by):
-        self.data["zoom"] = min(32, max(12, self.data["zoom"] + by))
+        """One step bigger (1) or smaller (-1)."""
+        now = self.data["zoom"]
+        steps = [z for z in ZOOMS if (z - now) * by > 0]
+        self.set_zoom((steps[0] if by > 0 else steps[-1]) if steps else now)
+
+    def set_zoom(self, size):
+        self.toast = ("%d%%" % self.percent(size), time.time() + 1.2)
+        if size != self.data["zoom"]:
+            self.data["zoom"], self.zoom_at = size, time.time()
+
+    def collect_zoom(self):
+        """Lay the page out again once the reader has stopped changing the zoom."""
+        if not self.zoom_at or time.time() - self.zoom_at < 0.3:
+            return False
+        self.zoom_at = 0
         self.save_data()
         if self.painter:
             self.painter.load(self.view.page, self.data["zoom"], self.view.page.scripts or self.view.page.js)
         self.relayout()
+        return True
+
+    def toggle_pointer(self):
+        self.data["pointer"] = not self.data["pointer"]
+        self.pointed = 0
+        self.save_data()
 
     def toggle_images(self):
         self.data["images"] = not self.data["images"]
@@ -1087,10 +1236,11 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
 
     def help(self):
         self.message("Buttons",
-                     "D-pad: move between links and scroll\nRight stick: smooth scroll\n"
-                     "L1 / R1: page up / down     L2 / R2: top / end\n"
-                     "A: open     B: back     Y: address or search\n"
-                     "X: next link     Start: menu\nSelect: skip past the site's menus\nStart + Select: exit")
+                     "Left stick: mouse pointer; push it against the edge to scroll\nRight stick: scroll\n"
+                     "D-pad: jump between links\nA or left stick click: open     B: back\n"
+                     "L1 / R1: page up / down     L2 / R2: zoom out / in\n"
+                     "Right stick click: top or end of the page\nX: next link     Y: address or search\n"
+                     "Select: skip past the site's menus     Start: menu\nStart + Select: exit")
 
     # ------------------------------------------------------------ speed
     def report_speed(self):
@@ -1320,8 +1470,11 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
     def handle(self, key):
         view = self.view
         if key in ("up", "down", "left", "right"):
+            self.pointed = 0
             self.move(key)
-        elif key == "a":
+        elif key in ("a", "l3"):
+            if self.pointed:
+                self.pointed = time.time()
             self.activate()
         elif key == "b":
             if not self.back() and self.confirm("Exit", "Close the browser?"):
@@ -1329,6 +1482,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
         elif key == "y":
             self.address()
         elif key == "x":
+            self.pointed = 0
             self.move("right")
         elif key == "start":
             self.main_menu()
@@ -1336,10 +1490,10 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             self.skip_menus()
         elif key in ("l1", "r1"):
             self.scroll_to(view.scroll + (self.body - 40) * (1 if key == "r1" else -1))
-        elif key == "l2":
-            self.scroll_to(0)
-        elif key == "r2":
-            self.scroll_to(self.layout.height)
+        elif key in ("l2", "r2"):
+            self.zoom(1 if key == "r2" else -1)
+        elif key == "r3":
+            self.scroll_to(0 if view.scroll else self.layout.height)
 
     def run(self, url):
         self.go("about:home")
@@ -1356,14 +1510,17 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
             self.look_for_update()
             if url:
                 self.go(url)
-            dirty = True
+            dirty, last = True, time.time()
             while True:
-                keys = self.events(16 if self.inp.stick else 60)
+                self.inp.pointing = self.data["pointer"]
+                steered = self.inp.stick or any(self.inp.left)
+                spent = int((time.time() - last) * 1000)
+                keys = self.events(max(1, 16 - spent) if steered else 45 if self.moving() else 60)
                 for key in keys:
                     self.handle(key)
-                if self.inp.stick:
-                    self.scroll_to(self.view.scroll + self.inp.stick * 22)
-                    dirty = True
+                now = time.time()
+                dirty = self.glide(max(0.0, min(0.05, now - last))) or self.moving() or dirty
+                last = now
                 if self.collect() or keys or dirty:
                     self.draw_page()
                     self.scr.show()
@@ -1377,7 +1534,7 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
 
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
-        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update()
+        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""

@@ -4,7 +4,8 @@
     scripts/screenshot.py URL STEP...
 
 Steps run in order: a button (up, down, left, right, a, b, x, y, l1, r1, start,
-select), a number of seconds to wait, film:FILE.gif to record from here on (needs
+select, l2, r2), stick:X,Y to tilt the left stick (-1 to 1) until the next one, a
+number of seconds to wait, film:FILE.gif to record from here on (needs
 ffmpeg), or a file name ending in .png. Example:
 
     scripts/screenshot.py https://en.wikipedia.org/ 8 wiki.png start 1 menu.png
@@ -71,6 +72,8 @@ def main():
             png(step, screen.w, screen.h, screen.pixels())
         elif step.startswith("film:"):
             state["film"] = step[5:]
+        elif step.startswith("stick:"):
+            app.inp.left = [float(v) for v in step[6:].split(",")]
         elif step.replace(".", "").isdigit():
             state["until"] = time.time() + float(step)
         else:

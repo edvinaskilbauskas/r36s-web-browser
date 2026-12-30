@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Opening Homebrew Hub from the bookmarks, scrolling, and opening the menu" width="480">
+  <img src="docs/images/demo.gif" alt="Pointing at a bookmark with the mouse pointer, opening it, scrolling, zooming, and the menu" width="480">
 </p>
 
 ## Why you may like it
@@ -33,13 +33,13 @@
 - **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery.
 - **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zips can be
   unpacked, and broken connections resume.
-- **Made for buttons.** Jump between links with the D-pad, scroll with the stick, type on
-  the on-screen keyboard.
+- **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
+  zoom with L2 and R2. Or jump between links with the D-pad.
 - **Light.** A 5 MB download, built for 1 GB of memory. Long pages are painted as you scroll,
   and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.
 - **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
-  are forgotten on exit. Saved website files can be deleted or turned off in the menu. No accounts, no telemetry.
+  are forgotten on exit. Saved website files can be deleted or turned off in the settings. No accounts, no telemetry.
 
 ## Screenshots
 
@@ -47,7 +47,7 @@
 | :---: | :---: |
 | <img src="docs/images/wikipedia.png" alt="Wikipedia article about the Game Boy" width="400"><br>Wikipedia | <img src="docs/images/github.png" alt="A GitHub project page" width="400"><br>GitHub |
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
-| <img src="docs/images/start-page.png" alt="Start page with search and bookmarks" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, text size, page style and JavaScript settings" width="400"><br>Menu |
+| <img src="docs/images/start-page.png" alt="Start page with search and bookmarks" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, downloads, zoom, settings and updates" width="400"><br>Menu |
 
 <sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
@@ -102,16 +102,18 @@ about you or your console, and you can turn it off under **Start > Updates**.
 
 | Button | Action |
 | --- | --- |
-| D-pad, left stick | move between links, scroll |
-| Right stick | smooth scroll |
+| Left stick | mouse pointer; push it against the edge to scroll |
+| Right stick | scroll |
+| D-pad | jump between links, scroll |
+| A, left stick click | open, press, type into a field |
 | L1 / R1 | page up / down |
-| L2 / R2 | top / end of the page |
-| A | open, press, type into a field |
+| L2 / R2 | zoom out / in |
+| Right stick click | top or end of the page |
 | B | back, cancel |
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, downloads, text size, page style, JavaScript, updates, ... |
+| Start | menu: bookmarks, downloads, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on
@@ -135,10 +137,10 @@ browser on a small console, so some things are out of reach:
 - Web fonts and animations are not shown, and parts that would stick to the screen scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.
-The menu can allow them, for sites that insist.
+The settings can allow them, for sites that insist.
 
 If a site is slow or looks wrong, switch **Page style** to simple text or turn **JavaScript**
-off in the menu. More in [troubleshooting](docs/TROUBLESHOOTING.md).
+off under **Start > Settings**. More in [troubleshooting](docs/TROUBLESHOOTING.md).
 
 > [!NOTE]
 > Only download games you own or that are free to share. The start page links to homebrew

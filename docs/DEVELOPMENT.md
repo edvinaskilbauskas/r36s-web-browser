@@ -14,7 +14,7 @@ there, and shows simple text pages if not. Build them once with `make build` (ne
 `git`, `curl`, `npm` and Python with `pip`; takes a few minutes). It covers your PC and
 the console, with no other toolchain needed.
 
-Keys: arrows, Enter (A), Esc (B), F1 (Start), F2 (Y), F3 (X), F4 (Select), Page Up/Down.
+Keys: arrows, Enter (A), Esc (B), F1 (Start), F2 (Y), F3 (X), F4 (Select), Page Up/Down, - and = (zoom).
 
 ## Commands
 

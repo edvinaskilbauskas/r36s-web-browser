@@ -5,6 +5,7 @@ dArkOS ships all three libraries, so there is nothing to compile or install.
 
 import ctypes as C
 import ctypes.util
+import math
 import os
 from collections import OrderedDict
 
@@ -66,6 +67,9 @@ FillRect = _sig(sdl, "SDL_RenderFillRect", I, P, C.POINTER(Rect))
 DrawRect = _sig(sdl, "SDL_RenderDrawRect", I, P, C.POINTER(Rect))
 SetClip = _sig(sdl, "SDL_RenderSetClipRect", I, P, C.POINTER(Rect))
 Copy = _sig(sdl, "SDL_RenderCopy", I, P, P, C.POINTER(Rect), C.POINTER(Rect))
+CopyEx = _sig(sdl, "SDL_RenderCopyEx", I, P, P, C.POINTER(Rect), C.POINTER(Rect), C.c_double, P, I)
+TextureAlpha = _sig(sdl, "SDL_SetTextureAlphaMod", I, P, U8)
+TextureBlend = _sig(sdl, "SDL_SetTextureBlendMode", I, P, I)
 Present = _sig(sdl, "SDL_RenderPresent", None, P)
 ReadPixels = _sig(sdl, "SDL_RenderReadPixels", I, P, C.POINTER(Rect), U32, P, I)
 TextureFromSurface = _sig(sdl, "SDL_CreateTextureFromSurface", P, P, C.POINTER(Surface))
@@ -151,6 +155,46 @@ def decode_image(raw, max_w, max_h):
     return out
 
 
+def _disc(x, y):
+    """White quarter circles, for round corners. 64 x 64."""
+    return 255, 32.5 - math.hypot(x - 32, y - 32)
+
+
+def _ring(x, y):
+    """Corners of a frame 2 pixels thick. 16 x 16."""
+    return 255, 1.5 - abs(math.hypot(x - 8, y - 8) - 7)
+
+
+def _spinner(x, y):
+    """A ring that fades out along the way round. 64 x 64."""
+    turn = (math.atan2(y - 32, x - 32) / (2 * math.pi)) % 1.0
+    edge = 4.5 - abs(math.hypot(x - 32, y - 32) - 26)
+    if turn < 0.02:                     # soft start behind the head
+        turn = 1.0 - turn * 50
+    return 255, max(0.0, min(1.0, edge)) * turn ** 1.5
+
+
+ARROW = ((2, 2), (2, 22), (7, 17.5), (10.5, 25.5), (14.5, 23.8), (11, 16), (17.5, 16))
+
+
+def _arrow(x, y):
+    """The mouse pointer: dark with a white rim. 20 x 28."""
+    inside, near = False, 99.0
+    for n, (x1, y1) in enumerate(ARROW):
+        x2, y2 = ARROW[n - 1]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+        along = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2)
+        along = max(0.0, min(1.0, along))
+        near = min(near, math.hypot(x - x1 - along * (x2 - x1), y - y1 - along * (y2 - y1)))
+    depth = near if inside else -near
+    dark = max(0.0, min(1.0, depth - 0.3))
+    return int(255 - 225 * dark), depth + 1.8
+
+
+SHAPES = {"disc": (64, 64, _disc), "ring": (16, 16, _ring), "spinner": (64, 64, _spinner), "arrow": (20, 28, _arrow)}
+
+
 class Screen:
     def __init__(self, title, font_dir, windowed):
         SetHint(b"SDL_RENDER_SCALE_QUALITY", b"1")
@@ -173,6 +217,7 @@ class Screen:
         self.fonts = {}
         self.sizes = {}
         self.textures = OrderedDict()
+        self.shapes = {}
         self.pads = {}
         for i in range(NumJoysticks()):
             self.add_pad(i)
@@ -241,6 +286,65 @@ class Screen:
         for i in range(thick):
             DrawRect(self.ren, C.byref(Rect(int(x) - i, int(y) - i, int(w) + 2 * i, int(h) + 2 * i)))
 
+    def shape(self, name):
+        """A small drawing with soft edges, made on first use."""
+        if name not in self.shapes:
+            w, h, paint = SHAPES[name]
+            out = bytearray()
+            for y in range(h):
+                for x in range(w):
+                    shade, cover = paint(x + 0.5, y + 0.5)
+                    out += bytes((shade, shade, shade, int(255 * max(0.0, min(1.0, cover)))))
+            self.shapes[name] = tex = self.strip(w, h, bytes(out))
+            if tex:
+                TextureBlend(tex, 1)
+        return self.shapes[name]
+
+    def _corners(self, name, size, x, y, w, h, r, color, alpha):
+        tex = self.shape(name)
+        if not tex:
+            return
+        TextureColor(tex, *color)
+        TextureAlpha(tex, alpha)
+        half = size // 2
+        for right in (0, 1):
+            for low in (0, 1):
+                Copy(self.ren, tex, C.byref(Rect(right * half, low * half, half, half)),
+                     C.byref(Rect(x + right * (w - r), y + low * (h - r), r, r)))
+
+    def round(self, x, y, w, h, r, color, alpha=255):
+        """A filled box with round corners."""
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        r = min(int(r), w // 2, h // 2)
+        if r < 1:
+            self.fill(x, y, w, h, color, alpha)
+            return
+        self._corners("disc", 64, x, y, w, h, r, color, alpha)
+        self.fill(x + r, y, w - 2 * r, r, color, alpha)
+        self.fill(x, y + r, w, h - 2 * r, color, alpha)
+        self.fill(x + r, y + h - r, w - 2 * r, r, color, alpha)
+
+    def outline(self, x, y, w, h, color):
+        """A frame with round corners."""
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        if w < 18 or h < 18:
+            self.frame(x, y, w, h, color, 2)
+            return
+        self._corners("ring", 16, x, y, w, h, 8, color, 255)
+        for at in ((x + 8, y, w - 16, 2), (x + 8, y + h - 2, w - 16, 2), (x, y + 8, 2, h - 16), (x + w - 2, y + 8, 2, h - 16)):
+            self.fill(*at, color=color)
+
+    def spinner(self, x, y, size, color, seconds):
+        tex = self.shape("spinner")
+        if tex:
+            TextureColor(tex, *color)
+            CopyEx(self.ren, tex, None, C.byref(Rect(int(x), int(y), size, size)), seconds * 400 % 360, None, 0)
+
+    def pointer(self, x, y):
+        tex = self.shape("arrow")
+        if tex:
+            Copy(self.ren, tex, None, C.byref(Rect(int(x) - 2, int(y) - 2, 20, 28)))
+
     def clip(self, x=None, y=0, w=0, h=0):
         SetClip(self.ren, None if x is None else C.byref(Rect(x, y, w, h)))
 
@@ -281,10 +385,15 @@ class Screen:
 KEYS = {0x4000004F: "right", 0x40000050: "left", 0x40000051: "down", 0x40000052: "up",
         13: "a", 27: "b", 8: "erase", 0x4000004B: "l1", 0x4000004E: "r1",
         0x4000003A: "start", 0x4000003B: "y", 0x4000003C: "x",
-        0x4000003D: "select"}                                        # F1 - F4
-PAD = {0: "a", 1: "b", 2: "x", 3: "y", 4: "select", 6: "start", 9: "l1", 10: "r1",
+        0x4000003D: "select", 45: "l2", 61: "r2"}                 # F1 - F4, - and =
+PAD = {0: "a", 1: "b", 2: "x", 3: "y", 4: "select", 6: "start", 7: "l3", 8: "r3", 9: "l1", 10: "r1",
        11: "up", 12: "down", 13: "left", 14: "right"}
 REPEAT = {"up", "down", "left", "right", "l1", "r1", "x"}
+
+
+def tilt(value):
+    """-1 to 1, and exactly 0 around the middle, where worn sticks wobble."""
+    return max(-1.0, min(1.0, (abs(value) - 6000) / 25000.0)) * (1 if value > 0 else -1) if abs(value) > 6000 else 0.0
 
 
 class Input:
@@ -295,6 +404,8 @@ class Input:
         self.buf = C.create_string_buffer(128)
         self.held = {}
         self.stick = 0.0            # right stick, for smooth scrolling
+        self.left = [0.0, 0.0]      # left stick, for the pointer
+        self.pointing = False       # the left stick moves the pointer, and does not press directions
         self.down = set()
 
     def _press(self, name, out):
@@ -346,13 +457,14 @@ class Input:
 
     def _axis(self, axis, value, out):
         if axis == 3:
-            self.stick = value / 32768.0 if abs(value) > 8000 else 0.0
+            self.stick = tilt(value)
         elif axis in (0, 1):
+            self.left[axis] = tilt(value)
             low, high = ("left", "right") if axis == 0 else ("up", "down")
             for name, on, off in ((low, value < -20000, value > -12000),
                                   (high, value > 20000, value < 12000)):
                 key = "stick-" + name
-                if on and key not in self.down:
+                if on and key not in self.down and not self.pointing:
                     self.down.add(key)
                     out.append(name)
                     self.held = {name: GetTicks() + 380}

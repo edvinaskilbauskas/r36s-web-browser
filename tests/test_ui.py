@@ -64,6 +64,110 @@ def push(kind, tail):
     sdl.PushEvent(raw.ljust(128, b"\0"))
 
 
+def pointer(app, base, play, check, stick, styled):
+    """The left stick as a mouse, and zooming."""
+    def move(x, y, frames):
+        stick(0, x), stick(1, y)
+        for _ in range(frames):
+            app.glide(0.016)
+        stick(0, 0), stick(1, 0)
+
+    def aim(n):
+        """Steer to a target the way a hand does: big tilt, then smaller ones."""
+        b = app.layout.targets[n][1][0]
+        for _ in range(400):
+            dx = b.x + min(b.w / 2, 30) - app.pointer[0]
+            dy = b.y + b.h / 2 + browser.TOP - app.view.scroll - app.pointer[1]
+            far = max(abs(dx), abs(dy))
+            if far < 5:
+                break
+            tilt = 32000 if far > 120 else 17000 if far > 30 else 10000
+            stick(0, int(dx / far * tilt)), stick(1, int(dy / far * tilt))
+            app.glide(0.016)
+        stick(0, 0), stick(1, 0)
+        app.glide(0.016)
+
+    app.go(base)
+    play()
+    app.inp.pointing = True
+    play()
+    check("no pointer until the stick is used", not app.pointed and app.view.focus is None)
+    calm = list(app.pointer)
+    stick(0, 5000)
+    app.glide(0.016)
+    check("a worn stick does not drift", app.pointer == calm and not app.pointed)
+    app.pointer = [320.0, 300.0]
+    move(10000, 0, 30)
+    slow = app.pointer[0] - 320
+    app.pointer = [20.0, 300.0]
+    move(32767, 0, 30)
+    fast = app.pointer[0] - 20
+    check("small tilts aim, big ones travel", 20 < slow < 80 and fast > 5 * slow, (slow, fast))
+    link = next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "url", "").endswith("/free.gb"))
+    aim(link)
+    check("pointing at a link selects it", app.view.focus == link, (app.view.focus, app.pointer))
+    box = app.layout.targets[link][1][0]
+    middle = box.y + box.h / 2 + browser.TOP - app.view.scroll
+    check("a near miss counts, a far one does not", app.target_at(box.x - 9, middle) == link
+          and app.target_at(box.x + box.w + 60, middle) is None)
+    app.draw_page()
+    shown = app.scr.pixels()
+    app.pointed = 0
+    app.draw_page()
+    check("the pointer is drawn", app.scr.pixels() != shown)
+    app.pointed = time.time()
+    move(0, 32767, 90)
+    check("pushing against the edge scrolls", app.view.scroll > 200 and app.pointer[1] < app.scr.h - browser.BOTTOM,
+          app.view.scroll)
+    before = app.view.scroll
+    stick(3, -20000)
+    app.glide(0.016)
+    app.glide(0.016)
+    stick(3, 0)
+    check("the right stick scrolls", app.view.scroll < before)
+    app.view.scroll = 0
+    app.pointer = [500.0, 400.0]
+    field = next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "name", "") == "q")
+    aim(field)
+    play("a", "a", "start")                 # keyboard: q, Done
+    check("a click works like A", app.view.url.endswith("/find?q=q"), app.view.url)
+    play("b")
+    app.pointed = time.time()
+    play("up")
+    check("directions put the pointer away", not app.pointed and app.view.focus is not None)
+
+    # Zoom, from the middle of the page.
+    app.scroll_to(1200)
+    was, height, share = app.data["zoom"], app.layout.height, 1200.0 / app.layout.height
+    app.view.focus = None
+    app.zoom(1)
+    app.zoom(1)
+    check("the new zoom is shown at once", app.toast[0] == "130%" and app.data["zoom"] == 23 and app.moving(), app.toast)
+    app.draw_page()                         # the preview
+    app.scr.show()
+    play()
+    check("the page follows", app.layout.height > height * 1.1, (height, app.layout.height))
+    check("and stays about where it was", abs(app.view.scroll / float(app.layout.height) - share) < 0.06,
+          (share, app.view.scroll / float(app.layout.height)))
+    if styled:
+        for _ in range(100):
+            app.collect(), app.draw_page()
+            if not app.painter.ghost:
+                break
+            time.sleep(0.02)
+        check("the preview gives way to the new page", app.painter.ghost is None and app.layout.zoom == 23)
+    for _ in range(20):
+        app.zoom(1)
+    check("zoom ends at 200%", app.data["zoom"] == 36 and app.percent() == 200)
+    for _ in range(20):
+        app.zoom(-1)
+    check("and at 60%", app.percent() == 60, app.percent())
+    while app.data["zoom"] < was:
+        app.zoom(1)
+    play()
+    check("100% is the usual size", app.percent() == 100 and app.data["zoom"] == was)
+
+
 def main(styled):
     print("--- %s pages" % ("styled" if styled else "simple"))
     httpd = http.server.HTTPServer(("127.0.0.1", 0), Server)
@@ -88,7 +192,7 @@ def main(styled):
     def busy():
         """A page or file is being fetched (the app's own worker threads do not count)."""
         p = app.painter
-        return app.waiting or app.engine and not app.engine.events.empty() or p and p.alive and (p.sent or app.queued or not p.layouts.empty()) or any(getattr(t, "loading", False) for t in threading.enumerate())
+        return app.working or app.waiting or app.zoom_at or app.engine and not app.engine.events.empty() or p and p.alive and (p.sent or app.queued or not p.layouts.empty())
 
     def play(*keys):
         """The main loop, until the script runs out."""
@@ -101,6 +205,11 @@ def main(styled):
             app.collect()
             app.draw_page()
             app.scr.show()
+
+    def stick(axis, value):
+        push(0x650, struct.pack("<BBBBh", axis, 0, 0, 0, value))
+        for _ in range(3):
+            real_get(1)
 
     def check(name, ok, detail=""):
         print(("PASS  " if ok else "FAIL  ") + name + ("" if ok else "  %r" % (detail,)))
@@ -152,9 +261,11 @@ def main(styled):
     check("and let it through", app.view.url.endswith("/find?x"), app.view.url)
     play("b")
     check("back restarts the page", app.view.page.title == "App" and app.engine is not None)
-    push(0x650, struct.pack("<BBBBh", 3, 0, 0, 0, 30000))
-    real_get(1)
+    pointer(app, base, play, check, stick, styled)
+    play("start", "up", "b")
+    stick(3, 30000)
     check("right stick", app.inp.stick > 0.8, app.inp.stick)
+    stick(3, 0)
     push(0x651, struct.pack("<BB", 4, 1))
     push(0x651, struct.pack("<BB", 6, 1))
     try:
