@@ -103,10 +103,13 @@ def _move(folder, name):
     source, target = os.path.join(folder, "files", name), _place(name)
     if target and os.path.exists(source):
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        if os.path.exists(target):
-            os.chmod(source, os.stat(target).st_mode & 0o777)
-        elif "host-" in name:
-            os.chmod(source, 0o755)
+        try:                            # memory cards have no permissions to set
+            if os.path.exists(target):
+                os.chmod(source, os.stat(target).st_mode & 0o777)
+            elif "host-" in name:
+                os.chmod(source, 0o755)
+        except OSError:
+            pass
         os.replace(source, target)
 
 

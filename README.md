@@ -115,7 +115,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 
 | Console | System | Status |
 | --- | --- | --- |
-| R36S | dArkOS | An earlier build ran on the console. This version, with the new CSS engine, is tested on a PC and on ARM, **not yet confirmed on the console** |
+| R36S | dArkOS | Runs, including page styling. Online updates are tested on a PC, not yet on the console |
 | Other RK3326 / RK3566 handhelds | ArkOS, dArkOS | Should work, untested |
 
 It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built in or a USB adapter).
