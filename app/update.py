@@ -197,8 +197,15 @@ class Release:
 def latest(cancelled=lambda: False):
     """Ask GitHub for the newest release. Sends nothing but the request itself."""
     import net
-    with net.request(API, headers={"Accept": "application/vnd.github+json"}, cookies=False, timeout=15) as resp:
-        return Release(json.loads(net.read_limited(resp, 1024 * 1024, cancelled).decode("utf-8")))
+    try:
+        with net.request(API, headers={"Accept": "application/vnd.github+json"}, cookies=False, timeout=15) as resp:
+            return Release(json.loads(net.read_limited(resp, 1024 * 1024, cancelled).decode("utf-8")))
+    except net.urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise UpdateError("There is no published version to update to right now. Try again later.")
+        if exc.code in (403, 429):
+            raise UpdateError("GitHub is not answering more questions from this network for now. Try again in an hour.")
+        raise
 
 
 def stage(release, progress, cancelled=lambda: False):

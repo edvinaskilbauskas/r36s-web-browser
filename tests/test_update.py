@@ -34,7 +34,7 @@ class Server(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = json.dumps(RELEASE).encode() if self.path == "/" else FILES.get(self.path)
+        body = (json.dumps(RELEASE).encode() if RELEASE else None) if self.path == "/" else FILES.get(self.path)
         self.send_response(200 if body is not None else 404)
         self.send_header("Content-Length", str(len(body or b"")))
         self.end_headers()
@@ -154,6 +154,13 @@ def main():
     publish("2.0.0")
     RELEASE["assets"] = []
     check("release without files is refused", raises(update.UpdateError, update.latest))
+    RELEASE.clear()
+    try:
+        update.latest()
+        said = ""
+    except update.UpdateError as exc:
+        said = str(exc)
+    check("no release yet is explained", "no published version" in said, said)
     check("nothing changed so far", version() == "1.0.0")
 
     publish("2.0.0")
