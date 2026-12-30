@@ -69,11 +69,12 @@ They use local servers only, never the internet.
 ## Releasing
 
 1. Set the number in `VERSION` and describe the changes in `CHANGELOG.md`.
-2. `git tag v1.2.3 && git push origin v1.2.3`
+2. Commit, push, and run `scripts/release.sh`.
 
-GitHub Actions builds, tests and publishes the release. The
-installers and the browser's own updates always take the latest one, so installed copies offer
-it within a day. The first lines of the changelog entry are shown to users there.
+It publishes from your computer at once, and does not wait for the tests on GitHub. So run
+`make test` first when you can. The installers and the browser's own updates always take the
+latest release, so installed copies offer it within a day. The first lines of the changelog
+entry are shown to users there.
 
 Keep `app/update.py` careful: it runs first at every start, and a mistake in it can only be
 repaired from a computer.
