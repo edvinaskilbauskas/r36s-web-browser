@@ -9,6 +9,8 @@
 | **Not in the Ports menu** | Check that `ports/Web Browser.sh` is directly in `ports`, on the card your games are on. Then restart the console. It is not listed inside PortMaster, which is a separate shop. |
 | **It starts and closes again** | Look at `log.txt`, and open an issue with it. |
 | **Every secure site fails** | The console has no clock battery, so the date may be wrong right after a start. Wait a minute with Wi-Fi connected, or set the time in Options. |
+| **An update fails** | Check Wi-Fi and try again; nothing changes until a download is complete and checked. Running the [installer](INSTALL.md) again always works too. |
+| **"Update undone"** | The new version did not start, so the previous one was put back. Please open an issue with `log.txt`. |
 | **A site is slow or looks broken** | In the menu (Start), set **Page style** to simple text, or turn **JavaScript** off. |
 | **"Please allow ads" or "failed to load"** | Set **Ads and trackers** to allowed. Such a site may still need a bigger browser. |
 | **"Are you human" check** | These need a full desktop browser. Download the file on a computer instead. |

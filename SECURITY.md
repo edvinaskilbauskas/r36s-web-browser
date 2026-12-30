@@ -11,6 +11,9 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   to open files, start programs or use the network, and their memory is limited.
 - The app makes requests on behalf of scripts. It applies the same-origin policy and
   refuses access from websites to devices in your home network.
+- Updates come only from this repository's releases, over a checked connection, and have to
+  match the release's checksum. They can write only the browser's own files. They are not
+  signed separately, so they are as safe as this GitHub account.
 - Cookies and site storage stay in memory and are gone on exit.
 
 This is a hobby project that has not been audited. Do not use it for banking or for

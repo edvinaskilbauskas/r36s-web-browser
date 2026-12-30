@@ -34,6 +34,7 @@ flowchart LR
     B --> E["engine.py<br>rules for scripts"]
     B --> S["styled.py<br>CSS pages"]
     B --> P["page.py<br>simple text pages"]
+    B --> U["update.py<br>online updates"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
     E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.js"]
     S <-->|pipe| R["pagehost (sandboxed)<br>litehtml + FreeType"]
@@ -58,6 +59,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_scripts.py` | JavaScript, DOM, same-origin policy, the sandbox |
 | `test_render.py` | CSS layout and painting, the sandbox |
 | `test_ui.py` | the whole app, driven with gamepad events; `--simple` for the text view |
+| `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
 | `test_install.sh` | the installers, against a made-up card |
 
 They use local servers only, never the internet.
@@ -67,4 +69,9 @@ They use local servers only, never the internet.
 1. Set the number in `VERSION` and describe the changes in `CHANGELOG.md`.
 2. `git tag v1.2.3 && git push origin v1.2.3`
 
-GitHub Actions builds, tests and publishes the release. The installers always fetch the latest one.
+GitHub Actions builds, tests and publishes the release. The
+installers and the browser's own updates always take the latest one, so installed copies offer
+it within a day. The first lines of the changelog entry are shown to users there.
+
+Keep `app/update.py` careful: it runs first at every start, and a mistake in it can only be
+repaired from a computer.

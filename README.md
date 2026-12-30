@@ -36,6 +36,7 @@
 - **Made for buttons.** Jump between links with the D-pad, scroll with the stick, type on
   the on-screen keyboard.
 - **Light.** A 5 MB download, built for 1 GB of memory. Long pages are painted as you scroll.
+- **Updates itself.** New versions install from inside the browser, over Wi-Fi.
 - **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
   are forgotten on exit. No accounts, no telemetry.
 
@@ -80,7 +81,19 @@ Then, on the console:
 2. Connect under **Options > Wifi**.
 3. Open **Ports > Web Browser**.
 
-The [step by step guide](docs/INSTALL.md) has more detail, and covers updating and removing.
+The [step by step guide](docs/INSTALL.md) has more detail, and covers removing it.
+
+## Updates
+
+You need the computer only once. When a new version is out, the start page says so: select
+it, and the browser downloads it from GitHub, checks it and restarts. Bookmarks and settings
+stay. You can also look yourself, under **Start > Updates**.
+
+A power cut during an update does no harm, and if a new version does not start, the
+previous one comes back the next time you open the browser.
+
+About once a day the browser asks GitHub for the newest version number. It sends nothing
+about you or your console, and you can turn it off under **Start > Updates**.
 
 ## Buttons
 
@@ -95,14 +108,14 @@ The [step by step guide](docs/INSTALL.md) has more detail, and covers updating a
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, downloads, text size, page style, JavaScript, ... |
+| Start | menu: bookmarks, downloads, text size, page style, JavaScript, updates, ... |
 | Start + Select | exit |
 
 ## Works on
 
 | Console | System | Status |
 | --- | --- | --- |
-| R36S | dArkOS | An earlier build ran on the console. 0.1.0, with the new CSS engine, is tested on a PC and on ARM, **not yet confirmed on the console** |
+| R36S | dArkOS | An earlier build ran on the console. This version, with the new CSS engine, is tested on a PC and on ARM, **not yet confirmed on the console** |
 | Other RK3326 / RK3566 handhelds | ArkOS, dArkOS | Should work, untested |
 
 It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built in or a USB adapter).

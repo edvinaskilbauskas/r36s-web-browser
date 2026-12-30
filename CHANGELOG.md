@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
-## 0.1.0
+## 0.1.1
 
 First release.
 
@@ -10,4 +10,5 @@ First release.
 - JavaScript, with same-origin rules and a sandboxed engine
 - Downloads that suggest the right games folder, unpack zips and resume
 - On-screen keyboard, bookmarks, text size, simple text view
+- Online updates from inside the browser, with a way back if a new version does not start
 - Installers for Windows, macOS and Linux

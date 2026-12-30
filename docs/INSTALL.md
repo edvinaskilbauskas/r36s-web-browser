@@ -80,7 +80,8 @@ If Windows refuses to run the script: `powershell -ExecutionPolicy Bypass -File 
 
 ## Updating and removing
 
-Run the installer again to update. Bookmarks and settings are kept.
+Update on the console: **Start > Updates > Look for a new version**. Or run the installer
+again on your computer. Either way, bookmarks and settings are kept.
 
 To remove the browser, use the uninstall option above, or delete the two
 `Web Browser.sh` files and the folder `ports/webbrowser`. Games you downloaded stay.

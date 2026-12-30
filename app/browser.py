@@ -1299,8 +1299,10 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
 
     def run(self, url):
         self.go("about:home")
+        self.draw_page()
+        self.scr.show()
+        update.proven()             # if this is a new version, it got this far
         updated = os.environ.pop("BROWSER_UPDATE", None)
-        began = time.time()
         try:
             if updated == "updated":
                 self.message("Updated", "This is version %s now." % update.current())
@@ -1322,11 +1324,8 @@ li div{color:#1e2430}small{color:#6b7488;font-weight:normal}</style>"""
                     self.draw_page()
                     self.scr.show()
                     dirty = False
-                if began and time.time() - began > 3:
-                    began = 0
-                    update.proven()
         except Quit:
-            update.proven()
+            pass
         self.stop_engine()
         self.goodbye()
         self.stop_painter()
