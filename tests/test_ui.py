@@ -33,7 +33,11 @@ with zipfile.ZipFile(blob, "w") as z:
     z.writestr("homebrew.nes", b"NES\x1a")
 
 
+GATE = threading.Event()        # the rest of /slow... is sent once this is set
+
+
 class Server(http.server.BaseHTTPRequestHandler):
+    asked = []
     def log_message(self, *args):
         pass
 
@@ -52,8 +56,33 @@ class Server(http.server.BaseHTTPRequestHandler):
                 b"a.addEventListener('click', e => { if (n < 3) { e.preventDefault(); n = 3 } })</script>")
         elif self.path == "/pack.zip":
             body = blob.getvalue()
+        elif self.path == "/slow.zip":
+            body = blob.getvalue()
+        elif self.path.startswith("/slow"):
+            body = b"S" * 400000
+        Server.asked.append((self.command, self.path))
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.path.startswith("/slow"):
+            self.wfile.write(body[:100])
+            self.wfile.flush()
+            GATE.wait(60)
+            body = body[100:]
+        try:
+            self.wfile.write(body)
+        except OSError:                         # cancelled
+            pass
+
+    def do_POST(self):                          # a form that gives the file only once
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        Server.asked.append((self.command, self.path))
+        first = Server.asked.count(("POST", self.path)) == 1
+        body = b"P" * 3000 if first else b"used up"
+        self.send_response(200 if first else 410)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="once.gb"')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -274,9 +303,117 @@ def recent(app, base, play, check, script):
     check("and turned off", not app.past.visits and not os.path.exists(path) and app.load_data()["history"] is False)
 
 
+def background(app, base, play, check, script):
+    """Downloads that go on while other pages are open."""
+    def until(test, seconds=10):
+        end = time.time() + seconds * SLOW
+        while not test() and time.time() < end:
+            play()
+            time.sleep(0.02)
+        return test()
+
+    def later(keys, start=0.5):
+        """Press keys while the download is on the screen."""
+        real, began = app.events, time.time()
+
+        def events(wait=30):
+            out = real(wait)
+            return out + [keys.pop(0)] if keys and time.time() - began > start and app.working else out
+        app.events = events
+        return lambda: setattr(app, "events", real)
+
+    def words():
+        return " ".join(str(i[1]) for i in app.view.page.items if i[0] == "word")
+
+    def pick(start):
+        app.view.focus = next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "url", "").startswith(start))
+
+    app.go(base)
+    play()
+    GATE.clear()
+    script.append("a")                          # Save in gb
+    done = later(["a"])                         # keep browsing
+    app.go(base + "slow.gb")
+    done()
+    check("a download can go on in the background", len(app.downloads.active()) == 1 and app.view.url == base
+          and "Downloading" in app.toast[0], (app.view.url, app.toast))
+    app.go(base + "find?meanwhile")
+    play()
+    check("while other pages open", app.view.url.endswith("/find?meanwhile") and app.downloads.active())
+    app.collect()
+    check("the bar at the top says how far it is", app.shown_downloads == "0%", app.shown_downloads)
+    script.append("a")
+    done = later(["a"])
+    app.go(base + "slow2.gb")
+    done()
+    check("two at once", app.downloads.summary() == "2: 0%" and [d.state for d in app.downloads.all] == ["running"] * 2,
+          app.downloads.summary())
+    script.append("a")
+    done = later(["a"])
+    app.go(base + "slow3.gb")
+    done()
+    check("the third waits", app.downloads.all[2].state == "waiting", app.downloads.all[2].state)
+    script.extend(["a", "a"])                   # the same name: it is already coming; twice, then
+    done = later(["b"], 1)
+    app.go(base + "slow.gb")
+    done()
+    check("a file on its way is not overwritten, and B cancels", len(app.downloads.all) == 3
+          and not os.path.exists(ROMS + "/gb/slow (2).gb.part"), app.downloads.all)
+    app.go("about:downloads")
+    play()
+    check("the list shows them", "slow.gb" in words() and "Waiting for another download" in words(), words())
+    script.append("a")
+    check("leaving asks first", not app.may_leave() and len(app.downloads.active()) == 3)
+    pick("about:download?%d" % app.downloads.all[2].number)
+    done = later(["b"])
+    play("a")
+    done()
+    check("one can be cancelled from the list", len(app.downloads.all) == 2 and "slow3" not in words(), words())
+    GATE.set()
+    check("they finish", until(lambda: not app.downloads.all))
+    check("complete, in the right folder", all(os.path.exists(ROMS + "/gb/" + n) and os.path.getsize(ROMS + "/gb/" + n) == 400000
+                                               for n in ("slow.gb", "slow2.gb")), os.listdir(ROMS + "/gb"))
+    play()
+    check("the list follows, and it is saved", "slow2.gb" in words() and "of" not in words().split() and app.new_games
+          and ROMS + "/gb/slow2.gb" in app.load_data()["downloads"], words())
+    check("the bar is clear again", app.shown_downloads == "" and "is saved" in app.toast[0], app.toast)
+
+    GATE.clear()
+    script.append("a")                          # Download
+    done = later(["a"])
+    app.go(base + "slow.zip")
+    done()
+    GATE.set()
+    check("a zip waits to be placed", until(lambda: not app.downloads.all) and "slow.zip is here" in app.toast[0], app.toast)
+    play()
+    check("the list offers to unpack it", "Unpack or move" in words(), words())
+    os.remove(ROMS + "/nes/homebrew.nes")
+    pick("about:unpack?")
+    play("a", "a", "a", "a")                    # into nes, Unpack it, OK
+    check("and does", os.listdir(ROMS + "/nes") == ["homebrew.nes"] and os.listdir(ROMS + "/downloads") == [],
+          (os.listdir(ROMS + "/nes"), os.listdir(ROMS + "/downloads")))
+
+    script.extend(["a", "a"])                   # Save in gb, OK
+    app.go(base + "once", b"id=1", referer=base)
+    check("a form is sent only once", Server.asked.count(("POST", "/once")) == 1 and os.path.getsize(ROMS + "/gb/once.gb") == 3000,
+          Server.asked[-3:])
+    GATE.clear()
+    script.append("a")
+    done = later(["a"])
+    app.go(base + "slow4.gb")
+    done()
+    began = time.time()
+    app.downloads.stop()
+    check("a silent server does not hold it up", time.time() - began < 2, time.time() - began)
+    check("closing the browser leaves no partial files", not [n for n in os.listdir(ROMS + "/gb") if n.endswith(".part")]
+          and not app.downloads.active(), os.listdir(ROMS + "/gb"))
+    GATE.set()
+    play()
+
+
 def main(styled):
     print("--- %s pages" % ("styled" if styled else "simple"))
-    httpd = http.server.HTTPServer(("127.0.0.1", 0), Server)
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d/" % httpd.server_address[1]
     app = browser.Browser(True)
@@ -369,6 +506,7 @@ def main(styled):
     check("back restarts the page", app.view.page.title == "App" and app.engine is not None)
     pointer(app, base, play, check, stick, styled)
     settings(app, base, play, check)
+    background(app, base, play, check, script)
     recent(app, base, play, check, script)
     play("start", "up", "b")
     stick(3, 30000)

@@ -29,6 +29,7 @@ import urllib.parse
 import zipfile
 
 import cache
+import downloads
 import engine
 import history
 import icons
@@ -132,6 +133,8 @@ class Browser:
         self.zoom_at = 0            # when the zoom was changed, until the page follows
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
+        self.downloads = downloads.Downloads()
+        self.shown_downloads = ""   # what the bar at the top says about them
         for _ in range(2):
             threading.Thread(target=self.image_worker, daemon=True).start()
 
@@ -544,12 +547,27 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return "".join(out)
 
     def downloads_html(self):
-        rows = "".join('<li class="card"><div class="words"><b>%s</b><br><small>%s</small></div></li>' % (
-            html.escape(os.path.basename(p)),
-            html.escape(os.path.dirname(p) + ("" if os.path.exists(p) else "  (moved or deleted)")))
-            for p in reversed(self.data["downloads"]))
+        rows = []
+        for job in reversed(self.downloads.all):
+            if job.state == "done":             # in the list below
+                continue
+            bar, words = "", {"failed": "Failed. " + job.error, "cancelled": "Cancelled"}.get(job.state) or job.words()
+            if job.active:
+                bar = '<div class="bar"><div style="width:%d%%"></div></div>' % ((job.share() or 0) * 100)
+            rows.append('<li><a class="card%s" href="about:download?%d"><div class="words"><b>%s</b><br><small>%s</small>%s</div></a></li>' % (
+                " big" if job.active else "", job.number, html.escape(job.name), html.escape(words), bar))
+        saved = self.data["downloads"]
+        for n in range(len(saved) - 1, -1, -1):
+            path, there = saved[n], os.path.exists(saved[n])
+            words = '<div class="words"><b>%s</b><br><small>%s</small></div>' % (
+                html.escape(os.path.basename(path)),
+                html.escape(os.path.dirname(path) + ("" if there else "  (moved or deleted)")))
+            if there and self.unplaced(path):
+                rows.append('<li><a class="card new" href="about:unpack?%d">%s<small>Unpack or move</small></a></li>' % (n, words))
+            else:
+                rows.append('<li class="card">%s</li>' % words)
         return "<title>Downloads</title>" + self.OWN_CSS + "<h1>Downloads</h1><ul>%s</ul>" % (
-            rows or '<li class="card"><div class="words">Nothing yet.</div></li>')
+            "".join(rows) or '<li class="card"><div class="words">Nothing yet.</div></li>')
 
     def go(self, url, data=None, referer=None, hint=None, replace=False):
         """Load an address; downloads go to the save dialog instead."""
@@ -561,6 +579,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
         if url == "about:update":
             self.update()
+            return
+        if url.startswith(("about:download?", "about:unpack?")):
+            what, _, n = url.partition("?")
+            if n.isdigit():
+                (self.manage_download if what == "about:download" else self.unpack_later)(int(n))
             return
         self.note_place()                       # before the start page lists it
         visit = Visit(url, data, referer)
@@ -1111,6 +1134,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if note or self.loading():
                 s.spinner(right - 18, 7, 18, PANEL_HI, time.time())
                 right -= 26
+            if self.shown_downloads:
+                far = "\u2193 " + self.shown_downloads
+                right -= s.measure(far, 14, True)[0]
+                s.text(right, 8, far, 14, PANEL_HI, True)
+                right -= 12
             s.text(right - tw, 8, tag, 14, BAR_DIM if secure else (240, 170, 90))
             s.text(10, 6, self.fit(view.page.title or view.url, 16, right - tw - 26, True), 16, BAR_FG, True)
             if note:
@@ -1121,9 +1149,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             else:
                 self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
         if time.time() < self.toast[1]:
-            tw = s.measure(self.toast[0], 18, True)[0]
+            text = self.fit(self.toast[0], 18, s.w - 80, True)
+            tw = s.measure(text, 18, True)[0]
             s.round((s.w - tw) // 2 - 20, s.h - BOTTOM - 58, tw + 40, 40, 20, BAR, 235)
-            s.text((s.w - tw) // 2, s.h - BOTTOM - 49, self.toast[0], 18, BAR_FG, True)
+            s.text((s.w - tw) // 2, s.h - BOTTOM - 49, text, 18, BAR_FG, True)
 
     def loading(self):
         """Is more of this page on its way?"""
@@ -1661,7 +1690,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             for d in net.folders_for(inner or name, root)[0]:
                 folders.append(os.path.join(root, d))
                 options.append("Save in " + folders[-1])
-        inbox = os.path.join(self.roots[0], "downloads")
+        inbox = self.inbox()
         options += ["Save in " + inbox, "Choose another folder...", "Cancel"]
         pick = self.menu(title, options, note)
         if pick is None or pick == len(options) - 1:
@@ -1673,73 +1702,209 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def free_path(self, folder, name):
         """Path to write, after asking about an existing file. None = cancel."""
         path = os.path.join(folder, name)
-        if not os.path.exists(path):
+        taken = lambda p: os.path.exists(p) or self.downloads.writing(p)
+        if not taken(path):
             return path
-        pick = self.menu("Already there", ["Keep both", "Replace the old file", "Cancel"],
-                         "%s already exists in %s." % (name, folder))
+        if self.downloads.writing(path):
+            pick = self.menu("Already downloading", ["Download it twice", "Cancel"],
+                             "%s is on its way to %s." % (name, folder))
+            pick = 0 if pick == 0 else None
+        else:
+            pick = self.menu("Already there", ["Keep both", "Replace the old file", "Cancel"],
+                             "%s already exists in %s." % (name, folder))
         if pick == 1 and os.path.isfile(path):
             return path
         if pick == 0:
             stem, ext = os.path.splitext(name)
             n = 2
-            while os.path.exists(path):
+            while taken(path):
                 path = os.path.join(folder, "%s (%d)%s" % (stem, n, ext))
                 n += 1
             return path
         return None
 
     def save(self, res):
+        try:
+            job = self.ask_to_save(res)
+        except OSError as exc:                  # card full, read-only card...
+            print("cannot save:", exc)
+            self.message("Download failed", net.explain(exc))
+            return
+        finally:
+            if not self.downloads.has(res):
+                res.close()
+        if job and self.watch_download(job):
+            self.finish_download(job)
+
+    def ask_to_save(self, res):
+        """Returns the download that was started, or None."""
         size = net.human(res.size) if res.size else "size unknown"
         host = urllib.parse.urlsplit(res.url).hostname or ""
         note = "%s\n%s, from %s" % (res.name, size, host)
-        zipped = res.name.lower().endswith(".zip")
         if res.data is None and res.name.lower().endswith((".mp4", ".m4v", ".webm", ".mov", ".m3u8")):
             pick = self.menu("Video", ["Play", "Download", "Cancel"], note)
             if pick == 0:
+                res.close()
                 self.watch(res.url)
             if pick != 1:
-                return
-        if zipped:
+                return None
+        if res.name.lower().endswith(".zip"):
             # Look inside first, then ask: the zip's name rarely says which console.
             if self.menu("Download file?", ["Download", "Cancel"], note) != 0:
-                return
-            folder = os.path.join(self.roots[0], "downloads")
+                return None
+            folder = self.inbox()
         else:
             folder = self.choose_dest("Download file?", res.name, note)
             if not folder:
-                return
+                return None
+        os.makedirs(folder, exist_ok=True)
+        path = self.free_path(folder, res.name)
+        return self.downloads.add(res, path) if path else None
+
+    def inbox(self):
+        return os.path.join(self.roots[0], "downloads")
+
+    def unplaced(self, path):
+        """A zip that nobody has said yet where to put."""
+        return path.lower().endswith(".zip") and os.path.dirname(path) == self.inbox()
+
+    def watch_download(self, job):
+        """Show how far it is. True when it ended, False when the reader went on browsing."""
+        began, self.working = time.time(), True
         try:
-            os.makedirs(folder, exist_ok=True)
-            path = self.free_path(folder, res.name)
-            if not path:
-                return
-            state = {"got": 0, "total": res.size, "began": time.time()}
+            while not job.over.is_set():
+                if time.time() - began > 0.25:
+                    x, y, w, h = self.panel("Downloading " + job.name, 140, "A keep browsing   B " + (
+                        "stopping..." if job.stopped.is_set() else "cancel"))
+                    share = job.share()
+                    self.scr.text(x, y, self.fit(job.words(), 16, w - 40), 16, BAR_FG)
+                    self.scr.spinner(x + w - 26, y - 2, 26, PANEL_HI, time.time())
+                    if share is not None:
+                        self.scr.round(x, y + 34, w, 8, 4, KEY)
+                        self.scr.round(x, y + 34, max(8, w * share), 8, 4, PANEL_HI)
+                    self.scr.show()
+                keys = self.events(40)
+                if "b" in keys:
+                    self.downloads.cancel(job)
+                elif "a" in keys and not job.stopped.is_set() and time.time() - began > 0.25:
+                    self.toast = ("Downloading. See Start > Downloads", time.time() + 2.5)
+                    return False
+        finally:
+            self.working = False
+        return True
 
-            def progress(got, total):
-                state["got"], state["total"] = got, total
-
-            def report():
-                got, total = state["got"], state["total"]
-                speed = got / max(0.5, time.time() - state["began"])
-                text = "%s%s   %s/s" % (net.human(got), " of " + net.human(total) if total else "",
-                                        net.human(speed))
-                return (min(1.0, got / float(total)) if total else None), text
-
-            self.busy("Downloading " + res.name,
-                      lambda cancelled: net.download(res, path, progress, cancelled), report)
-            if zipped:
-                path = self.place_zip(path)
-        except net.Cancelled:
+    def finish_download(self, job):
+        """It ended while the reader was watching: say so, and ask what is left to ask."""
+        self.downloads.told.add(job.number)
+        self.downloads.start()
+        if job.state == "failed":
+            self.message("Download failed", job.error)
+        if job.state != "done":
+            self.downloads.forget(job)
             return
-        except Exception as exc:                # network, card full, read-only card...
-            print("download failed:", type(exc).__name__, exc)
-            self.message("Download failed", net.explain(exc))
-            return
-        self.data["downloads"] = (self.data["downloads"] + [path])[-50:]
+        self.keep_download(job)
+        path = job.path
+        if job.zipped:
+            path = self.settle_zip(path)
+        self.message("Saved", "%s\n\nin %s" % (os.path.basename(path), os.path.dirname(path)))
+
+    def keep_download(self, job):
+        """Note a finished file in the list, and forget how it got there."""
+        self.downloads.forget(job)
+        saved = [p for p in self.data["downloads"] if p != job.path]
+        self.data["downloads"] = (saved + [job.path])[-50:]
         self.save_data()
+        self.note_game(job.path)
+
+    def note_game(self, path):
         if os.path.basename(os.path.dirname(path)) != "downloads":
             self.new_games = True
-        self.message("Saved", "%s\n\nin %s" % (os.path.basename(path), os.path.dirname(path)))
+
+    def settle_zip(self, path):
+        """Ask where a zip goes. Returns where it is, or the game that was in it."""
+        try:
+            new = self.place_zip(path)
+        except net.Cancelled:
+            return path
+        except Exception as exc:                # damaged, card full, read-only card...
+            print("unpacking failed:", type(exc).__name__, exc)
+            self.message("The zip was kept", net.explain(exc))
+            return path
+        self.data["downloads"] = [new if p == path else p for p in self.data["downloads"]]
+        self.save_data()
+        self.note_game(new)
+        return new
+
+    def collect_downloads(self):
+        """What the downloads in the background are up to. True if the screen changed."""
+        ended = self.downloads.collect()
+        for job in ended:
+            if job.state == "done":
+                self.keep_download(job)
+                text = job.name + (" is here. See Start > Downloads" if job.zipped else " is saved")
+            elif job.state == "failed":
+                text = "Failed: " + job.name
+            else:
+                continue
+            self.toast = (text, time.time() + 4)
+        now = self.downloads.summary()
+        changed = bool(ended) or now != self.shown_downloads
+        self.shown_downloads = now
+        if changed and self.view.url == "about:downloads" and (ended or time.time() - self.listed > 2):
+            self.list_downloads()
+        return changed
+
+    listed = 0                  # when the list of downloads was last drawn up
+
+    def list_downloads(self):
+        """Draw up the list again, without losing the place in it."""
+        self.listed = time.time()
+        view = self.view
+        page = self.own_page(view.url)
+        if self.painter:
+            self.queued = page
+            return
+        focus = self.layout.targets[view.focus][0] if view.focus is not None else None
+        view.page, view.focus, self.laid_out = page, None, None
+        self.relayout()
+        if focus is not None:
+            view.focus = self.find_target(focus)
+
+    def manage_download(self, number):
+        """One that is under way, or that did not work out."""
+        job = self.downloads.find(number)
+        if job and job.active:
+            if not self.watch_download(job):
+                return
+            self.finish_download(job)
+        elif job:
+            pick = self.menu(job.name, ["Try again", "Remove from the list", "Back"], job.error or "It was cancelled.")
+            if pick == 0:
+                self.downloads.retry(job)
+            elif pick == 1:
+                self.downloads.forget(job)
+        if self.view.url == "about:downloads":
+            self.list_downloads()
+
+    def unpack_later(self, n):
+        """A zip that came while the reader was elsewhere."""
+        saved = self.data["downloads"]
+        if n < len(saved) and self.unplaced(saved[n]) and os.path.exists(saved[n]):
+            old = saved[n]
+            new = self.settle_zip(old)
+            if new != old:
+                self.message("Saved", "%s\n\nin %s" % (os.path.basename(new), os.path.dirname(new)))
+            if self.view.url == "about:downloads":
+                self.list_downloads()
+
+    def may_leave(self):
+        """Closing the browser ends the downloads. False if they should go on."""
+        jobs = self.downloads.active()
+        if not jobs:
+            return True
+        what = jobs[0].name if len(jobs) == 1 else "%d files" % len(jobs)
+        return self.menu("Still downloading", ["Keep downloading", "Close, and stop it" if len(jobs) == 1 else "Close, and stop them"],
+                         "%s will not be complete if the browser closes now." % what) == 1
 
     def place_zip(self, path):
         """Offer to move or unpack a downloaded zip, based on what is in it."""
@@ -1818,27 +1983,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.look_for_update()
             if url:
                 self.go(url)
-            dirty, last = True, time.time()
-            while True:
-                self.inp.pointing = self.data["pointer"]
-                steered = self.inp.stick or any(self.inp.left)
-                spent = int((time.time() - last) * 1000)
-                keys = self.events(max(1, 16 - spent) if steered else
-                                   20 if self.painter and self.painter.playing() else 45 if self.moving() else 60)
-                for key in keys:
-                    self.handle(key)
-                now = time.time()
-                dirty = self.glide(max(0.0, min(0.05, now - last))) or self.moving() or dirty
-                last = now
-                if now - self.noted > 15:           # these consoles are often just switched off
-                    self.note_place()
-                    self.past.save()
-                if self.collect() or keys or dirty:
-                    self.draw_page()
-                    self.scr.show()
-                    dirty = False
+            self.browse()
         except Quit:
             pass
+        while not self.sure():
+            try:
+                self.browse()
+            except Quit:
+                pass
+        self.downloads.stop()
         self.report_speed()
         self.note_place()
         self.past.save()
@@ -1846,10 +1999,42 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.goodbye()
         self.stop_painter()
 
+    def sure(self):
+        """Asked to close the browser. False if downloads should end first."""
+        try:
+            if self.may_leave():
+                return True
+        except Quit:                            # asked twice
+            return True
+        self.restart = False                    # an update that is ready waits for the next start
+        return False
+
+    def browse(self):
+        """The main loop. Ends with Quit."""
+        dirty, last = True, time.time()
+        while True:
+            self.inp.pointing = self.data["pointer"]
+            steered = self.inp.stick or any(self.inp.left)
+            spent = int((time.time() - last) * 1000)
+            keys = self.events(max(1, 16 - spent) if steered else
+                               20 if self.painter and self.painter.playing() else 45 if self.moving() else 60)
+            for key in keys:
+                self.handle(key)
+            now = time.time()
+            dirty = self.glide(max(0.0, min(0.05, now - last))) or self.moving() or dirty
+            last = now
+            if now - self.noted > 15:           # these consoles are often just switched off
+                self.note_place()
+                self.past.save()
+            if self.collect() or keys or dirty:
+                self.draw_page()
+                self.scr.show()
+                dirty = False
+
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
         self.tell_place()
-        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom()
+        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""

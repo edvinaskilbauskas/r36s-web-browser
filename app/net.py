@@ -9,6 +9,7 @@ import os
 import re
 import select
 import shutil
+import socket
 import ssl
 import threading
 import time
@@ -351,6 +352,27 @@ class Result:
         self.kind, self.url = kind, url
         self.__dict__.update(more)
 
+    reply = None                    # of a file: the open answer, for download() to go on with
+
+    def take(self):
+        reply, self.reply = self.reply, None
+        return reply
+
+    current = None                  # what download() is reading from
+
+    def hang_up(self):
+        """From another thread: end a read that waits for a server gone quiet."""
+        try:
+            self.current.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass                    # nothing is being read
+
+    def close(self):
+        """Not wanted after all."""
+        reply = self.take()
+        if reply:
+            reply.close()
+
 
 def fetch(url, data=None, referer=None, hint=None, cancelled=lambda: False):
     headers = {"Accept-Encoding": "gzip"}
@@ -361,7 +383,8 @@ def fetch(url, data=None, referer=None, hint=None, cancelled=lambda: False):
         if "html" not in (exc.headers.get("Content-Type") or "").lower():
             raise
         resp = exc
-    with resp:
+    kept = False
+    try:
         final = resp.geturl()
         ctype = (resp.headers.get("Content-Type") or "").lower()
         attached = "attachment" in (resp.headers.get("Content-Disposition") or "").lower()
@@ -383,19 +406,32 @@ def fetch(url, data=None, referer=None, hint=None, cancelled=lambda: False):
         size = resp.headers.get("Content-Length") or ""
         if resp.headers.get("Content-Encoding"):
             size = ""
-        return Result("file", final, source=url, data=data, referer=referer,
-                      name=filename_for(resp, hint), size=int(size) if size.isdigit() else 0)
+        # Asking twice can fail: some links and forms work only once.
+        res = Result("file", final, source=url, data=data, referer=referer, reply=resp,
+                     name=filename_for(resp, hint), size=int(size) if size.isdigit() else 0)
+        kept = True
+        return res
+    finally:
+        if not kept:
+            resp.close()
 
 
-def download(res, dest, progress, cancelled=lambda: False, retries=4):
-    """Stream to dest.part, resume after drops, rename only when complete."""
+def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=lambda: 0):
+    """Stream to dest.part, resume after drops, rename only when complete.
+
+    reserved() is how many bytes other downloads are still going to write.
+    """
     part = dest + ".part"
     got = total = 0
     failures = 0
-    etag = None
+    etag, gzipped = None, False
     try:
         with open(part, "wb") as out:
             while True:
+                if got and gzipped:             # the rest would come uncompressed
+                    got = 0
+                    out.seek(0)
+                    out.truncate()
                 headers = {"Accept-Encoding": "identity"}
                 if got:
                     headers["Range"] = "bytes=%d-" % got
@@ -403,7 +439,8 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4):
                         headers["If-Range"] = etag
                 before = got
                 try:
-                    with request(res.source, res.data, headers, res.referer) as resp:
+                    with res.take() or request(res.source, res.data, headers, res.referer) as resp:
+                        res.current = resp
                         if got:
                             span = re.match(r"bytes (\d+)-", resp.headers.get("Content-Range") or "")
                             if resp.status != 206 or not span or int(span.group(1)) != got:
@@ -415,15 +452,18 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4):
                         tag = resp.headers.get("ETag") or ""
                         etag = tag if tag.startswith('"') else None
                         gzipped = (resp.headers.get("Content-Encoding") or "").lower() in ("gzip", "x-gzip")
-                        free = shutil.disk_usage(os.path.dirname(dest)).free
+                        progress(got, total)
+                        free = shutil.disk_usage(os.path.dirname(dest)).free - reserved()
                         if total - got > free - KEEP_FREE:
                             raise FetchError("Not enough free space: needs %s, card has %s."
-                                             % (human(total - got), human(free)))
+                                             % (human(total - got), human(max(0, free))))
                         while True:
                             if cancelled():
                                 raise Cancelled()
                             block = resp.read(CHUNK)
                             if not block:
+                                if cancelled():
+                                    raise Cancelled()
                                 break
                             out.write(block)
                             got += len(block)
@@ -456,6 +496,7 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4):
             os.replace(part + "2", part)
         os.replace(part, dest)
     finally:
+        res.close()
         for leftover in (part, part + "2"):
             if os.path.exists(leftover):
                 os.remove(leftover)
