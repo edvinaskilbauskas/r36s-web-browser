@@ -12,8 +12,13 @@ import 'core-js/actual/structured-clone';
 import 'core-js/actual/atob';
 import 'core-js/actual/btoa';
 import { parseHTML } from 'linkedom';
+import { NEXT, VALUE } from 'linkedom-symbols';
+import { speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
 
 const host = globalThis.__host;
+host.symbols(NEXT, VALUE);
+speedUpParser();
+speedUpClasses(parseHTML('<i></i>').document);
 delete globalThis.__host;
 
 // Keep originals: pages overwrite globals.
@@ -22,7 +27,9 @@ const { JSON, Promise, Map, Set, WeakMap, WeakSet, Error, TypeError, Date, Array
 const G = globalThis;
 const stringify = JSON.stringify, parse = JSON.parse;
 const send = m => host.send(stringify(m));
-const { recv, eval: evaluate, random } = host;
+const { recv, eval: evaluate, random, raw, unpack, keep } = host;
+/** A message from the browser. Compiled code may have come right behind it. */
+const receive = line => { const m = parse(line); if (m.raw) m.code = raw(); return m; };
 const clock = Date.now.bind(Date);
 
 let document, window = G, base = 'about:blank', docURL, cookies = '';
@@ -51,7 +58,7 @@ function askSync(message, timeout = 30000) {
     const left = end - clock();
     const line = left > 0 ? recv(left) : null;
     if (line === null) { waiting.delete(id); return { error: 'timeout' }; }
-    const m = parse(line);
+    const m = receive(line);
     if (m.id === id) { waiting.delete(id); answer = m; } else backlog.push(m);
   }
   return answer;
@@ -322,8 +329,18 @@ let budget = 8e6;               // characters of script per page
 const isScript = n => n && n.nodeType === 1 && n.localName === 'script';
 const runnable = s => { const t = (s.getAttribute('type') || '').trim().toLowerCase(); return t === '' || t === 'module' || /^(text|application)\/(x-)?(java|ecma)script$/.test(t); };
 
-function execute(node, code, name, module) {
-  if ((budget -= code.length) < 0) return log('script budget used up, skipping', name);
+/** What to run for the browser's answer: '' if it came compiled, or else the source, to be kept compiled. */
+function sourceOf(a, message) {
+  if (a.code) {
+    if (unpack(a.code)) return '';
+    a = askSync({ ...message, plain: true });
+    if (a.error) throw new TypeError(a.error);
+  }
+  keep(a.key || '');
+  return a.body;
+}
+function execute(node, code, name, module, length = code.length) {
+  if ((budget -= length) < 0) return log('script budget used up, skipping', name);
   document_current = module ? null : node;
   try {
     const r = evaluate(code, name, module);
@@ -343,7 +360,8 @@ function runScript(node, sync) {
   const url = absolute(src);
   const finish = a => {
     if (a.error || a.status >= 400) { log('script failed', url, a.error || a.status); fire(node, 'error', { bubbles: false }); return; }
-    execute(node, a.body, url, module);
+    if ((a.size ?? a.body.length) <= budget) execute(node, sourceOf(a, message), url, module, a.size);
+    else log('script budget used up, skipping', url);
     fire(node, 'load', { bubbles: false });
   };
   if (!url || !/^https?:/.test(url) || blocked(url)) return void G_setTimeout(() => fire(node, 'error', { bubbles: false }), 0);
@@ -362,10 +380,10 @@ host.resolve = (from, name) => {
   return url;
 };
 host.source = url => {
-  const a = askSync({ t: 'script', url, module: true });
+  const message = { t: 'script', url, module: true }, a = askSync(message);
   if (a.error || a.status >= 400) throw new TypeError('cannot load module ' + url);
-  if ((budget -= a.body.length) < 0) throw new Error('script budget used up');
-  return a.body;
+  if ((budget -= a.size ?? a.body.length) < 0) throw new Error('script budget used up');
+  return sourceOf(a, message);
 };
 
 // ------------------------------------------------------------------ DOM additions
@@ -401,16 +419,16 @@ function submitForm(form, by) {
   else { const u = new URL(action); u.search = body; send({ t: 'nav', url: u.href, user }); }
 }
 
-function patchDom() {
+function patchDom(wide) {        // nothing is measured here: every element is said to be this wide
   const proto = name => window[name] && window[name].prototype;
   const El = proto('HTMLElement'), E = proto('Element'), N = proto('Node'), ET = proto('EventTarget');
   const define = (p, name, d) => { if (p) try { Object.defineProperty(p, name, { configurable: true, ...d }); } catch {} };
   const method = (p, name, f) => define(p, name, { writable: true, value: f });
-  const rect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 640, bottom: 24, width: 640, height: 24, toJSON() { return this; } });
+  const rect = () => ({ x: 0, y: 0, left: 0, top: 0, right: wide, bottom: 24, width: wide, height: 24, toJSON() { return this; } });
   for (const p of [E, proto('HTMLStyleElement'), proto('HTMLLinkElement')]) define(p, 'sheet', { get() { return this.localName === 'style' || this.localName === 'link' ? sheetOf(this) : undefined; } });
   method(E, 'getBoundingClientRect', rect);
   method(E, 'getClientRects', () => [rect()]);
-  for (const [k, v] of [['offsetWidth', 640], ['offsetHeight', 24], ['clientWidth', 640], ['clientHeight', 422], ['scrollWidth', 640], ['scrollHeight', 422], ['offsetTop', 0], ['offsetLeft', 0], ['clientTop', 0], ['clientLeft', 0]])
+  for (const [k, v] of [['offsetWidth', wide], ['offsetHeight', 24], ['clientWidth', wide], ['clientHeight', 422], ['scrollWidth', wide], ['scrollHeight', 422], ['offsetTop', 0], ['offsetLeft', 0], ['clientTop', 0], ['clientLeft', 0]])
     define(E, k, { get: () => v });
   define(E, 'offsetParent', { get() { return this.parentElement; } });
   for (const k of ['scrollTop', 'scrollLeft']) define(E, k, { get: () => 0, set() {} });
@@ -648,8 +666,10 @@ function userInput(node, value, enter) {
 const DROP = new Set(['script', 'template', 'iframe', 'object', 'embed', 'video', 'audio', 'canvas', 'math', 'noscript', 'meta']);
 const VOID = new Set(['br', 'hr', 'img', 'input', 'wbr', 'source', 'area', 'col', 'base', 'link']);
 const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src']);
-const text = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const attr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const NAMES = new Map(), ATTRIBUTES = new Map();     // is it fit for the page we send?
+const goodName = k => { let v = NAMES.get(k); if (v === undefined) NAMES.set(k, v = !DROP.has(k) && /^[a-zA-Z][\w-]*$/.test(k)); return v; };
+const goodAttribute = k => { let v = ATTRIBUTES.get(k); if (v === undefined) ATTRIBUTES.set(k, v = /^[a-zA-Z_][\w:.-]*$/.test(k) && !/^(on|data-t$|data-js)/.test(k)); return v; };
+const CONTROL = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary']);
 
 /** style.sheet and new CSSStyleSheet(): enough for libraries that write CSS from scripts. */
 const sheets = new WeakMap();
@@ -666,36 +686,39 @@ const sheetOf = n => { let s = sheets.get(n); if (!s) { sheets.set(n, s = new Sh
 
 function serialize() {
   const out = []; let size = 0;
-  const style = (css, media) => { css = css.replace(/<\/style/gi, ''); size += css.length; out.push(`<style${media ? ` media="${attr(media)}"` : ''}>`, css, '</style>'); };
+  const style = (css, media) => { css = css.replace(/<\/style/gi, ''); size += css.length; out.push(`<style${media ? ` media="${escapeAttribute(media)}"` : ''}>`, css, '</style>'); };
   const walk = (node, depth) => {
     if (size > 4e6 || depth > 400) return;
-    if (node.nodeType === 3) { const s = text(node.data ?? node.textContent); size += s.length; out.push(s); return; }
-    if (node.nodeType === 11) { for (const c of node.childNodes) walk(c, depth + 1); return; }
-    if (node.nodeType !== 1) return;
+    const type = node.nodeType, inside = c => walk(c, depth + 1);
+    if (type === 3) { const s = escapeText(node.data ?? node.textContent); size += s.length; out.push(s); return; }
+    if (type === 11) { eachChild(node, inside); return; }
+    if (type !== 1) return;
     const name = node.localName;
-    if (DROP.has(name) || !/^[a-zA-Z][\w-]*$/.test(name)) return;
+    if (!goodName(name)) return;
     if (name === 'style') { style(node.textContent + (sheets.has(node) ? sheets.get(node).css() : ''), node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
-    if (/display\s*:\s*none/i.test(node.getAttribute('style') || '')) return;
     if (name === 'dialog' && !node.hasAttribute('open')) return;
-    let s = '<' + name;
-    for (const { name: k } of node.attributes) {
-      const v = node.getAttribute(k) || '';     // linkedom's attribute object lags behind for class
-      if (/^[a-zA-Z_][\w:.-]*$/.test(k) && !/^(on|data-t$|data-js)/.test(k) && (v.length < 400 || LONG.has(k) && v.length < 60000)) s += ` ${k}="${attr(v)}"`;
-    }
-    const control = /^(a|button|input|select|textarea|summary)$/.test(name);
+    let s = '<' + name, gone = false, listens = false;
+    eachAttribute(node, (k, v) => {
+      if (k === 'style') { v = node.getAttribute(k) || ''; if (v && /display\s*:\s*none/i.test(v)) gone = true; }
+      else if (k === 'onclick') listens = true;
+      else if (k === 'role' && /^(button|link|tab|menuitem)$/.test(v)) listens = true;
+      if (goodAttribute(k) && (v.length < 400 || LONG.has(k) && v.length < 60000)) s += ` ${k}="${escapeAttribute(v)}"`;
+    });
+    if (gone) return;
+    const control = CONTROL.has(name);
     // Containers that listen on behalf of what is inside them are not targets.
-    if (control || (clickable.has(node) || node.hasAttribute('onclick') || /^(button|link|tab|menuitem)$/.test(node.getAttribute('role') || '')) &&
+    if (control || (listens || clickable.has(node)) &&
         !node.querySelector('a[href],button,input,select,textarea,[onclick]') && node.textContent.length < 300)
       s += ` data-jsid="${idOf(node)}"` + (control && name !== 'summary' ? '' : ' data-jsclick');
     out.push(s + '>'); size += s.length;
     if (VOID.has(name)) return;
     if (name === 'details' && !node.hasAttribute('open')) { const sum = node.querySelector('summary'); if (sum) walk(sum, depth + 1); }
-    else if (node.shadowRoot) for (const c of node.shadowRoot.childNodes) walk(c, depth + 1);
+    else if (node.shadowRoot) eachChild(node.shadowRoot, inside);
     else if (name === 'slot' && node.getRootNode && node.getRootNode().host) {
       const want = node.getAttribute('name'), kids = [...node.getRootNode().host.childNodes].filter(c => (c.getAttribute ? c.getAttribute('slot') : null) == want);
       for (const c of kids.length ? kids : node.childNodes) walk(c, depth + 1);
-    } else for (const c of node.childNodes) walk(c, depth + 1);
+    } else eachChild(node, inside);
     out.push(`</${name}>`);
   };
   // Style sheets anywhere in the document count, wherever they are.
@@ -754,7 +777,7 @@ function install(o) {
     open: u => { if (u && clock() - gesture < 3000) navigate(u); return null; }, close() {}, print() {}, stop() {}, focus() {}, blur() {},
     scrollTo() {}, scrollBy() {}, scroll() {}, moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
     getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt: () => null }),
-    getComputedStyle: e => { const inl = e && e.style; const base = { display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || base[k] || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
+    getComputedStyle: e => { const inl = e && e.style; const base = { display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', width: 'auto', height: 'auto', boxSizing: 'content-box', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || base[k] || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
     matchMedia: q => ({ matches: /max-width:\s*(\d+)/.test(q) ? G.innerWidth <= +RegExp.$1 : /min-width:\s*(\d+)/.test(q) ? G.innerWidth >= +RegExp.$1 : /prefers-reduced-motion|orientation:\s*landscape/.test(q), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
     crypto: { getRandomValues: a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < b.length; i++) b[i] = random() & 255; return a; },
       randomUUID: () => { const h = () => (random() & 0xffff).toString(16).padStart(4, '0'); return `${h()}${h()}-${h()}-4${h().slice(1)}-a${h().slice(1)}-${h()}${h()}${h()}`; }, subtle: undefined },
@@ -827,7 +850,8 @@ function install(o) {
       if (this.async) ask(m, finish); else finish(askSync(m));
     }
   };
-  patchDom();
+  patchDom(Math.min(640, o.width || 640));
+  speedUpDom(window, document, host.scan);
   G.CSSStyleSheet = Sheet;
 }
 
@@ -932,5 +956,5 @@ function handle(m) {
 }
 host.message = line => {
   // A failure here would otherwise take all of the page's scripts with it.
-  try { handle(parse(line)); } catch (e) { log('internal error:', e); }
+  try { handle(receive(line)); } catch (e) { log('internal error:', e); }
 };

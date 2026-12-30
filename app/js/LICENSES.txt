@@ -1,4 +1,4 @@
-jshost contains QuickJS-ng; dom.js contains the packages below. Built by native/build.sh.
+jshost contains QuickJS-ng; dom.bin contains the packages below. Built by native/build.sh.
 
 === quickjs-ng 0.19.0 (MIT)
 The MIT License (MIT)

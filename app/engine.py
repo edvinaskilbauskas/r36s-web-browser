@@ -5,6 +5,7 @@ it says is trusted here either: this side decides what may be fetched, which
 cookies go along, and which answers a page may read.
 """
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -28,6 +29,7 @@ MAX_REQUESTS = 400              # per page
 STORAGE = {}                    # (kind, origin) -> {key: value}; memory only
 SCRIPTS = {}                    # url -> source, so the next page of a site is faster
 SCRIPTS_MAX = 12 * 1024 * 1024
+WORTH_KEEPING = 10000           # characters; smaller scripts compile fast enough
 SIMPLE_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data", "text/plain")
 FORBIDDEN = {"host", "cookie", "origin", "referer", "content-length", "connection", "user-agent",
              "accept-encoding", "transfer-encoding", "upgrade", "te", "trailer", "keep-alive", "expect", "via"}
@@ -39,6 +41,24 @@ def command():
         return shlex.split(override)
     path = os.path.join(JS_DIR, "jshost-" + platform.machine())
     return [path] if os.path.exists(path) else None
+
+
+def environment():
+    """dom.js, compiled if possible."""
+    ready = os.path.join(JS_DIR, "dom.bin")
+    return ready if os.path.exists(ready) else os.path.join(JS_DIR, "dom.js")
+
+
+def build():
+    """Changes with the engine: compiled scripts only fit the one that made them."""
+    out = []
+    for path in command()[-1:] + [environment()]:
+        try:
+            stat = os.stat(path)
+            out.append("%d %d" % (stat.st_size, stat.st_mtime))
+        except OSError:
+            out.append("?")
+    return " ".join(out)
 
 
 def origin(url):
@@ -86,13 +106,15 @@ class Engine:
         self.logged = 0
         self.seq = 0
         self.finished = 0
+        self.build = build()
+        self.keys = set()               # names of scripts it may send back compiled
         self.jobs = queue.Queue()       # requests of the page
         self.letters = queue.Queue()    # messages to it; on their own, so a click never waits for a download
         self.lock = threading.Lock()
         self.flights, self.early, self.coming = {}, set(), queue.Queue()
         self.flight_lock = threading.Lock()
         self.proc = subprocess.Popen(
-            command() + [os.path.join(JS_DIR, "dom.js")], stdin=subprocess.PIPE,
+            command() + [environment()], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=None, close_fds=True, cwd="/",
             preexec_fn=lambda: os.nice(5))      # the picture stays smooth
         for _ in range(4):
@@ -141,8 +163,10 @@ class Engine:
             except (OSError, ValueError):
                 pass
 
-    def _write(self, message):
-        data = (json.dumps(message) + "\n").encode("utf-8")
+    def _write(self, message, raw=b""):
+        if raw:                                 # follows right after the line; "raw" has to come first
+            message = dict({"raw": len(raw)}, **message)
+        data = (json.dumps(message) + "\n").encode("utf-8") + raw
         with self.lock:
             try:
                 self.proc.stdin.write(data)
@@ -171,7 +195,7 @@ class Engine:
                 answer = {"error": str(getattr(exc, "reason", exc))[:200]}
             answer["id"] = m["id"]
             answer["cookies"] = net.page_cookies(self.url)
-            self._write(answer)
+            self._write(answer, answer.pop("code", b""))
 
     def reader(self):
         out = self.proc.stdout
@@ -181,6 +205,15 @@ class Engine:
                 break
             try:
                 m = json.loads(line.decode("utf-8", "replace"))
+                if m.get("t") == "code":
+                    size = int(m["n"])
+                    code = out.read(size) if 0 < size <= MAX_LINE else b""
+                    if len(code) != size:
+                        break
+                    if m.get("k") in self.keys:
+                        self.keys.discard(m["k"])
+                        cache.save_code(m["k"], self.origin, code)
+                    continue
                 self.receive(m.get("t"), m)
             except Exception as exc:            # malformed on purpose, perhaps
                 print("js: bad message:", type(exc).__name__, exc)
@@ -256,7 +289,20 @@ class Engine:
 
     def script(self, m):
         url = self.check(m["url"])
-        return {"status": 200, "body": self.source(url), "url": url, "headers": {}}
+        body = self.source(url)
+        answer = {"status": 200, "url": url, "headers": {}, "size": len(body)}
+        if len(body) >= WORTH_KEEPING and cache.FOLDER:
+            what = "\n".join((self.build, "module" if m.get("module") else "", url, body))
+            key = hashlib.sha256(what.encode("utf-8", "replace")).hexdigest()
+            code = None if m.get("plain") else cache.load_code(key, self.origin)
+            if code:
+                net.STATS["compiled"] += 1
+                answer["code"] = code
+                return answer
+            self.keys.add(key)
+            answer["key"] = key
+        answer["body"] = body
+        return answer
 
     def source(self, url):
         """Text of a script. Several threads may ask for it; one fetches."""

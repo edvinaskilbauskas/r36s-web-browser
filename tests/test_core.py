@@ -6,6 +6,7 @@ Run: python3 tests/test_core.py
 
 import http.server
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -15,7 +16,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
 import history  # noqa: E402
 import net  # noqa: E402
-from page import Field, Layout, Page, form_request, resolve  # noqa: E402
+from page import Field, Layout, Link, Page, Style, form_request, resolve  # noqa: E402
 
 FAILS = []
 GAME = os.urandom(900000)
@@ -73,6 +74,31 @@ def raises(kind, fn, *args):
     except Exception as exc:
         print("   got", type(exc), exc)
     return False
+
+
+def ours():
+    """The quick parser for what dom.js writes has to agree with HTMLParser."""
+    def shown(source, quick):
+        p = Page("https://a.test/b/", "", js=True)
+        if not quick:
+            p.feed_ours = lambda data: False
+        p.feed(source)
+        p.close()
+        simple = [tuple(vars(x) if isinstance(x, (Field, Link)) else x.key() if isinstance(x, Style) else x for x in i) for i in p.items]
+        return re.sub(" at 0x[0-9a-f]+", "", repr(simple)), p.styled_html(), p.title, p.base, len(p.targets)
+
+    source = """<!DOCTYPE html><html lang="en"><head><title>A &amp;amp; B</title><base href="/c/"><style media="x">a > b{content:"<p>"}</style></head>
+      <body><p class="a > b" id="x">1 &lt; 2 &amp; <a href="?a=1&amp;b=2" data-jsid="1">go &amp;lt; on</a><br>
+      <IMG src="/p.png" alt="say &quot;hi&quot;" data-jsid="2"><img data-src="/late.png?a=1&amp;b=2" data-jsid="9"><img data-lazy_src="/l.png"></p><div hidden=""><b>no</b><div>no</div></div>
+      <svg viewBox="0 0 1 1"><path d="M0"></path></svg><details><summary data-jsid="3" data-jsclick>more</summary></details>
+      <form action="/s"><input name="q" value="" data-jsid="4"><input type="checkbox" checked="" data-jsid="5"><button data-jsid="6">Go</button>
+      <select data-jsid="7"><option value="1">one</option><option selected="">two</option></select><textarea data-jsid="8">a
+b</textarea></form>\u00a0\u2022 end</body></html>"""
+    a, b = shown(source, False), shown(source, True)
+    check("the quick parser agrees with the thorough one", a == b, [x for x in zip(a, b) if x[0] != x[1]])
+    check("and was used", Page("https://a.test/", "", js=True).feed_ours(source))
+    for odd in ("<p>1 < 2</p>", "<p a='1'>x", "<!-- <a> -->", "<style>a{}", "<p", "<a b=\"<c>"):
+        check("not for %s" % odd, not Page("https://a.test/", "", js=True).feed_ours(odd))
 
 
 def main():
@@ -146,6 +172,7 @@ def main():
         check("zip cannot escape its folder", sorted(os.path.relpath(d, out) for d in done) ==
               ["disc/game.cue", "evil.gb"] and not os.path.exists(os.path.join(tmp, "evil.gb")), done)
         check("unzip never overwrites", raises(net.FetchError, net.unzip, archive, out))
+    ours()
     with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
         path = os.path.join(tmp, "history.json")
         past = history.History(path)

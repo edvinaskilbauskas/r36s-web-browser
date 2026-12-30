@@ -18,7 +18,7 @@ NOTES="$(awk -v v="## $VERSION" '$0 == v { on = 1; next } /^## / { on = 0 } on' 
 [ -n "$NOTES" ] || die "CHANGELOG.md says nothing about $VERSION"
 
 # The helpers are not in git, so make sure they match the source code.
-for f in app/js/dom.js app/js/jshost-aarch64 app/render/pagehost-aarch64; do
+for f in app/js/dom.bin app/js/jshost-aarch64 app/render/pagehost-aarch64; do
   if [ ! -f "$f" ] || [ -n "$(find native -type f -newer "$f" -print -quit)" ]; then
     native/build.sh
     break

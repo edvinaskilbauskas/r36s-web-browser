@@ -158,7 +158,9 @@ def main():
     odd = ["", "<", "<table><tr><td><div><td></table></div>", "<svg><use href=#a></svg>", "<select><option>", "<svg viewBox='0 0 0 0'>",
            "<div>" * 3000, "<p style='width:1e30px;height:-5px;border:9999999px solid'>x", "\0\1\2", "<style>*{display:grid;transform:scale(1e9)}",
            "<style>@import 'a.css';@import url(//;}{{{", "<ul>" * 200 + "<li>x", "&#x110000;&#0;\udcff", "<img src=blue.png width=100000 height=100000>",
-           "<div style='background:repeating-linear-gradient(red,blue 0px)'>x", "<table>" * 100 + "x", "<svg width=9999999 height=9999999><rect width=1 height=1></svg>"]
+           "<div style='background:repeating-linear-gradient(red,blue 0px)'>x", "<table>" * 100 + "x", "<svg width=9999999 height=9999999><rect width=1 height=1></svg>",
+           "<div style='width:0;overflow-wrap:break-word'>a <span style='margin-left:5px'>"
+           "<i style='display:inline-block;width:9px;height:9px'></i>never fits</span></div>"]
     for i, html in enumerate(odd):
         try:
             one = Shown(here, html)
@@ -183,6 +185,16 @@ def main():
         return until()
     app.go("about:home")
     check("the app shows it", spin(lambda: app.layout.ready and app.painter.complete(0)) and not app.plain)
+    told, tell = [], styled.Painter.set_field
+    styled.Painter.set_field = lambda self, f, page: told.append(f.name) or tell(self, f, page)
+    page = Page("https://a.test/", """<form><input name=text value=a><input type=submit name=go title=Search value=Go><button name=b title=Menu>Go</button>
+        <input type=checkbox name=c value=1 checked><input type=radio name=r value=2><input name=typed value=b></form>""", js=True)
+    app.view = browser.Visit("https://a.test/")
+    app.view.page = page
+    next(t for t in page.targets if t.name == "typed").value = "reader's"
+    app.painter.load(page, 9, True)
+    check("only what the reader changed is sent again", spin(lambda: app.layout.page is page) and told == ["typed"], told)
+    styled.Painter.set_field = tell
     app.painter.proc.kill()
     check("a crash falls back to the simple page", spin(lambda: app.painter is None) and app.plain and app.layout.targets)
     app.stop_painter()

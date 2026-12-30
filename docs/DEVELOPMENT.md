@@ -37,7 +37,7 @@ flowchart LR
     B --> P["page.py<br>simple text pages"]
     B --> U["update.py<br>online updates"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
-    E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.js"]
+    E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.bin"]
     S <-->|pipe| R["pagehost (sandboxed)<br>litehtml + FreeType"]
 ```
 
@@ -61,7 +61,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_render.py` | CSS layout and painting, the sandbox |
 | `test_ui.py` | the whole app, driven with gamepad events; `--simple` for the text view |
 | `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
-| `test_speed.py` | kept connections, files kept on the card, order of the pictures |
+| `test_speed.py` | kept connections, files and compiled scripts kept on the card, order of the pictures |
 | `test_install.sh` | the installers, against a made-up card |
 
 They use local servers only, never the internet.

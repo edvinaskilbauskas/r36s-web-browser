@@ -60,7 +60,7 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
 
 
 # What a page cost, for the log: connections opened, requests, answers from the card.
-STATS = {"opened": 0, "requests": 0, "kept": 0, "bytes": 0}
+STATS = {"opened": 0, "requests": 0, "kept": 0, "compiled": 0, "bytes": 0}
 
 
 class _Response(http.client.HTTPResponse):

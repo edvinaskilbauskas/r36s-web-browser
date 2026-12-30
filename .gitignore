@@ -1,7 +1,7 @@
 # built by native/build.sh and scripts/package.sh
 /build/
 /dist/
-/app/js/dom.js
+/app/js/dom.bin
 /app/js/jshost-*
 /app/render/pagehost-*
 

@@ -4,6 +4,7 @@ No SDL in here, so it can be tested on any machine. Python 3.7 compatible,
 because older ArkOS images ship 3.7.
 """
 
+import functools
 import html
 import re
 import urllib.parse
@@ -91,6 +92,7 @@ def clean_url(url):
                                     parts.fragment))
 
 
+@functools.lru_cache(4000)              # scripts send the same page again and again
 def resolve(base, href):
     """Absolute http(s)/about URL for a link, or None if we cannot follow it."""
     try:
@@ -111,6 +113,16 @@ def resolve(base, href):
         return None
 
 
+# What dom.js writes: values in double quotes, and no loose < anywhere.
+TAG = re.compile(r'''<(?:/([a-zA-Z][\w-]*)|([a-zA-Z][\w-]*)((?: [\w:.-]+(?:="[^"]*")?)*))>''', re.A)
+DOCTYPE = "<!DOCTYPE html>"
+ATTRIBUTE = re.compile(r''' ([\w:.-]+)(?:="([^"]*)")?''', re.A)
+
+
+def plain(text):
+    return text.replace("&lt;", "<").replace("&quot;", '"').replace("&amp;", "&") if "&" in text else text
+
+
 class Page(HTMLParser):
     """Parses into self.items: tuples whose first element is the kind.
 
@@ -123,7 +135,8 @@ class Page(HTMLParser):
         self.scripts = scripts  # they will run, so <noscript> does not apply
         self.html = ""
         self.targets = []       # every Link and Field, in reading order
-        self._marks = []        # (line, column, tag, text to insert) for styled_html
+        self._marks = []        # (position, tag, text to insert) for styled_html
+        self._at = None         # position of the current tag, if feed_ours() is at work
         self.url = self.base = url
         self.title = ""
         self.items = []
@@ -150,8 +163,52 @@ class Page(HTMLParser):
         self.title = SPACE.sub(" ", self.title).strip()
 
     def feed(self, data):
+        fresh = not self.html
         self.html += data
-        HTMLParser.feed(self, data)
+        if not (self.js and fresh and self.feed_ours(data)):
+            HTMLParser.feed(self, data)
+
+    def feed_ours(self, data):
+        """Much faster than HTMLParser, for what dom.js wrote. False if it did not."""
+        done = len(DOCTYPE) if data.startswith(DOCTYPE) else 0
+        tokens, sheet = [], 0
+        for m in TAG.finditer(data, done):
+            at = m.start()
+            if at < sheet:                      # inside <style>
+                continue
+            if at > done:
+                tokens.append((done, data[done:at], None, None))
+                if data.find("<", done, at) >= 0:
+                    return False
+            end, tag, attrs = m.groups()
+            done = m.end()
+            if end:
+                tokens.append((at, None, end.lower(), None))
+            elif tag == "style":
+                sheet = done = data.find("</style>", done) + 8
+                if done < 8:
+                    return False
+            else:
+                tokens.append((at, None, tag.lower(), attrs))
+        if data.find("<", done) >= 0:
+            return False
+        if done < len(data):
+            tokens.append((done, data[done:], None, None))
+        start, end, words = self.handle_starttag, self.handle_endtag, self.handle_data
+        for self._at, text, tag, attrs in tokens:
+            if text is not None:
+                if not self._skip:
+                    words(plain(text))
+            elif attrs is None:
+                end(tag)
+            elif self._skip and tag != self._skip[0]:
+                pass
+            elif attrs:
+                start(tag, [(k.lower(), plain(v)) for k, v in ATTRIBUTE.findall(attrs)])
+            else:
+                start(tag, ())
+        self._at = None
+        return True
 
     def styled_html(self):
         """The source, with data-t="n" on whatever self.targets[n] stands for."""
@@ -160,8 +217,10 @@ class Page(HTMLParser):
             starts.append(at + 1)
             at = self.html.find("\n", at + 1)
         out, done = [], 0
-        for line, column, tag, extra in self._marks:
-            at = starts[line - 1] + column + 1 + len(tag)
+        for at, tag, extra in self._marks:
+            if isinstance(at, tuple):           # line and column
+                at = starts[at[0] - 1] + at[1]
+            at += 1 + len(tag)
             if at < done or self.html[at - len(tag):at].lower() != tag:
                 continue
             out += [self.html[done:at], extra]
@@ -169,8 +228,12 @@ class Page(HTMLParser):
         return "".join(out) + self.html[done:]
 
     # -- helpers
+    def _insert(self, tag, extra):
+        """Add this to the current tag in styled_html()."""
+        self._marks.append((self.getpos() if self._at is None else self._at, tag, extra))
+
     def _target(self, tag, target):
-        self._marks.append(self.getpos() + (tag, ' data-t="%d"' % len(self.targets)))
+        self._insert(tag, ' data-t="%d"' % len(self.targets))
         self.targets.append(target)
         return target
 
@@ -388,7 +451,7 @@ class Page(HTMLParser):
         if not src or src.startswith("data:"):
             src = a.get("data-src") or a.get("data-lazy_src") or a.get("data-original") or ""
             if src:
-                self._marks.append(self.getpos() + ("img", ' src="%s"' % html.escape(src)))
+                self._insert("img", ' src="%s"' % html.escape(src))
         url = resolve(self.base, src) if src else None
 
         def number(name):

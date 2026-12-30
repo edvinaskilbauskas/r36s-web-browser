@@ -1,6 +1,105 @@
---- a/src/css_properties.cpp	2026-12-30 16:30:11.604253746 +0200
-+++ b/src/css_properties.cpp	2026-12-30 16:30:30.568130932 +0200
-@@ -63,6 +63,21 @@
+diff --git a/include/litehtml/css_properties.h b/include/litehtml/css_properties.h
+index 1a54ba8..a9b2124 100644
+--- a/include/litehtml/css_properties.h
++++ b/include/litehtml/css_properties.h
+@@ -43,6 +43,7 @@ namespace litehtml
+         css_direction    m_direction   = css_direction_ltr;
+         text_align       m_text_align    = text_align_start;
+         text_overflow    m_text_overflow = text_overflow_clip;
++        bool             m_unrolled    = false; // dArkOS browser: overflow-y was auto or scroll
+         overflow         m_overflow_x  = overflow_visible;
+         overflow         m_overflow_y  = overflow_visible;
+         white_space      m_white_space   = white_space_normal;
+@@ -183,6 +184,7 @@ namespace litehtml
+         void      snap_border_width(css_length& width, const std::shared_ptr<document>& doc);
+ 
+       public:
++        bool is_unrolled() const { return m_unrolled; }
+         void compute(const html_tag* el, const std::shared_ptr<document>& doc);
+ 
+         std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
+diff --git a/include/litehtml/css_selector.h b/include/litehtml/css_selector.h
+index ce1604a..1509e70 100644
+--- a/include/litehtml/css_selector.h
++++ b/include/litehtml/css_selector.h
+@@ -1,7 +1,9 @@
+ #ifndef LITEHTML_CSS_SELECTOR_H
+ #define LITEHTML_CSS_SELECTOR_H
+ 
++#include <cstdint>
+ #include <utility>
++#include <vector>
+ 
+ #include "string_id.h"
+ #include "css_tokenizer.h"
+@@ -136,6 +138,28 @@ namespace litehtml
+     class html_tag;
+     class css_layer;
+ 
++    // r36s-web-browser: which names occur among an element's ancestors. It can say yes by mistake but never no,
++    // so most selectors like ".menu .item" are ruled out without walking up the tree.
++    struct name_filter
++    {
++        std::uint64_t bits[8] = {};
++
++        static unsigned slot(string_id name)
++        {
++            return (static_cast<unsigned>(name) * 2654435761u) >> 23u;
++        }
++        void add(string_id name)
++        {
++            const unsigned n  = slot(name);
++            bits[n / 64u]    |= std::uint64_t(1) << (n % 64u);
++        }
++        bool may_have(string_id name) const
++        {
++            const unsigned n = slot(name);
++            return (bits[n / 64u] >> (n % 64u)) & 1u;
++        }
++    };
++
+     // <subclass-selector> | <pseudo-element-selector>
+     // = <id-selector> | <class-selector> | <attribute-selector> | <pseudo-class-selector> | <pseudo-element-selector>
+     struct css_attribute_selector
+@@ -208,6 +232,9 @@ namespace litehtml
+         // Cascade layer the rule belongs to; nullptr for rules that were not parsed from a stylesheet with
+         // layers (such rules are treated as unlayered).
+         css_layer* m_layer = nullptr;
++        // r36s-web-browser: ids, classes and tags that some ancestor of a matching element must have.
++        // Filled in by selector_lookup::build().
++        std::vector<string_id> m_ancestor_names;
+ 
+         bool parse(const std::string& text, document_mode mode);
+         void calc_specificity();
+diff --git a/include/litehtml/element.h b/include/litehtml/element.h
+index 62f6a29..a24dd2a 100644
+--- a/include/litehtml/element.h
++++ b/include/litehtml/element.h
+@@ -62,6 +62,7 @@ namespace litehtml
+         virtual ~element() = default;
+ 
+         const css_properties& css() const;
++        const std::vector<std::weak_ptr<render_item>>& renders() const { return m_renders; }
+         css_properties&       css();
+ 
+         bool in_normal_flow() const;
+diff --git a/include/litehtml/html_tag.h b/include/litehtml/html_tag.h
+index bd4ea95..f6bba7e 100644
+--- a/include/litehtml/html_tag.h
++++ b/include/litehtml/html_tag.h
+@@ -28,6 +28,7 @@ namespace litehtml
+         string_id              m_id  = empty_id;
+         string_vector          m_str_classes;
+         std::vector<string_id> m_classes;
++        name_filter            m_ancestors; // r36s-web-browser: see apply_stylesheet
+         style                  m_style;
+         // Declarations produced by presentational attributes (width/height, size, rows/cols, ...).
+         // They are kept apart from m_style so refresh_styles() can re-apply them with the same
+diff --git a/src/css_properties.cpp b/src/css_properties.cpp
+index f0cf112..5f41f4e 100644
+--- a/src/css_properties.cpp
++++ b/src/css_properties.cpp
+@@ -63,6 +63,21 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      };
      m_overflow_x = compute_overflow(overflow_x, overflow_y);
      m_overflow_y = compute_overflow(overflow_y, overflow_x);
@@ -22,7 +121,7 @@
      m_text_align =
          static_cast<text_align>(el->get_property<int>(_text_align_, true, text_align_start, offset(m_text_align)));
      m_text_overflow = static_cast<text_overflow>(
-@@ -282,6 +297,11 @@
+@@ -282,6 +297,11 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_css_max_height = el->get_property<css_length>(_max_height_, false, none, offset(m_css_max_height));
  
      doc->cvt_units(m_css_width, m_font_metrics, 0_px);
@@ -34,9 +133,11 @@
      doc->cvt_units(m_css_height, m_font_metrics, 0_px);
  
      doc->cvt_units(m_css_min_width, m_font_metrics, 0_px);
---- a/src/element.cpp	2026-12-30 16:30:11.609933217 +0200
-+++ b/src/element.cpp	2026-12-30 16:30:23.797597389 +0200
-@@ -1134,7 +1134,7 @@
+diff --git a/src/element.cpp b/src/element.cpp
+index dad12a7..e63f21f 100644
+--- a/src/element.cpp
++++ b/src/element.cpp
+@@ -1134,7 +1134,7 @@ namespace litehtml
             m_css->get_display() == display_table_caption || is_root() || m_css->get_float() != float_none ||
             m_css->get_position() == element_position_absolute || m_css->get_position() == element_position_fixed ||
             (is_block_box() &&
@@ -45,31 +146,121 @@
          {
              return true;
          }
---- a/include/litehtml/css_properties.h	2026-12-30 16:30:11.600616497 +0200
-+++ b/include/litehtml/css_properties.h	2026-12-30 16:30:30.567782365 +0200
-@@ -43,6 +43,7 @@
-         css_direction    m_direction   = css_direction_ltr;
-         text_align       m_text_align    = text_align_start;
-         text_overflow    m_text_overflow = text_overflow_clip;
-+        bool             m_unrolled    = false; // dArkOS browser: overflow-y was auto or scroll
-         overflow         m_overflow_x  = overflow_visible;
-         overflow         m_overflow_y  = overflow_visible;
-         white_space      m_white_space   = white_space_normal;
-@@ -183,6 +184,7 @@
-         void      snap_border_width(css_length& width, const std::shared_ptr<document>& doc);
+diff --git a/src/html_tag.cpp b/src/html_tag.cpp
+index 24b701e..4df2e37 100644
+--- a/src/html_tag.cpp
++++ b/src/html_tag.cpp
+@@ -224,6 +224,25 @@ namespace litehtml
  
-       public:
-+        bool is_unrolled() const { return m_unrolled; }
-         void compute(const html_tag* el, const std::shared_ptr<document>& doc);
+     void litehtml::html_tag::apply_stylesheet(const litehtml::css& stylesheet)
+     {
++        if(const element::ptr up = parent())
++        {
++            if(const auto* tag = dynamic_cast<const html_tag*>(up.get()))
++            {
++                m_ancestors = tag->m_ancestors;
++                m_ancestors.add(tag->m_tag);
++                if(tag->m_id != empty_id)
++                {
++                    m_ancestors.add(tag->m_id);
++                }
++                for(const string_id cls : tag->m_classes)
++                {
++                    m_ancestors.add(cls);
++                }
++            } else
++            {
++                std::fill(std::begin(m_ancestors.bits), std::end(m_ancestors.bits), ~std::uint64_t(0));
++            }
++        }
+         const auto apply_selection_selector = [this](const css_selector::ptr& sel) {
+             bool matched = false;
+             if(sel->is_media_valid())
+@@ -234,6 +253,13 @@ namespace litehtml
+         };
  
-         std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
---- a/include/litehtml/element.h	2026-12-30 16:30:11.602329862 +0200
-+++ b/include/litehtml/element.h	2026-12-30 16:30:11.650196989 +0200
-@@ -62,6 +62,7 @@
-         virtual ~element() = default;
+         const auto apply_selector = [this](const css_selector::ptr& sel) {
++            for(const string_id name : sel->m_ancestor_names)
++            {
++                if(!m_ancestors.may_have(name))
++                {
++                    return;
++                }
++            }
+             uint32_t apply = select(*sel, false);
  
-         const css_properties& css() const;
-+        const std::vector<std::weak_ptr<render_item>>& renders() const { return m_renders; }
-         css_properties&       css();
+             if(apply != select_no_match)
+diff --git a/src/render_inline_context.cpp b/src/render_inline_context.cpp
+index dc79d14..9195139 100644
+--- a/src/render_inline_context.cpp
++++ b/src/render_inline_context.cpp
+@@ -687,7 +687,10 @@ void litehtml::render_item_inline_context::place_inline(line_box_item item, cons
+                                 return;
+                             }
  
-         bool in_normal_flow() const;
+-                            size_t cp_idx = 0;
++                            // A new line may hold the start of an inline box, and so not be empty. It has to
++                            // take a character anyway: the next line would have no more room.
++                            bool   new_line = false;
++                            size_t cp_idx   = 0;
+                             while(cp_idx < total_cps)
+                             {
+                                 const pixel_t avail      = m_line_boxes.back().available_width();
+@@ -703,7 +706,7 @@ void litehtml::render_item_inline_context::place_inline(line_box_item item, cons
+                                     slice_w = rem_w;
+                                 } else
+                                 {
+-                                    size_t lo = line_empty ? 1 : 0;
++                                    size_t lo = line_empty || new_line ? 1 : 0;
+                                     size_t hi = rem_cps;
+                                     while(lo < hi)
+                                     {
+@@ -721,6 +724,7 @@ void litehtml::render_item_inline_context::place_inline(line_box_item item, cons
+                                     if(take == 0)
+                                     {
+                                         new_box(make_probe(cp_idx), self_size, fmt_ctx);
++                                        new_line = true;
+                                         continue;
+                                     }
+                                     slice_w = measure_slice(cp_idx, take);
+@@ -741,6 +745,7 @@ void litehtml::render_item_inline_context::place_inline(line_box_item item, cons
+                                 if(cp_idx < total_cps)
+                                 {
+                                     new_box(make_probe(cp_idx), self_size, fmt_ctx);
++                                    new_line = true;
+                                 }
+                             }
+ 
+diff --git a/src/stylesheet.cpp b/src/stylesheet.cpp
+index 3873c64..607dba8 100644
+--- a/src/stylesheet.cpp
++++ b/src/stylesheet.cpp
+@@ -725,6 +725,28 @@ namespace litehtml
+         for(std::uint32_t index = 0; index < static_cast<std::uint32_t>(selectors.size()); ++index)
+         {
+             const css_selector& selector = *selectors[index];
++            auto&               names    = selectors[index]->m_ancestor_names;
++            names.clear();
++            for(const css_selector* part = &selector; part->m_left; part = part->m_left.get())
++            {
++                // What stands left of + and ~ is a sibling, but whatever is left of that is an ancestor again.
++                if(part->m_combinator != combinator_descendant && part->m_combinator != combinator_child)
++                {
++                    continue;
++                }
++                const css_element_selector& ancestor = part->m_left->m_right;
++                if(ancestor.m_tag != star_id)
++                {
++                    names.push_back(ancestor.m_tag);
++                }
++                for(const auto& attr : ancestor.m_attrs)
++                {
++                    if(attr.type == select_class || attr.type == select_id)
++                    {
++                        names.push_back(attr.name);
++                    }
++                }
++            }
+             if(has_selection_pseudo_element(selector.m_right))
+             {
+                 // Universal ::selection rules are collected by the document once; only the scoped ones are kept

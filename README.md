@@ -35,7 +35,7 @@
   unpacked, and broken connections resume.
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
-- **Light.** A 5 MB download, built for 1 GB of memory. Long pages are painted as you scroll,
+- **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
   and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.
 - **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies

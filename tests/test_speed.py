@@ -246,6 +246,59 @@ def pictures(base, screen):
           not [t for t in threading.enumerate() if getattr(t, "_target", None) == painter.fetcher])
 
 
+def compiled(base):
+    """Large scripts are kept as the engine compiled them, for one site only."""
+    folder, cache.FOLDER = cache.FOLDER, os.path.join(TMP, "compiled")
+    texts = {}
+    real, engine.Engine.source = engine.Engine.source, lambda self, url: texts[url]
+    pad = "function unused%d() { return 'x'.repeat(%d); }\n"
+    texts[base + "/big.js"] = "".join(pad % (n, n) for n in range(400)) + "var big = 1; document.title = 'big ' + unused7().length + unused7.toString().length;"
+    texts[base + "/mod.js"] = "".join(pad % (n, n) for n in range(400)) + "import { b } from '/dep.js'; document.body.id = 'mod' + b + import.meta.url.slice(-7);"
+    texts[base + "/dep.js"] = "".join(pad % (n, n) for n in range(400)) + "export const b = 5;"
+    texts[base + "/bad.js"] = "syntax error here " * 1000
+
+    def visit(site=base):
+        before, titles = net.STATS["compiled"], []
+        eng = engine.Engine(site + "/", """<body><script src="%s/big.js"></script><script src="%s/bad.js"></script>
+            <script type=module src="%s/mod.js"></script><p>x</p></body>""" % (base, base, base))
+        end = time.time() + 10 * SLOW
+        while time.time() < end and not any("mod5/mod.js" in t for t in titles):
+            try:
+                kind, m = eng.events.get(timeout=0.1)
+            except engine.queue.Empty:
+                continue
+            if kind == "dom":
+                titles.append(m.title + " " + m.html)
+        time.sleep(0.2 * SLOW)                  # what it compiled arrives
+        eng.stop()
+        return titles[-1][:9] if titles else "", any("mod5/mod.js" in t for t in titles), net.STATS["compiled"] - before
+
+    try:
+        first, second = visit(), visit()
+        check("scripts run, and next time from their compiled form", first[0].startswith("big 7") and first[1:] == (True, 0)
+              and second == (first[0], True, 3), (first, second))
+        kept = cache._files()
+        check("a broken script is not kept", len(kept) == 3, len(kept))
+        other = visit(base.replace("127.0.0.1", "localhost"))
+        check("another site does not get them", other[2] == 0, other)
+        for _, _, path in kept:                 # intact for the card, nonsense for the engine
+            cache._save(path, {}, zlib.compress(b"nonsense" * 50))
+        third = visit()
+        check("unusable copies: the source is used", third[:2] == first[:2] and third[2] == 3, third)
+        for _, _, path in cache._files():
+            with open(path, "r+b") as fh:
+                fh.seek(-20, 2)
+                fh.write(b"\0" * 20)
+        check("damaged copies are not handed over", visit()[1:] == (True, 0))
+        texts[base + "/big.js"] += "document.title += '!'"
+        changed = visit()
+        check("a changed script is compiled again", changed[1:] == (True, 2), changed)
+        cache.FOLDER = None
+        check("nothing is kept when that is off", visit()[1:] == (True, 0))
+    finally:
+        cache.FOLDER, engine.Engine.source = folder, real
+
+
 def clicks():
     """A click must reach the page while all its requests are still waiting."""
     hold, got = threading.Event(), []
@@ -253,7 +306,7 @@ def clicks():
     eng.alive, eng.jobs, eng.letters, eng.seq = True, engine.queue.Queue(), engine.queue.Queue(), 0
     eng.url = "http://a.test/"
     eng.fetch = lambda m: hold.wait(5) and {}
-    eng._write = got.append
+    eng._write = lambda message, raw=b"": got.append(message)
     for f in [eng.worker] * 4 + [eng.writer]:
         threading.Thread(target=f, daemon=True).start()
     for n in range(8):
@@ -274,6 +327,7 @@ def main():
     connections(base)
     certificates()
     files(base)
+    compiled(base)
     clicks()
     pictures(base, sdl.Screen("test", os.path.join(styled.HERE, "fonts"), True))
     httpd.shutdown()

@@ -2,7 +2,7 @@
 #
 # Builds the two native helpers and the script environment into app/:
 #
-#   app/js/dom.js             the DOM and browser APIs, bundled
+#   app/js/dom.bin            the DOM and browser APIs, bundled and compiled
 #   app/js/jshost-ARCH        runs a page's JavaScript (QuickJS-ng)
 #   app/render/pagehost-ARCH  lays out and paints pages (litehtml, FreeType)
 #
@@ -51,12 +51,13 @@ if [ ! -d "freetype-$FREETYPE" ]; then
   fetch "https://github.com/freetype/freetype/archive/refs/tags/$FREETYPE.tar.gz" "$FREETYPE_SHA" freetype.tar.gz
   tar xzf freetype.tar.gz
 fi
-if [ ! -d litehtml ]; then
+if ! cmp -s "$SRC/pagehost/litehtml.patch" litehtml.applied; then
   rm -rf litehtml.new && git init -q litehtml.new
   git -C litehtml.new fetch -q --depth 1 https://github.com/litehtml/litehtml.git "$LITEHTML"
   git -C litehtml.new checkout -q FETCH_HEAD
   git -C litehtml.new apply "$SRC/pagehost/litehtml.patch"
-  mv litehtml.new litehtml
+  rm -rf litehtml && mv litehtml.new litehtml
+  cp "$SRC/pagehost/litehtml.patch" litehtml.applied
 fi
 
 echo "== dom.js"
@@ -68,7 +69,12 @@ cp "$SRC/jshost/package.json" "$SRC/jshost/package-lock.json" dom/
 echo "module.exports = { createCanvas: (width, height) => ({ width, height, getContext: () => null, toDataURL: () => 'data:,' }) };" > dom/no-canvas.js
 (cd dom && NODE_PATH="$WORK/dom/node_modules" node node_modules/esbuild/bin/esbuild "$SRC/jshost/dom.js" \
   --bundle --minify-whitespace --minify-syntax --format=iife --target=es2022 --alias:canvas=./no-canvas.js \
-  --legal-comments=eof --log-level=warning --outfile="$APP/js/dom.js")
+  --alias:linkedom-symbols=./node_modules/linkedom/esm/shared/symbols.js --alias:html-tokenizer=./node_modules/htmlparser2/dist/esm/Tokenizer.js \
+  --legal-comments=eof --log-level=warning --outfile="$WORK/dom.js")
+
+# The console loads it compiled. Any CPU can do that, so use this one.
+"$ZIG" cc -O1 -g0 -fno-sanitize=undefined -DNDEBUG -D_GNU_SOURCE -Iquickjs -o jshost-here "$SRC/jshost/host.c" quickjs/quickjs-amalgam.c -lm -lpthread
+./jshost-here --compile dom.js "$APP/js/dom.bin"
 
 # Only the parts of FreeType that TrueType and OpenType files need.
 mkdir -p conf/freetype/config
@@ -83,7 +89,7 @@ FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
 FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )
 H
 
-export ZIG WORK LH="$WORK/litehtml" FT="$WORK/freetype-$FREETYPE"
+export ZIG WORK SINGLE="$SRC/pagehost/single.h" LH="$WORK/litehtml" FT="$WORK/freetype-$FREETYPE"
 for ARCH in "${ARCHS[@]}"; do
   case "$ARCH" in
     aarch64) CPU=cortex_a35 ;;
@@ -106,11 +112,11 @@ for ARCH in "${ARCHS[@]}"; do
       xargs -0 -P "$JOBS" -I{} sh -c \
       '"$ZIG" cc $FLAGS $SPLIT -DFT2_BUILD_LIBRARY -I"$WORK/conf" -I"$FT/include" -c "$1" -o "$OUT/f_$(basename "$1").o"' _ {}
     printf '%s\0' "$LH"/src/*.cpp | xargs -0 -P "$JOBS" -I{} sh -c \
-      '"$ZIG" c++ $FLAGS $SPLIT -std=c++17 -I"$LH/include" -I"$LH/include/litehtml" -I"$LH/src/gumbo/src" -c "$1" -o "$OUT/l_$(basename "$1").o"' _ {}
+      '"$ZIG" c++ $FLAGS $SPLIT -std=c++17 -include "$SINGLE" -I"$LH/include" -I"$LH/include/litehtml" -I"$LH/src/gumbo/src" -c "$1" -o "$OUT/l_$(basename "$1").o"' _ {}
   }
   # shellcheck disable=SC2086
-  "$ZIG" c++ $FLAGS -s -std=c++17 -Wall -Wextra -Wno-unused-parameter \
+  "$ZIG" c++ $FLAGS -s -std=c++17 -include "$SINGLE" -Wall -Wextra -Wno-unused-parameter \
     -isystem "$LH/include" -isystem "$LH/include/litehtml" -isystem "$LH/containers/cairo/nanosvg" -isystem "$FT/include" \
     -Wl,--gc-sections -o "$APP/render/pagehost-$ARCH" "$SRC/pagehost/pagehost.cpp" "$OUT"/*.o
 done
-ls -l "$APP"/js/{dom.js,jshost-*} "$APP"/render/pagehost-*
+ls -l "$APP"/js/{dom.bin,jshost-*} "$APP"/render/pagehost-*

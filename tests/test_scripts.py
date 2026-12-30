@@ -195,6 +195,30 @@ def main():
     check("but not what is of no use to it", "i.png" not in out and "<script" not in out, out)
     look.eng.stop()
 
+    # Quick ways to find elements against linkedom's own: ":empty" is something only that knows.
+    pick = Tab(there + "/", """<p id=o></p><div id=box></div><script>
+      let seed = 7; const r = n => (seed = (seed * 1103515245 + 12345) % 2147483648, (seed >> 8) % n), of = a => a[r(a.length)];
+      const tags = ['div', 'span', 'a', 'ul', 'template', 'svg', 'p'], words = ['a', 'b', 'c', 'a-b', 'ab'];
+      const grow = d => { let s = ''; for (let i = r(4) + 1; i--;) { const t = of(tags);
+        s += `<${t}${r(2) ? ` class="${of(words)} ${of(words)}"` : ''}${r(4) ? '' : ` id=${of(words)}`}${r(3) ? '' : ` data-x="${of(words)}"`}${r(5) ? '' : ' title=""'}>${d ? grow(d - 1) : 'x'}</${t}>`; } return s; };
+      const part = () => { let s = of(['', '', '*', ...tags]); for (let i = r(3); i--;) s += of(['.' + of(words), '#' + of(words), '[data-x]', `[data-x="${of(words)}"]`, `[data-x^=${of(words)}]`, `[data-x$='${of(words)}']`, `[class*="${of(words)}"]`, `[class~=${of(words)}]`, '[title]']); return s || '.a'; };
+      const rule = () => { let s = part(); for (let i = r(3); i--;) s += of([' ', ' > ', '>', ', ']) + part(); return s; };
+      const same = (x, y) => x.length === y.length && [...x].every((n, i) => n === y[i]), wrong = []; let hits = 0;
+      for (let turn = 0; turn < 12; turn++) {
+        box.innerHTML = grow(4);
+        for (const n of [...box.querySelectorAll('span')].slice(0, 5)) r(2) ? n.classList.add(of(words)) : r(2) ? n.className = of(words) : n.remove();
+        const loose = document.createElement('div'); loose.innerHTML = grow(2);
+        for (const root of [document, box, loose, box.firstElementChild || box]) for (let i = 0; i < 12; i++) {
+          const s = rule(), slow = s + ',zz:empty', all = root.querySelectorAll(s); hits += all.length;
+          if (!same(all, root.querySelectorAll(slow)) || root.querySelector(s) !== root.querySelector(slow)) wrong.push('all ' + s);
+          for (const n of [...root.querySelectorAll('*')].slice(0, 4)) if (n.matches(s) !== n.matches(slow) || n.closest(s) !== n.closest(slow)) wrong.push('one ' + s);
+        }
+        for (const w of words) if (document.getElementById(w) !== document.querySelector('#' + w + ',zz:empty') || !same(box.getElementsByClassName(w), box.querySelectorAll('.' + w + ',zz:empty'))) wrong.push('get ' + w);
+      }
+      o.textContent = `hits ${hits > 500} wrong ${wrong.length} ${wrong.slice(0, 5)}`;</script>""")
+    check("elements are found as before", "hits true wrong 0" in pick.text(), pick.text())
+    pick.eng.stop()
+
     # The rules hold even if a page took over the engine process completely.
     eng = other.eng
     eng.url, eng.origin = "https://site.test/", "https://site.test"

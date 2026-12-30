@@ -27,6 +27,7 @@
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -44,6 +45,7 @@
 #define NANOSVGRAST_IMPLEMENTATION
 #include "nanosvgrast.h"
 #include "../sandbox.h"
+#include "pool.h"
 
 namespace lh = litehtml;
 using std::max;
@@ -1204,6 +1206,15 @@ static std::shared_ptr<lh::document> doc;
 static float laid_width, page_w, page_h;
 static uint32_t load_serial;
 static std::unordered_map<int, lh::element::ptr> fields;
+static std::set<int> flows;             // pictures whose own size decides where things go
+static double layout_ms;                // how long the last layout took
+
+static double now_ms()
+{
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return double(t.tv_sec) * 1e3 + double(t.tv_nsec) / 1e6;
+}
 
 struct Rects
 {
@@ -1296,8 +1307,28 @@ struct Rects
     }
 };
 
+/** Backgrounds and pictures of a set size can arrive without moving anything. */
+static void find_flows(const lh::element::ptr& el, int depth = 0)
+{
+    if(depth > 500 || el->is_text()) return;
+    const auto& css = el->css();
+    if(css.get_display() == lh::display_none) return;
+    if(css.get_list_style_image_id()) flows.insert(int(*css.get_list_style_image_id()));
+    if(el->tag() == lh::_img_ || el->tag() == lh::_input_)
+    {
+        auto set = [](const lh::css_length& l) { return !l.is_predefined() && l.units() != lh::css_units_percentage; };
+        const char* src = el->get_attr("src");
+        if(src && !(set(css.get_width()) && set(css.get_height())))
+        {
+            auto it = box.image_ids.find(box.base + '\0' + src);
+            if(it != box.image_ids.end()) flows.insert(it->second);
+        }
+    }
+    for(auto& c : el->children()) find_flows(c, depth + 1);
+}
 static void lay_out()
 {
+    double began = now_ms();
     // Pages wider than the screen shrink a little, as on a phone, before anything is cut off.
     for(int turn = 0; turn < 2; turn++)
     {
@@ -1313,6 +1344,9 @@ static void lay_out()
     laid_width = box.view_w;
     page_w = box.view_w;
     page_h = doc->height().value();
+    flows.clear();
+    if(doc->root()) find_flows(doc->root());
+    layout_ms = now_ms() - began;
 }
 static void report()
 {
@@ -1347,25 +1381,28 @@ static void open_page(const std::string& body, const std::string& master)
     lay_out();
     report();
 }
-static void take_picture(const std::string& body)
+/** True if the page has to be laid out again for it. */
+static bool take_picture(const std::string& body)
 {
     Reader r{body};
     uint32_t id = r.get<uint32_t>(), kind = r.get<uint32_t>();
     float w = r.get<float>(), h = r.get<float>();
     int bw = r.get<int32_t>(), bh = r.get<int32_t>();
-    if(id < 1 || id > box.pictures.size()) return;
+    if(id < 1 || id > box.pictures.size()) return false;
+    bool moves = flows.count(int(id));
     Picture& p = *box.pictures[id - 1];
     if(kind == 1)
     {
         p.svg = r.rest();
         svg_dimensions(p);
-        return;
+        return moves;
     }
-    if(bw < 1 || bh < 1 || bw > 8192 || bh > 8192 || body.size() - r.i != size_t(bw) * size_t(bh) * 4) return;
+    if(bw < 1 || bh < 1 || bw > 8192 || bh > 8192 || body.size() - r.i != size_t(bw) * size_t(bh) * 4) return false;
     p.w = w; p.h = h; p.bw = bw; p.bh = bh;
     p.data.resize(size_t(bw) * size_t(bh));
     memcpy(p.data.data(), body.data() + r.i, p.data.size() * 4);
     for(Px& q : p.data) if(q >> 24 != 255) q = px(q >> 16 & 255, q >> 8 & 255, q & 255, q >> 24);
+    return moves;
 }
 static void paint(const std::string& body)
 {
@@ -1434,19 +1471,23 @@ int main(int argc, char** argv)
     const std::string master = std::string(lh::master_css) +
         "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden]{display:none}"
         "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}";
-    bool stale = false;
+    bool stale = false, moved = false;
+    double first = 0, last = 0;         // when pictures came since the last layout
     for(;;)
     {
         char type;
         std::string body;
         if(stale)               // more pictures on the way? then lay out once, after them
         {
+            // The slower the page, the longer it pays to wait, but not forever.
+            double quiet = moved ? min(max(30., layout_ms), 500.) : 30;
+            double left = min(last + quiet, first + 4 * quiet) - now_ms();
             pollfd p{0, POLLIN, 0};
-            if(box.later.empty() && poll(&p, 1, 30) <= 0)
+            if(box.later.empty() && (left <= 0 || poll(&p, 1, int(left) + 1) <= 0))
             {
-                lay_out();
+                if(moved) lay_out();
                 report();
-                stale = false;
+                stale = moved = false;
                 continue;
             }
         }
@@ -1458,8 +1499,14 @@ int main(int argc, char** argv)
         } else hear(type, body);
         switch(type)
         {
-        case 'L': open_page(body, master); break;
-        case 'I': take_picture(body); if(doc) stale = true; break;
+        case 'L': open_page(body, master); stale = moved = false; break;
+        case 'I':
+            if(take_picture(body)) moved = true;
+            if(!doc) break;
+            last = now_ms();
+            if(!stale) first = last;
+            stale = true;
+            break;
         case 'T': paint(body); break;
         case 'V': set_field(body); break;
         default: break;

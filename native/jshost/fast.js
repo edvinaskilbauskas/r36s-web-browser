@@ -1,0 +1,284 @@
+/*
+ * Faster ways through linkedom, for what pages do most: parsing markup, finding elements,
+ * and turning the page back into markup. Results are the same; anything unusual is left
+ * to linkedom's own code.
+ *
+ * linkedom keeps a document as one linked list: an element, its attributes, its content,
+ * its end, and so on. Walking that directly beats asking every node through its getters.
+ */
+import { NEXT, END, VALUE, CLASS_LIST } from 'linkedom-symbols';
+import Tokenizer from 'html-tokenizer';
+
+const ELEMENT = 1, ATTRIBUTE = 2;
+
+// ------------------------------------------------------------------ parsing
+/** Jump to the next interesting character instead of looking at every one. */
+export function speedUpParser() {
+  const T = Tokenizer.prototype, { stateText, handleInAttributeValue, write } = T;
+  const next = (self, char, from) => {
+    // An '&' may be far away or nowhere: remember where, instead of searching again for each text.
+    if (char === '&') {
+      if (self.ampAt < from) {
+        const at = self.buffer.indexOf('&', from);
+        self.ampAt = at < 0 ? Infinity : at;
+      }
+      return self.ampAt;
+    }
+    const at = self.buffer.indexOf(char, from);
+    return at < 0 ? self.buffer.length : at;
+  };
+  T.write = function (chunk) { this.ampAt = -1; return write.call(this, chunk); };
+  // The loop in parse() adds one to the index afterwards.
+  T.stateText = function (c) {
+    if (c === 60 || c === 38) return stateText.call(this, c);
+    const from = this.index - this.offset;
+    this.index = this.offset + Math.min(next(this, '<', from), next(this, '&', from)) - 1;
+  };
+  T.handleInAttributeValue = function (c, quote) {
+    if (c === quote || c === 38) return handleInAttributeValue.call(this, c, quote);
+    const from = this.index - this.offset;
+    this.index = this.offset + Math.min(next(this, quote === 34 ? '"' : "'", from), next(this, '&', from)) - 1;
+  };
+  // The main loop, with less to do for each character of a name.
+  const STEPS = ['', 'stateText', 'stateBeforeTagName', 'stateInTagName', 'stateInSelfClosingTag', 'stateBeforeClosingTagName', 'stateInClosingTagName',
+    'stateAfterClosingTagName', 'stateBeforeAttributeName', 'stateInAttributeName', 'stateAfterAttributeName', 'stateBeforeAttributeValue',
+    'stateInAttributeValueDoubleQuotes', 'stateInAttributeValueSingleQuotes', 'stateInAttributeValueNoQuotes', 'stateBeforeDeclaration',
+    'stateInDeclaration', 'stateInProcessingInstruction', 'stateBeforeComment', 'stateCDATASequence', 'stateInSpecialComment', 'stateInCommentLike',
+    'stateBeforeSpecialS', 'stateBeforeSpecialT', 'stateSpecialStartSequence', 'stateInSpecialTag', 'stateInEntity'];
+  T.parse = function () {
+    const { buffer, offset } = this, size = buffer.length;
+    while (this.running) {
+      let i = this.index - offset;
+      if (i >= size) break;
+      let c = buffer.charCodeAt(i);
+      const state = this.state;
+      if (state === 3 || state === 9) {
+        while (c !== 62 && c !== 32 && c !== 47 && (c !== 61 || state === 3) && c !== 10 && c !== 9 && c !== 13 && c !== 12 && ++i < size) c = buffer.charCodeAt(i);
+        this.index = i + offset;
+        if (i >= size) break;
+      }
+      this[STEPS[state]](c);
+      this.index++;
+    }
+    this.cleanup();
+  };
+  T.fastForwardTo = function (c) {
+    const at = this.buffer.indexOf(String.fromCharCode(c), this.index - this.offset + 1);
+    this.index = this.offset + (at < 0 ? this.buffer.length - 1 : at);
+    return at >= 0;
+  };
+}
+
+// ------------------------------------------------------------------ attributes
+/** Value of an attribute, or null. */
+const read = (el, name) => {
+  for (let a = el[NEXT]; a.nodeType === ATTRIBUTE; a = a[NEXT]) if (a.name === name) return a[VALUE];
+  return null;
+};
+const blank = c => c === 32 || c === 10 || c === 9 || c === 13 || c === 12;
+/** Is `word` one of the words in `list`? */
+const among = (list, word) => {
+  if (list === word) return true;
+  for (let at = list.indexOf(word); at >= 0; at = list.indexOf(word, at + 1)) {
+    const end = at + word.length;
+    if ((at === 0 || blank(list.charCodeAt(at - 1))) && (end === list.length || blank(list.charCodeAt(end)))) return true;
+  }
+  return false;
+};
+
+// ------------------------------------------------------------------ selectors
+const PART = /^(?:([a-zA-Z][\w-]*|\*)|#([a-zA-Z_][\w-]*)|\.([a-zA-Z_][\w-]*)|\[\s*([a-zA-Z_][\w-]*)\s*(?:([~^$*]?=)\s*(?:"([^"\\]*)"|'([^'\\]*)'|([a-zA-Z_][\w-]*))\s*)?\])/;
+const LOOSE = new Set(['type', 'lang', 'dir', 'rel', 'media', 'method', 'checked', 'disabled', 'selected', 'readonly', 'multiple', 'align', 'charset', 'http-equiv', 'shape', 'target', 'scope', 'hreflang', 'accept', 'enctype', 'language', 'nowrap', 'noshade', 'compact', 'defer', 'declare', 'direction', 'face', 'frame', 'link', 'alink', 'vlink', 'axis', 'bgcolor', 'clear', 'codetype', 'color', 'noresize', 'nohref', 'rev', 'rules', 'scrolling', 'text', 'valign', 'valuetype', 'accept-charset']);
+// Their names are written with capitals in the document.
+const SVG = /^(fe[a-z]+|lineargradient|radialgradient|clippath|textpath|foreignobject|glyphref|altglyph\w*|animate(color|motion|transform))$/i;
+const COMPILED = new Map();
+
+/** [[{tag, tests: [[attribute, operator, value]], child}, ...rightmost first], ...] or null when unusual. */
+function compile(source) {
+  if (COMPILED.has(source)) return COMPILED.get(source);
+  let groups = [], parts = [], now = null, child = false, s = source.trim();
+  const add = () => { if (!now) { now = { tag: null, tests: [], child }; parts.unshift(now); child = false; } return now; };
+  while (groups && s) {
+    const m = PART.exec(s);
+    if (m) {
+      if (m[1] !== undefined) { if (now || SVG.test(m[1])) { groups = null; break; } add().tag = m[1] === '*' ? null : m[1].toLowerCase(); }
+      else if (m[2] !== undefined) add().tests.push(['id', '=', m[2]]);
+      else if (m[3] !== undefined) add().tests.push(['class', '~=', m[3]]);
+      else {
+        // HTML compares the values of some attributes without case: left to the thorough code.
+        const name = m[4].toLowerCase(), value = m[6] ?? m[7] ?? m[8] ?? '';
+        if (name === 'style' || m[5] && (LOOSE.has(name) || !value)) { groups = null; break; }
+        add().tests.push([name, m[5] || '', value]);
+      }
+      s = s.slice(m[0].length);
+      continue;
+    }
+    const gap = /^\s*([>,])\s*|^\s+/.exec(s);
+    if (!gap || !now) { groups = null; break; }
+    s = s.slice(gap[0].length);
+    now = null;
+    if (!s) { if (gap[1]) groups = null; break; }
+    if (gap[1] === ',') { groups.push(parts); parts = []; } else child = gap[1] === '>';
+  }
+  if (groups) { if (parts.length && now) groups.push(parts); else groups = null; }
+  if (COMPILED.size > 2000) COMPILED.clear();
+  COMPILED.set(source, groups);
+  return groups;
+}
+function passes(value, op, want) {
+  if (value === null) return false;
+  switch (op) {
+    case '': return true;
+    case '=': return value === want;
+    case '~=': return among(value, want);
+    case '^=': return value.startsWith(want);
+    case '$=': return value.endsWith(want);
+    default: return value.includes(want);
+  }
+}
+function fits(el, part) {
+  if (part.tag !== null && el.localName !== part.tag) return false;
+  for (const [name, op, want] of part.tests) if (!passes(read(el, name), op, want)) return false;
+  return true;
+}
+/** Do the ancestors of el satisfy parts[i], parts[i + 1], ...? */
+function above(el, parts, i) {
+  if (i >= parts.length) return true;
+  // `child` belongs to the part on the right: how it hangs below this one.
+  if (parts[i - 1].child) { const p = el.parentNode; return !!p && p.nodeType === ELEMENT && fits(p, parts[i]) && above(p, parts, i + 1); }
+  for (let p = el.parentNode; p && p.nodeType === ELEMENT; p = p.parentNode) if (fits(p, parts[i]) && above(p, parts, i + 1)) return true;
+  return false;
+}
+const matches = (el, groups) => {
+  for (const parts of groups) if (fits(el, parts[0]) && above(el, parts, 1)) return true;
+  return false;
+};
+let scan;       // see host.c
+/** Calls found(element) for every match below root, in order, until it returns true. */
+function search(root, groups, found) {
+  const end = root[END];
+  let n = root[NEXT];
+  while (n.nodeType === ATTRIBUTE) n = n[NEXT];
+  const parts = groups[0], single = groups.length === 1, test = single && parts[0].tests[0];
+  if (test) {
+    // Look for the attribute; elements without it never come up.
+    const [name, op, want] = test, only = parts.length === 1 && parts[0].tests.length === 1 && parts[0].tag === null;
+    while ((n = scan(n, end, name, op, want))) {
+      if (n.nodeType === ELEMENT) {     // a template: its content is not part of the page
+        if (matches(n, groups) && found(n)) return;
+        n = n[END];
+      } else {
+        const el = n.ownerElement;
+        if ((only || matches(el, groups)) && found(el)) return;
+      }
+      n = n[NEXT];
+    }
+    return;
+  }
+  const tag = single ? parts[0].tag : null, only = tag !== null && parts.length === 1;
+  while ((n = scan(n, end, null, '', tag))) {
+    const inside = n.localName === 'template';
+    if ((only && !inside || matches(n, groups)) && found(n)) return;
+    n = (inside ? n[END] : n)[NEXT];
+  }
+}
+
+export function speedUpDom(window, document, hostScan) {
+  scan = hostScan;
+  const element = document.createElement('i');
+  const owner = (from, name) => { let p = from; while (p && !Object.prototype.hasOwnProperty.call(p, name)) p = Object.getPrototypeOf(p); return p; };
+  const put = (from, name, make) => {
+    const p = owner(from, name);
+    if (!p) return;
+    Object.defineProperty(p, name, { configurable: true, writable: true, enumerable: false, value: make(p[name]) });
+  };
+  const E = Object.getPrototypeOf(element), List = window.NodeList;
+  const html = n => (n.ownerDocument || n) === document;      // XML documents have other rules
+  const all = old => function (selector) {
+    const groups = html(this) ? compile(String(selector)) : null;
+    if (!groups) return old.call(this, selector);
+    const out = new List();
+    search(this, groups, el => { out.push(el); });
+    return out;
+  };
+  const one = old => function (selector) {
+    const groups = html(this) ? compile(String(selector)) : null;
+    if (!groups) return old.call(this, selector);
+    let out = null;
+    search(this, groups, el => { out = el; return true; });
+    return out;
+  };
+  const seen = new Set();
+  for (const from of [E, document, Object.getPrototypeOf(document.createDocumentFragment())]) {
+    for (const [name, make] of [['querySelectorAll', all], ['querySelector', one],
+      ['getElementsByClassName', old => function (names) {
+        const words = String(names).split(/\s+/).filter(Boolean);
+        if (!html(this) || !words.length) return old.call(this, names);
+        const out = new List();
+        search(this, [[{ tag: null, tests: words.map(w => ['class', '~=', w]), child: false }]], el => { out.push(el); });
+        return out;
+      }],
+      ['getElementById', old => function (id) {
+        if (!html(this)) return old.call(this, id);
+        id = String(id);
+        const end = this[END];
+        for (let n = this[NEXT]; (n = scan(n, end, 'id', '=', id)); n = n[NEXT]) {
+          if (n.nodeType === ELEMENT) {         // a template: not what is inside, though linkedom looks there too
+            if (read(n, 'id') === id) return n;
+            n = n[END];
+          } else if (n.ownerElement !== this) return n.ownerElement;
+        }
+        return null;
+      }]]) {
+      const p = owner(from, name);
+      if (!p || seen.has(p[name])) continue;
+      put(from, name, make);
+      seen.add(p[name]);
+    }
+  }
+  put(E, 'matches', old => function (selector) {
+    const groups = html(this) ? compile(String(selector)) : null;
+    return groups ? matches(this, groups) : old.call(this, selector);
+  });
+  put(E, 'closest', old => function (selector) {
+    const groups = html(this) ? compile(String(selector)) : null;
+    if (!groups) return old.call(this, selector);
+    for (let el = this; el && el.nodeType === ELEMENT; el = el.parentNode) if (matches(el, groups)) return el;
+    return null;
+  });
+}
+/** While parsing, linkedom builds, empties and refills a class list for every element. The attribute will do. */
+export function speedUpClasses(document) {
+  let p = Object.getPrototypeOf(document.createElement('i'));
+  while (p && !Object.getOwnPropertyDescriptor(p, 'className')) p = Object.getPrototypeOf(p);
+  const old = Object.getOwnPropertyDescriptor(p, 'className');
+  Object.defineProperty(p, 'className', { ...old,
+    get() { return this[CLASS_LIST] ? old.get.call(this) : read(this, 'class') ?? ''; },
+    set(v) { if (this[CLASS_LIST] || read(this, 'class') !== v) old.set.call(this, v); } });
+}
+
+// ------------------------------------------------------------------ markup
+export const escapeText = s => {
+  if (s.indexOf('&') >= 0) s = s.replaceAll('&', '&amp;');
+  return s.indexOf('<') >= 0 ? s.replaceAll('<', '&lt;') : s;
+};
+export const escapeAttribute = s => {
+  if (s.indexOf('&') >= 0) s = s.replaceAll('&', '&amp;');
+  return s.indexOf('"') >= 0 ? s.replaceAll('"', '&quot;') : s;
+};
+/** Calls f(name, value) for each attribute. */
+export function eachAttribute(el, f) {
+  for (let a = el[NEXT]; a.nodeType === ATTRIBUTE; a = a[NEXT]) f(a.name, a.name === 'class' && el[CLASS_LIST] ? el[CLASS_LIST].value : a[VALUE]);
+}
+/** Calls f(node) for each child. */
+export function eachChild(parent, f) {
+  let n = parent[NEXT];
+  const end = parent[END];
+  while (n !== end && n.nodeType === ATTRIBUTE) n = n[NEXT];
+  while (n && n !== end) {
+    const after = (n.nodeType === ELEMENT ? n[END] : n)[NEXT];
+    f(n);
+    n = after;
+  }
+}
+export { read as readAttribute };

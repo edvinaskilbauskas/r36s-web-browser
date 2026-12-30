@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.5.0
+
+- Faster: large scripts are kept in compiled form, so the next visit to a site starts them sooner
+- Faster: finding elements, reading pages and laying them out take about half the processor time
+- Faster: a picture that arrives no longer lays the whole page out again if nothing moves
+- Websites start at 50% zoom, where most show their full layout. The browser's own pages keep their size.
+  A zoom above 100% that you had chosen stays; L2 and R2 change it as before
+- More sites run their own layout scripts, such as itch.io
+- Fixed: some narrow columns could crash the page renderer, which left the page as simple text
+
 ## 0.4.0
 
 - New start page: continue where you left off, recently visited sites, and bookmarks as tiles

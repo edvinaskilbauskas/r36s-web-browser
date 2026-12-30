@@ -16,7 +16,8 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   signed separately, so they are as safe as this GitHub account.
 - Cookies and site storage stay in memory and are gone on exit.
 - Style sheets, scripts and pictures are kept on the card (`ports/webbrowser/cache`), where
-  servers allow it, and separately for each site. Pages themselves are not. These files show
+  servers allow it, and separately for each site. Pages themselves are not. Large scripts are
+  also kept compiled: only for the site that used them, and run only in the same sandbox. These files show
   which sites were visited; **Start > Settings > Saved website files** deletes them or turns this off.
 - The history (`ports/webbrowser/history.json`) holds visited addresses, how far they were read, and
   searches. It stays on the card, unencrypted. Suggestions while typing come only from it and your

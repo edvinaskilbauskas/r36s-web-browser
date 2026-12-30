@@ -142,11 +142,11 @@ def pointer(app, base, play, check, stick, styled):
     app.view.focus = None
     app.zoom(1)
     app.zoom(1)
-    check("the new zoom is shown at once", app.toast[0] == "130%" and app.data["zoom"] == 23 and app.moving(), app.toast)
+    check("the new zoom is shown at once", app.toast[0] == "70%" and app.data["zoom"] == 13 and app.moving(), app.toast)
     app.draw_page()                         # the preview
     app.scr.show()
     play()
-    check("the page follows", app.layout.height > height * 1.1, (height, app.layout.height))
+    check("the page follows", app.layout.height > height * (1.1 if styled else 1.03), (height, app.layout.height))
     check("and stays about where it was", abs(app.view.scroll / float(app.layout.height) - share) < 0.06,
           (share, app.view.scroll / float(app.layout.height)))
     if styled:
@@ -155,17 +155,30 @@ def pointer(app, base, play, check, stick, styled):
             if not app.painter.ghost:
                 break
             time.sleep(0.02)
-        check("the preview gives way to the new page", app.painter.ghost is None and app.layout.zoom == 23)
+        check("the preview gives way to the new page", app.painter.ghost is None and app.layout.zoom == 13)
     for _ in range(20):
         app.zoom(1)
     check("zoom ends at 200%", app.data["zoom"] == 36 and app.percent() == 200)
     for _ in range(20):
         app.zoom(-1)
-    check("and at 60%", app.percent() == 60, app.percent())
+    check("and at 50%", app.percent() == 50, app.percent())
     while app.data["zoom"] < was:
         app.zoom(1)
     play()
-    check("100% is the usual size", app.percent() == 100 and app.data["zoom"] == was)
+    check("50% is the usual size", app.percent() == 50 and app.data["zoom"] == was)
+    app.go("about:home")
+    play()
+    check("but not for the browser's own pages", app.size() == 18 and (not styled or app.layout.zoom == 18))
+    app.go(base)
+    play()
+    held = app.data
+    for saved, want in (('{"zoom": 18}', 9), ('{"zoom": 11}', 9), ('{"zoom": 27}', 27), ('{"zoom": 18, "zoom_since": 5}', 18),
+                        ('{"zoom": 500, "zoom_since": 5}', 36), ("[]", 9), ("", 9)):
+        with open(browser.DATA_FILE, "w") as fh:
+            fh.write(saved)
+        check("zoom from %s" % (saved or "nothing"), app.load_data()["zoom"] == want, app.load_data()["zoom"])
+    app.data = held
+    app.save_data()
 
 
 def recent(app, base, play, check, script):

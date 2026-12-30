@@ -41,7 +41,8 @@ DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
 ENGINES = [("DuckDuckGo", "https://html.duckduckgo.com/html/?q="), ("Bing", "https://www.bing.com/search?q="),
            ("Brave", "https://search.brave.com/search?q=")]
 DEFAULTS = {
-    "zoom": 18,
+    "zoom": 9,
+    "zoom_since": 5,            # 0.5.0 made it smaller; see load_data
     "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
     "javascript": True,
@@ -69,7 +70,8 @@ LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 214, 130), (240, 130, 10)
 BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
 PANEL, PANEL_HI, KEY = (32, 38, 51), (250, 152, 32), (50, 58, 76)
 TOP, BOTTOM = 32, 26
-ZOOMS = (11, 13, 14, 16, 18, 21, 23, 27, 32, 36)        # text size in pixels; 18 is called 100%
+ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
+OWN_ZOOM, TEXT_ZOOM = 18, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
@@ -136,6 +138,8 @@ class Browser:
             data.update({k: v for k, v in saved.items()
                          if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
             data["zoom"] = min(ZOOMS[-1], max(ZOOMS[0], data["zoom"]))
+            if "zoom_since" not in saved and data["zoom"] <= 18:
+                data["zoom"] = DEFAULTS["zoom"]     # the old default was saved like a choice
         except (OSError, ValueError, AttributeError):
             pass
         return data
@@ -150,8 +154,10 @@ class Browser:
 
     # ------------------------------------------------------------ text helpers
     def px(self, size):
-        return max(10, int(self.data["zoom"] * (1, 1.2, 1.4, 1.65)[size] if size >= 0
-                           else self.data["zoom"] * 0.82))
+        zoom = self.size()
+        if not self.view.url.startswith("about:"):      # 16 to 36: small letters only suit styled pages
+            zoom = TEXT_ZOOM + (zoom - ZOOMS[0]) * (ZOOMS[-1] - TEXT_ZOOM) / float(ZOOMS[-1] - ZOOMS[0])
+        return max(10, int(zoom * (1, 1.2, 1.4, 1.65)[size] if size >= 0 else zoom * 0.82))
 
     def measure(self, text, size, bold):
         return self.scr.measure(text, self.px(size), bold)
@@ -623,7 +629,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.layout = styled.StyledLayout(visit.page, 0, [], {}, ready=False)    # until it is ready
                 self.laid_out = None
                 visit.focus = None
-                self.painter.load(visit.page, self.data["zoom"], visit.page.scripts or visit.page.js)
+                self.painter.load(visit.page, self.size(), visit.page.scripts or visit.page.js)
             except OSError as exc:
                 print("cannot start the page renderer:", exc)
                 self.painter = None
@@ -631,7 +637,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.show_plain()
         if visit.source and self.data["javascript"] and engine.available():
             try:
-                k = 16.0 / self.data["zoom"]
+                k = 16.0 / self.size()
                 self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
                                             self.data["ads"])
             except OSError as exc:
@@ -661,7 +667,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return True
         if self.queued and not p.sent and time.time() - self.styled_at > 2 * p.took:
             page, self.queued = self.queued, None
-            p.load(page, self.data["zoom"], True)
+            p.load(page, self.size(), True)
         if p.sent and not self.plain and not self.layout.ready and time.time() - p.sent > PATIENCE:
             goal = view.goal
             self.show_plain()
@@ -698,8 +704,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             n = self.find_target(mark[0]) if mark else None
             self.scroll_to(new.targets[n][1][0].y - mark[1] if n is not None else
                            view.scroll if old.zoom == new.zoom else share * new.height)
-        for f in new.page.targets:
-            if isinstance(f, Field) and (f.value != f.default or f.checked != f.was_checked) and not getattr(f, "sent", False):
+        for f in new.page.targets:          # what the reader typed or ticked, but not what the page itself says
+            if isinstance(f, Field) and (f.checked != f.was_checked if f.kind in ("checkbox", "radio") else
+                                         f.value != f.default and f.kind not in ("submit", "button", "image")) and not getattr(f, "sent", False):
                 f.sent = True
                 p.set_field(f, new.page)
         return True
@@ -1053,7 +1060,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             text = "This page came up empty. It may need a bigger browser."
             s.text((s.w - s.measure(text, 17)[0]) // 2, TOP + self.body // 2 - 12, text, 17, COLORS["dim"])
             return
-        factor = self.data["zoom"] / float(self.layout.zoom)
+        factor = self.size() / float(self.layout.zoom)
         if factor != 1:
             self.painter.draw_scaled(self.painter.strips, TOP, view.scroll, factor)
             return
@@ -1327,6 +1334,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.data["bookmarks"] = kept
         self.save_data()
 
+    def size(self):
+        """Text size for the page on the screen."""
+        return max(OWN_ZOOM, self.data["zoom"]) if self.view.url.startswith("about:") else self.data["zoom"]
+
     def percent(self, size=None):
         return int(round((size or self.data["zoom"]) / 18.0 * 20)) * 5
 
@@ -1354,7 +1365,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.zoom_at = 0
         self.save_data()
         if self.painter:
-            self.painter.load(self.view.page, self.data["zoom"], self.view.page.scripts or self.view.page.js)
+            self.painter.load(self.view.page, self.size(), self.view.page.scripts or self.view.page.js)
         self.relayout()
         return True
 

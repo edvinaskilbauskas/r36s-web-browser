@@ -22,6 +22,7 @@ import net
 FOLDER = None                   # set by the app; None: keep nothing
 MAX_BYTES, MAX_FILES = 40 * 1024 * 1024, 800
 MAX_FILE = 2 * 1024 * 1024
+MAX_CODE = 8 * 1024 * 1024      # a compiled script, unpacked
 MAGIC = b"R36S1 "
 LOCK = threading.Lock()
 _since = [0, 0]                 # bytes and files written since the last tidy()
@@ -144,6 +145,24 @@ def get(url, site, accept, limit, referer=None, timeout=25, cookies=True,
     if path and life is not None and 0 < len(raw) <= MAX_FILE and len(raw) < limit:
         _save(path, info, raw)
     return raw, ctype, final
+
+
+def load_code(key, site):
+    """A script of this site as the engine compiled it earlier, or None."""
+    held = _load(_path("compiled " + key, site)) if FOLDER else None
+    try:
+        unzip = zlib.decompressobj()
+        code = unzip.decompress(held["body"], MAX_CODE) if held else None
+        return code if code and unzip.eof else None
+    except zlib.error:
+        return None
+
+
+def save_code(key, site, code):
+    if FOLDER and len(code) <= MAX_CODE:
+        packed = zlib.compress(code, 1)
+        if len(packed) <= MAX_FILE:
+            _save(_path("compiled " + key, site), {}, packed)
 
 
 def _files():

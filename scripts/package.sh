@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-for f in app/js/dom.js app/js/jshost-aarch64 app/render/pagehost-aarch64; do
+for f in app/js/dom.bin app/js/jshost-aarch64 app/render/pagehost-aarch64; do
   [ -f "$f" ] || { echo "$f is missing: run native/build.sh first" >&2; exit 1; }
 done
 mkdir -p dist
@@ -15,7 +15,7 @@ for launcher in ("ports", "tools"):         # Ports, and Options > Tools
     files[launcher + "/Web Browser.sh"] = "app/Web Browser.sh"
 home = "ports/webbrowser/"
 for path in glob.glob("app/*.py") + glob.glob("app/fonts/*") + [
-        "app/js/dom.js", "app/js/jshost-aarch64", "app/js/LICENSES.txt",
+        "app/js/dom.bin", "app/js/jshost-aarch64", "app/js/LICENSES.txt",
         "app/render/pagehost-aarch64", "app/render/LICENSES.txt"]:
     files[home + path[4:]] = path
 for path in ("LICENSE", "VERSION"):
