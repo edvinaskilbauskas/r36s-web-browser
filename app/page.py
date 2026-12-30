@@ -58,6 +58,7 @@ class Field:
         self.checked = self.was_checked = False
         self.jsid = 0
         self.options = []      # [(label, value)]
+        self.disabled = False  # shown, but not sent
 
     def label(self):
         if self.kind in ("submit", "button", "image"):
@@ -514,6 +515,7 @@ class Page(HTMLParser):
         field = Field(form, kind, a.get("name", ""), a.get("value", ""))
         field.jsid = int(a.get("data-jsid") or 0) if self.js else 0
         field.submit_value = a.get("value", "")
+        field.disabled = "disabled" in a
         field.hint = a.get("placeholder") or a.get("aria-label") or a.get("title") or a.get("name", "")
         if kind in ("checkbox", "radio"):
             field.value = a.get("value", "on")
@@ -552,7 +554,7 @@ def form_request(form, clicked=None):
     """(url, post_body_or_None) for submitting a form."""
     pairs = []
     for f in form.fields:
-        if not f.name:
+        if not f.name or f.disabled:
             continue
         if f.kind in ("checkbox", "radio") and not f.checked:
             continue

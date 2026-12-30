@@ -54,6 +54,21 @@ class Server(http.server.BaseHTTPRequestHandler):
                 b"<title>App</title><button id=b type=button>0</button><p><a href=/find?x id=a>link</a><p id=p></p>"
                 b"<script>let n = 0; b.onclick = () => { b.textContent = ++n; if (n === 2) p.textContent = confirm('sure?') };"
                 b"a.addEventListener('click', e => { if (n < 3) { e.preventDefault(); n = 3 } })</script>")
+        elif self.path == "/library":           # asks its visitors for something, then offers a file through a form
+            ctype, body = "text/html", (
+                b"<title>Library</title><form action=/get method=POST id=f onsubmit='return early(this)'><input type=hidden name=id value=7>"
+                b"<input type=hidden name=token value='a+/=='><input type=hidden name=alt value=0 disabled><button>Download</button></form>"
+                b"<dialog id=d>Please consider our ads.<form method=dialog onsubmit='f.method=\"GET\"; f.submit()'><input type=submit value=Continue></form></dialog>"
+                b"<script>function early() { d.showModal(); return false }</script>")
+        elif self.path == "/wall":
+            ctype, body = "text/html", b"<title>Wall</title><p>words</p><script>document.body.innerHTML = ''; confirm('Allow it?') || location.reload()</script>"
+        elif self.path.startswith("/get?"):
+            self.send_response(302)
+            self.send_header("Location", "/file/9?" + self.path[5:])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            Server.asked.append((self.command, self.path))
+            return
         elif self.path == "/pack.zip":
             body = blob.getvalue()
         elif self.path == "/slow.zip":
@@ -76,7 +91,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):                          # a form that gives the file only once
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        Server.sent = sent, self.headers.get("Referer")
         Server.asked.append((self.command, self.path))
         first = Server.asked.count(("POST", self.path)) == 1
         body = b"P" * 3000 if first else b"used up"
@@ -411,6 +427,52 @@ def background(app, base, play, check, script):
     play()
 
 
+def library(app, base, play, check, script):
+    """A site that offers files through a form, with a word about its ads in between."""
+    def button(label):
+        return next((n for n, t in enumerate(app.layout.targets) if getattr(t[0], "kind", "") == "submit" and t[0].label() == label), None)
+
+    def press(label):
+        app.view.focus = button(label)
+        play("a")
+
+    def loaded():
+        until = time.time() + 12 * SLOW
+        while app.engine and app.engine.loading and time.time() < until:
+            play()
+        play()
+
+    app.go(base + "library")
+    loaded()
+    press("Download")
+    check("the site's own question shows", button("Continue") is not None and app.view.url.endswith("/library"))
+    real = app.menu                             # keys would wait for the page, and the page for the menu
+    app.menu = lambda title, options, *more, **named: 0     # Save in downloads, OK
+    press("Continue")
+    app.menu = real
+    check("and the file comes, by its address", ("GET", "/get?id=7&token=a%2B%2F%3D%3D") in Server.asked
+          and os.listdir(ROMS + "/downloads") == ["9"], (Server.asked[-4:], os.listdir(ROMS + "/downloads")))
+    os.remove(ROMS + "/downloads/9")
+
+    asked = []
+    app.menu = lambda title, options, *more, **named: asked.append(options) or len(options) - 1
+    app.go(base + "wall")
+    loaded()
+    app.menu = real
+    words = [i[1] for i in app.view.page.items if i[0] == "word"]
+    check("a site's scripts can be turned off from its question", app.engine is None and "words" in words and len(asked) == 1 and "scripts" in asked[0][-1]
+          and app.load_data()["no_scripts"] == ["127.0.0.1"], words)
+    app.go(base + "library")
+    play()
+    script.extend(["a", "a"])                   # Save in gb, OK
+    press("Download")
+    check("forms work without them", Server.sent == (b"id=7&token=a%2B%2F%3D%3D", base + "library")
+          and "once.gb" in os.listdir(ROMS + "/gb"), Server.sent)
+    play("start", "down", "down", "down", "down", "a")
+    loaded()
+    check("and the menu turns them on again", app.engine is not None and not app.load_data()["no_scripts"])
+
+
 def main(styled):
     print("--- %s pages" % ("styled" if styled else "simple"))
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -507,6 +569,8 @@ def main(styled):
     pointer(app, base, play, check, stick, styled)
     settings(app, base, play, check)
     background(app, base, play, check, script)
+    os.remove(ROMS + "/gb/once.gb")
+    library(app, base, play, check, script)
     recent(app, base, play, check, script)
     play("start", "up", "b")
     stick(3, 30000)

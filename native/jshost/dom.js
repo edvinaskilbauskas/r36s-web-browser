@@ -386,7 +386,7 @@ function runScript(node, sync) {
     else log('script budget used up, skipping', url);
     fire(node, 'load', { bubbles: false });
   };
-  const here = local(url);                      // read now: many pages take the address back at once
+  const here = local(url);
   if (here) {
     const run = () => { execute(node, here.body, url.slice(0, 80), module); fire(node, 'load', { bubbles: false }); };
     if (sync) run(); else { pending++; G_setTimeout(() => { pending--; run(); }, 0); }
@@ -545,6 +545,11 @@ function formEntries(form, by) {
 }
 
 function submitForm(form, by) {
+  if (/^dialog$/i.test(by && by.getAttribute('formmethod') || form.getAttribute('method') || '')) {      // closes its dialog, sends nothing
+    const box = form.closest('dialog');
+    if (box && box.open) box.close(by ? by.getAttribute('value') || '' : '');
+    return;
+  }
   const action = absolute(by && by.getAttribute('formaction') || form.getAttribute('action') || docURL.href);
   const method = (by && by.getAttribute('formmethod') || form.getAttribute('method') || 'get').toUpperCase();
   if (!action || !/^https?:/.test(action)) return;
@@ -994,7 +999,7 @@ function install(o) {
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
   G.FileReader = class { readAsText(b) { b.text().then(s => { this.result = s; this.onload && guard(this.onload, this, { target: this }); }); } addEventListener(t, f) { this['on' + t] = f; } };
-  G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { blobs.delete(String(u)); };
+  G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { G_setTimeout(() => blobs.delete(String(u)), 1000); };     // a script just added still needs it
 
   G.XMLHttpRequestEventTarget = class XMLHttpRequestEventTarget {}; G.XMLHttpRequestUpload = class XMLHttpRequestUpload extends G.XMLHttpRequestEventTarget {};
   G.XMLHttpRequest = class XMLHttpRequest {

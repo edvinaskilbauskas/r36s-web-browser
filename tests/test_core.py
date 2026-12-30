@@ -106,7 +106,7 @@ def main():
       <h1>Head</h1><div style="display:none">hidden<div>deep</div></div><svg/><p>one <b>two</b>three
       <a href="x y.gb" download>get</a><a href="javascript:bad()">js</a><a href="about:home">sys</a>
       <ul><li>item</ul><pre>a  b\nc</pre>
-      <form action=/go><input name=q value=1><input type=hidden name=h value=2>
+      <form action=/go><input name=q value=1><input type=hidden name=h value=2><input type=hidden name=no value=3 disabled>
       <select name=s><option value=a>A<option value=b selected>B</select>
       <input type=checkbox name=c><button name=go value=yes>Find</button></form>""")
     words = [i[1] for i in page.items if i[0] == "word"]
