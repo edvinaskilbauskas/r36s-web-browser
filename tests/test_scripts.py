@@ -193,13 +193,13 @@ def main():
       const add = (src, k) => { const s = document.createElement('script'); s.onload = () => say(k, window[k]); s.onerror = () => say(k, 'error'); s.src = src; document.head.appendChild(s); return s; };
       const url = URL.createObjectURL(new Blob(['window.blob = "ran"'], { type: 'text/javascript' }));
       add(url, 'blob'); fetch(url).then(r => r.text()).then(t => { say('read', t.length); });
-      URL.revokeObjectURL(url); setTimeout(() => add(url, 'gone'), 1200);
+      URL.revokeObjectURL(url); fetch(url).catch(() => say('late', 'no')); setTimeout(() => add(url, 'gone'), 1200);
       add('data:text/javascript,window.data%20=%20"ran"', 'data'); add('data:text/javascript;base64,d2luZG93LmI2ND0icmFuIg==', 'b64');
       d.addEventListener('close', () => say('closed', d.returnValue + d.open));
       setTimeout(() => say('end', 1), 1500);
       </script>""")
     made.wait(lambda: "end=1" in made.text())
-    check("scripts from blob: and data: addresses", all(t in made.text() for t in ("blob=ran;", "read=19;", "gone=error;", "data=ran;", "b64=ran;")),
+    check("scripts from blob: and data: addresses", all(t in made.text() for t in ("blob=ran;", "read=19;", "late=no;", "gone=error;", "data=ran;", "b64=ran;")),
           made.text())
     made.act("click", lambda n: isinstance(n, Field) and n.label() == "Go on")
     check("a dialog's form closes it, and sends nothing", "asked=1;" in made.text() and "closed=yesfalse;" in made.text()

@@ -130,7 +130,7 @@ class Blob {
   slice(a, b, type) { return new Blob([this._s.slice(a, b)], { type }); }
 }
 /** Addresses that need no network: blob: ones that the page made itself, and data: ones. */
-const blobs = new Map();
+const blobs = new Map(), leaving = new Map();   // leaving: taken back, but a script added just before may still need it
 function blobURL(b) {
   if (!(b instanceof Blob)) return 'about:blank';
   const id = [8, 4, 4, 4, 12].map(n => Array.from({ length: n }, () => (random() & 15).toString(16)).join('')).join('-');
@@ -139,8 +139,8 @@ function blobURL(b) {
   return url;
 }
 /** { type, body } of such an address, or null. */
-function local(url) {
-  const b = blobs.get(String(url).split('#')[0]);
+function local(url, script) {
+  const key = String(url).split('#')[0], b = blobs.get(key) || script && leaving.get(key);
   if (b) return { type: b.type, body: b._s };
   const m = /^data:([^,]*),([^#]*)/i.exec(url);
   if (!m) return null;
@@ -386,7 +386,7 @@ function runScript(node, sync) {
     else log('script budget used up, skipping', url);
     fire(node, 'load', { bubbles: false });
   };
-  const here = local(url);
+  const here = local(url, true);
   if (here) {
     const run = () => { execute(node, here.body, url.slice(0, 80), module); fire(node, 'load', { bubbles: false }); };
     if (sync) run(); else { pending++; G_setTimeout(() => { pending--; run(); }, 0); }
@@ -999,7 +999,7 @@ function install(o) {
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
   G.FileReader = class { readAsText(b) { b.text().then(s => { this.result = s; this.onload && guard(this.onload, this, { target: this }); }); } addEventListener(t, f) { this['on' + t] = f; } };
-  G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { G_setTimeout(() => blobs.delete(String(u)), 1000); };     // a script just added still needs it
+  G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { u = String(u); if (blobs.has(u)) { leaving.set(u, blobs.get(u)); blobs.delete(u); G_setTimeout(() => leaving.delete(u), 1000); } };
 
   G.XMLHttpRequestEventTarget = class XMLHttpRequestEventTarget {}; G.XMLHttpRequestUpload = class XMLHttpRequestUpload extends G.XMLHttpRequestEventTarget {};
   G.XMLHttpRequest = class XMLHttpRequest {
