@@ -21,7 +21,9 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
 - Updates come only from this repository's releases, over a checked connection, and have to
   match the release's checksum. They can write only the browser's own files. They are not
   signed separately, so they are as safe as this GitHub account.
-- Cookies and site storage stay in memory and are gone on exit.
+- Cookies and site storage stay in memory and are gone on exit, except the answer to Google's cookie question. If you
+  switch on **Start > Settings > Website logins**, they are kept in `ports/webbrowser/logins.json`, unencrypted. Anyone
+  who has the card or uses the console can then use your accounts. Switching it off deletes the file.
 - Style sheets, scripts and pictures are kept on the card (`ports/webbrowser/cache`), where
   servers allow it, and separately for each site. Pages themselves are not. Large scripts are
   also kept compiled: only for the site that used them, and run only in the same sandbox. These files show

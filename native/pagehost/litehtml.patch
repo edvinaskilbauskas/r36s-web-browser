@@ -106,12 +106,39 @@ index 042f972..3e2a8c4 100644
          std::shared_ptr<const element> get_over_element() const
          {
 diff --git a/include/litehtml/element.h b/include/litehtml/element.h
-index 62f6a29..a24dd2a 100644
+index 62f6a29..c54ea27 100644
 --- a/include/litehtml/element.h
 +++ b/include/litehtml/element.h
-@@ -62,6 +62,7 @@ namespace litehtml
+@@ -39,6 +39,7 @@ namespace litehtml
+         std::weak_ptr<element>  m_parent;
+         std::weak_ptr<document> m_doc;
+         elements_list           m_children;
++        size_t                  m_place = 0; // where place_among() last found this element
+         // Computed styles. Owned by this element, except for text nodes, which all share one object per parent
+         // (see m_text_css): their styles only depend on the parent chain, so siblings would hold identical copies.
+         std::shared_ptr<css_properties> m_css;
+@@ -61,7 +62,26 @@ namespace litehtml
+         element(const std::shared_ptr<document>& doc, std::shared_ptr<css_properties> css);
          virtual ~element() = default;
  
++        // Index of this element among its siblings, or 0 if it is not one of them. Remembers the last answer.
++        size_t place_among(const elements_list& siblings)
++        {
++            if(m_place >= siblings.size() || siblings[m_place].get() != this)
++            {
++                m_place = 0;
++                while(m_place < siblings.size() && siblings[m_place].get() != this)
++                {
++                    m_place++;
++                }
++                if(m_place == siblings.size())
++                {
++                    m_place = 0;
++                }
++            }
++            return m_place;
++        }
++
          const css_properties& css() const;
 +        const std::vector<std::weak_ptr<render_item>>& renders() const { return m_renders; }
          css_properties&       css();
@@ -148,6 +175,28 @@ index d5c7380..f1bc956 100644
  #undef STRING_ID
      extern const string_id empty_id; // _id("")
      extern const string_id star_id;  // _id("*")
+diff --git a/include/litehtml/style.h b/include/litehtml/style.h
+index b8e25e7..6a40a79 100644
+--- a/include/litehtml/style.h
++++ b/include/litehtml/style.h
+@@ -167,6 +167,17 @@ namespace litehtml
+             return m_entries.emplace(it, key, property_value{})->second;
+         }
+ 
++        // For a key that is not there yet.
++        property_value& insert(string_id key, const property_value& value)
++        {
++            if(m_entries.size() == m_entries.capacity())
++            {
++                m_entries.reserve(std::max<std::size_t>(8, m_entries.size() * 2));
++            }
++            auto it = lower_bound_key(m_entries.begin(), m_entries.end(), key);
++            return m_entries.emplace(it, key, value)->second;
++        }
++
+         iterator erase(iterator pos)
+         {
+             return m_entries.erase(pos);
 diff --git a/include/litehtml/stylesheet.h b/include/litehtml/stylesheet.h
 index fc447e6..19da3f3 100644
 --- a/include/litehtml/stylesheet.h
@@ -482,7 +531,7 @@ index f05dd1d..f3cb0af 100644
                  stretch_full_width   = true;
                  stretch_render_width = full_width;
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
-index 24b701e..8b5bab0 100644
+index 24b701e..200ffd6 100644
 --- a/src/html_tag.cpp
 +++ b/src/html_tag.cpp
 @@ -224,6 +224,25 @@ namespace litehtml
@@ -554,6 +603,103 @@ index 24b701e..8b5bab0 100644
          {
              return;
          }
+@@ -2096,35 +2130,24 @@ namespace litehtml
+                                                                      bool                apply_pseudo /*= true*/,
+                                                                      bool*               is_pseudo /*= 0*/)
+     {
+-        element::ptr ret;
+-        for(auto& e : m_children)
++        // Walks back from the element itself: scanning from the first child made long lists quadratic.
++        for(size_t i = el->place_among(m_children); i-- > 0;)
+         {
+-            if(e->css().get_display() != display_inline_text)
++            const element::ptr& e = m_children[i];
++            if(e->css().get_display() == display_inline_text)
+             {
+-                if(e == el)
+-                {
+-                    if(ret)
+-                    {
+-                        int res = ret->select(selector, apply_pseudo);
+-                        if(res != select_no_match)
+-                        {
+-                            if(is_pseudo)
+-                            {
+-                                if(res & select_match_pseudo_class)
+-                                {
+-                                    *is_pseudo = true;
+-                                } else
+-                                {
+-                                    *is_pseudo = false;
+-                                }
+-                            }
+-                            return ret;
+-                        }
+-                    }
+-                    return nullptr;
+-                }
+-                ret = e;
++                continue;
++            }
++            const int res = e->select(selector, apply_pseudo);
++            if(res == select_no_match)
++            {
++                return nullptr;
++            }
++            if(is_pseudo)
++            {
++                *is_pseudo = (res & select_match_pseudo_class) != 0;
+             }
++            return e;
+         }
+         return nullptr;
+     }
+@@ -2132,33 +2155,22 @@ namespace litehtml
+     litehtml::element::ptr litehtml::html_tag::find_sibling(const element::ptr& el, const css_selector& selector,
+                                                             bool apply_pseudo /*= true*/, bool* is_pseudo /*= 0*/)
+     {
+-        element::ptr ret = nullptr;
+-        for(auto& e : m_children)
++        const size_t end = el->place_among(m_children);
++        for(size_t i = 0; i < end; i++)
+         {
+-            if(e->css().get_display() != display_inline_text)
++            const element::ptr& e = m_children[i];
++            if(e->css().get_display() == display_inline_text)
+             {
+-                if(e == el)
+-                {
+-                    return ret;
+-                }
+-                if(!ret)
++                continue;
++            }
++            const int res = e->select(selector, apply_pseudo);
++            if(res != select_no_match)
++            {
++                if(is_pseudo)
+                 {
+-                    int res = e->select(selector, apply_pseudo);
+-                    if(res != select_no_match)
+-                    {
+-                        if(is_pseudo)
+-                        {
+-                            if(res & select_match_pseudo_class)
+-                            {
+-                                *is_pseudo = true;
+-                            } else
+-                            {
+-                                *is_pseudo = false;
+-                            }
+-                        }
+-                        ret = e;
+-                    }
++                    *is_pseudo = (res & select_match_pseudo_class) != 0;
+                 }
++                return e;
+             }
+         }
+         return nullptr;
 diff --git a/src/media_query.cpp b/src/media_query.cpp
 index a914b18..d75ff16 100644
 --- a/src/media_query.cpp
@@ -682,7 +828,7 @@ index ded6d69..ef61af2 100644
              {
                  table_cell* cell = m_grid->cell(col, row);
 diff --git a/src/style.cpp b/src/style.cpp
-index 165b2ff..1264edd 100644
+index 165b2ff..d399105 100644
 --- a/src/style.cpp
 +++ b/src/style.cpp
 @@ -974,6 +974,57 @@ namespace litehtml
@@ -743,6 +889,47 @@ index 165b2ff..1264edd 100644
          case _transform_origin_:
              parse_transform_origin(value, important);
              return;
+@@ -3972,25 +4023,28 @@ namespace litehtml
+ 
+     void style::add_parsed_property(string_id name, const property_value& propval)
+     {
+-        property_value value    = propval;
+-        value.m_order           = ++m_next_order;
++        const std::uint32_t order = ++m_next_order;
+         m_has_logical_inline    = m_has_logical_inline || is_logical_inline_property(name);
+-        m_has_var_properties    = m_has_var_properties || value.m_has_var;
++        m_has_var_properties    = m_has_var_properties || propval.m_has_var;
+         m_has_background_layers = m_has_background_layers || is_background_layer_property(name);
+         m_has_mask_layers       = m_has_mask_layers || is_mask_layer_property(name);
+-        value.m_cascade_scope   = m_cascade_scope;
+-        value.m_cascade_rank    = m_cascade_rank;
+ 
++        const auto stamp = [&](property_value& value) {
++            value.m_order         = order;
++            value.m_cascade_scope = m_cascade_scope;
++            value.m_cascade_rank  = m_cascade_rank;
++        };
+         auto prop = m_properties.find(name);
+-        if(prop != m_properties.end())
++        if(prop == m_properties.end())
+         {
+-            if(cascade_wins(value, prop->second))
+-            {
+-                prop->second = value;
+-            }
+-        } else
++            stamp(m_properties.insert(name, propval));
++            return;
++        }
++        property_value value = propval;
++        stamp(value);
++        if(cascade_wins(value, prop->second))
+         {
+-            m_properties[name] = value;
++            prop->second = std::move(value);
+         }
+     }
+ 
 diff --git a/src/stylesheet.cpp b/src/stylesheet.cpp
 index 3873c64..1a5835d 100644
 --- a/src/stylesheet.cpp

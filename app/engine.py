@@ -13,6 +13,7 @@ import platform
 import queue
 import re
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -143,6 +144,21 @@ class Engine:
         self.seq += 1
         self.post(dict(message, seq=self.seq))
         return self.seq
+
+    def worked(self):
+        """Seconds of processor time it has used."""
+        try:
+            with open("/proc/%d/stat" % self.proc.pid) as fh:
+                times = fh.read().rpartition(")")[2].split()
+            return (int(times[11]) + int(times[12])) / float(os.sysconf("SC_CLK_TCK"))
+        except (OSError, ValueError, IndexError):
+            return 0.0
+
+    def pause(self, on):
+        try:
+            self.proc.send_signal(signal.SIGSTOP if on else signal.SIGCONT)
+        except OSError:
+            pass
 
     def stop(self):
         self.alive = False

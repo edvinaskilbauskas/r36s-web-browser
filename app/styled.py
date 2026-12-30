@@ -108,6 +108,8 @@ class Painter:
         self.alive = True
         self.layouts = queue.Queue()        # for the main loop
         self.painted = queue.Queue()
+        self.search = 0                     # number of the last find()
+        self.found = queue.Queue()          # and what came of it
         self.wanted = {}                    # pictures to fetch: number -> (base, src)
         self.where = None                   # number -> y, once there is a layout
         self.scroll = self.fetched = 0
@@ -157,6 +159,20 @@ class Painter:
         self.send(b"V", struct.pack("<ii", page.targets.index(target), int(target.checked)) +
                   target.value.encode("utf-8", "replace"))
         self.repaint()
+
+    def find(self, words):
+        """Look for words on the page; self.found gets [[Rect]], one list for every time they are there."""
+        self.search += 1
+        self.send(b"F", struct.pack("<I", self.search) + words.encode("utf-8", "replace"))
+
+    def take_found(self, body):
+        number, at, found = struct.unpack_from("<I", body)[0], 4, []
+        while at < len(body):
+            count = struct.unpack_from("<I", body, at)[0]
+            found.append([Rect(*box) for box in struct.iter_unpack("<ffff", body[at + 4:at + 4 + 16 * count])])
+            at += 4 + 16 * count
+        if number == self.search:
+            self.found.put(found)
 
     def repaint(self):
         self.epoch += 1
@@ -409,6 +425,8 @@ class Painter:
                     self.want_picture(body)
                 elif kind == b"l":
                     self.laid_out(body)
+                elif kind == b"h":
+                    self.take_found(body)
         except (ValueError, struct.error, UnicodeError) as exc:
             print("pagehost: bad message:", exc)
         wanted = not self.alive

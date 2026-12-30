@@ -1510,20 +1510,80 @@ struct Rects
                 }
             }
         }
-        if(css.get_overflow_x() != lh::overflow_visible || css.get_overflow_y() != lh::overflow_visible)
-        {
-            std::vector<lh::position> l;
-            boxes(el, l, 9);
-            if(l.size() == 1)
-            {
-                lh::position p = l[0];
-                if(css.get_overflow_y() == lh::overflow_visible) p.y = clip.y, p.height = clip.height;
-                if(css.get_overflow_x() == lh::overflow_visible) p.x = clip.x, p.width = clip.width;
-                cut(clip, p);
-            } else if(l.empty() && css.get_overflow_y() != lh::overflow_visible     // else what is inside shows below it
-                      && css.get_display() != lh::display_inline && css.get_display() != lh::display_contents) return;
-        }
+        if(!narrow(el, clip)) return;
         for(auto& c : el->children()) walk(c, clip, depth + 1);
+    }
+    /** Leaves of clip what an element with overflow lets through. False if that is nothing. */
+    bool narrow(const lh::element::ptr& el, lh::position& clip)
+    {
+        const auto& css = el->css();
+        if(css.get_overflow_x() == lh::overflow_visible && css.get_overflow_y() == lh::overflow_visible) return true;
+        std::vector<lh::position> l;
+        boxes(el, l, 9);
+        if(l.size() == 1)
+        {
+            lh::position p = l[0];
+            if(css.get_overflow_y() == lh::overflow_visible) p.y = clip.y, p.height = clip.height;
+            if(css.get_overflow_x() == lh::overflow_visible) p.x = clip.x, p.width = clip.width;
+            cut(clip, p);
+            return true;
+        }
+        return !l.empty() || css.get_overflow_y() == lh::overflow_visible       // then what is inside shows below it
+               || css.get_display() == lh::display_inline || css.get_display() == lh::display_contents;
+    }
+};
+
+/** The words of the page in one string, small letters, and which place each of them has. */
+struct Words
+{
+    Rects r;
+    std::string text;
+    std::vector<std::pair<size_t, lh::position>> places;    // where in the string a word starts
+    static std::string small(const std::string& s)
+    {
+        std::string out;
+        for(size_t i = 0; i < s.size(); i++)
+        {
+            unsigned char c = s[i], d = i + 1 < s.size() ? s[i + 1] : 0;
+            if(c >= 'A' && c <= 'Z') out += char(c + 32);
+            else if(c == 0xc2 && d == 0xa0) out += ' ', i++;                                    // no-break space
+            else if(c == 0xc2 && d == 0xad) i++;                                                // soft hyphen
+            else if(c == 0xc3 && d >= 0x80 && d <= 0x9e && d != 0x97) out += char(c), out += char(d + 32), i++;     // A with accents
+            else if((c == 0xc4 && d >= 0x80 && d <= 0xb7) || (c == 0xc5 && d >= 0x8a && d <= 0xb7)) out += char(c), out += char(d | 1), i++;
+            else if(c == 0xc5 && d >= 0xb9 && d <= 0xbd && d % 2) out += char(c), out += char(d + 1), i++;
+            else if(c == 0xce && d >= 0x91 && d <= 0x9f) out += char(c), out += char(d + 32), i++;      // Greek
+            else if(c == 0xce && d >= 0xa0 && d <= 0xa9) out += char(0xcf), out += char(d - 32), i++;
+            else if(c == 0xd0 && d >= 0x90 && d <= 0x9f) out += char(c), out += char(d + 32), i++;      // Cyrillic
+            else if(c == 0xd0 && d >= 0xa0 && d <= 0xaf) out += char(0xd1), out += char(d - 32), i++;
+            else out += char(c);
+        }
+        return out;
+    }
+    void gap(char c) { if(!text.empty() && text.back() != '\n' && (c == '\n' || text.back() != ' ')) text += c; }
+    void walk(const lh::element::ptr& el, lh::position clip, int depth)
+    {
+        if(depth > 500 || text.size() > 4000000) return;
+        const auto& css = el->css();
+        if(css.get_display() == lh::display_none || css.get_opacity() < 0.02f) return;
+        if(el->is_text())
+        {
+            if(css.get_visibility() != lh::visibility_visible) return;
+            std::string s;
+            el->get_text(s);
+            s = small(s);
+            if(s.find_first_not_of(" \t\r\n\f") == std::string::npos) { gap(' '); return; }
+            std::vector<lh::position> l;
+            r.boxes(el, l);
+            if(l.empty() || !Rects::cut(l[0], clip)) return;
+            places.emplace_back(text.size(), l[0]);
+            text += s;
+            return;
+        }
+        const bool block = css.get_display() != lh::display_inline && css.get_display() != lh::display_contents;
+        if(block || el->tag() == lh::_br_) gap(block ? '\n' : ' ');
+        if(!r.narrow(el, clip)) return;
+        for(auto& c : el->children()) walk(c, clip, depth + 1);
+        if(block) gap('\n');
     }
 };
 
@@ -1731,6 +1791,8 @@ static void open_page(const std::string& body, const std::string& master)
     lh::font_files.clear();
     std::string source = r.rest();
     scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
+    fields.clear();             // the old page goes first: two of them would need twice the memory
+    doc.reset();
     doc = lh::document::createFromString(lh::estring(source, lh::encoding::utf_8), &box, master, extra);
     lay_out();
     report();
@@ -1919,6 +1981,43 @@ static void set_field(const std::string& body)
     doc->set_focus(nullptr, false, none);
 }
 
+/** Where some words are on the page: for each time, how many boxes, then those. */
+static void find_words(const std::string& body)
+{
+    Reader r{body};
+    std::string out, what;
+    put<uint32_t>(out, r.get<uint32_t>());
+    what = Words::small(r.rest());
+    if(doc && doc->root() && !what.empty())
+    {
+        Words w;
+        lh::position all;
+        all.x = all.y = 0;
+        all.width = page_w;
+        all.height = page_h;
+        w.walk(doc->root(), all, 0);
+        uint32_t count = 0;
+        for(size_t at = w.text.find(what), n = 0; at != std::string::npos && count < 500; at = w.text.find(what, at + what.size()))
+        {
+            while(n + 1 < w.places.size() && w.places[n + 1].first <= at) n++;
+            std::vector<lh::position> l;
+            for(size_t i = n; i < w.places.size() && w.places[i].first < at + what.size(); i++)
+            {
+                const lh::position& p = w.places[i].second;
+                // Words next to each other share a box.
+                if(!l.empty() && fabsf(l.back().y.value() - p.y.value()) < 2 && p.x.value() >= l.back().x.value())
+                    l.back().width = p.right().value() - l.back().x.value();
+                else l.push_back(p);
+            }
+            if(l.empty()) continue;
+            put<uint32_t>(out, uint32_t(l.size()));
+            for(auto& p : l) w.r.rect(out, p);
+            count++;
+        }
+    }
+    say('h', out);
+}
+
 namespace litehtml { extern bool dark_pages; }
 
 int main(int argc, char** argv)
@@ -1992,6 +2091,7 @@ int main(int argc, char** argv)
         case 'G': take_gif(body); break;
         case 'N': play(body); break;
         case 'V': set_field(body); break;
+        case 'F': find_words(body); break;
         default: break;
         }
     }

@@ -36,11 +36,13 @@
   deletes games together with their saves
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
+- **Made for reading.** The reading view shows just the article, in large letters. Find words on a page, and keep
+  several pages open.
 - **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
   and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.
 - **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
-  are forgotten on exit, except your answer to Google's cookie question. Saved website files can be deleted or turned off in the settings. No accounts, no telemetry.
+  are forgotten on exit, except your answer to Google's cookie question, unless you choose to stay signed in. Saved website files can be deleted or turned off in the settings. No accounts, no telemetry.
 
 ## Screenshots
 
@@ -114,7 +116,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, history, downloads, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, find on this page, reading view, open pages, history, downloads, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on

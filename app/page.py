@@ -4,6 +4,7 @@ No SDL in here, so it can be tested on any machine. Python 3.7 compatible,
 because older ArkOS images ship 3.7.
 """
 
+import bisect
 import functools
 import html
 import re
@@ -712,3 +713,24 @@ class Layout:
                 self._index[key] = len(self.targets)
                 self.targets.append((box.focus, []))
             self.targets[self._index[key]][1].append(box)
+
+    def find(self, words):
+        """Boxes of every place where some words are, as styled.Painter.find()."""
+        text, boxes, starts, out = "", [], [], []
+        for _, _, line in self.lines:
+            end = None
+            for b in line:
+                if b.kind == "text" and b.data.strip():
+                    if end is None or b.x - end > 1:        # else a word that is half bold, say
+                        text += " "
+                    starts.append(len(text))
+                    boxes.append(b)
+                    text += b.data.lower().strip()
+                    end = b.x + b.w
+        words = words.lower()
+        at = text.find(words)
+        while at >= 0 and len(out) < 500:
+            first, last = bisect.bisect_right(starts, at) - 1, bisect.bisect_left(starts, at + len(words))
+            out.append(boxes[first:last])
+            at = text.find(words, at + len(words))
+        return out

@@ -34,7 +34,9 @@ import engine
 import games
 import history
 import icons
+import logins
 import net
+import reader
 import sdl
 import styled
 import video
@@ -59,6 +61,7 @@ DEFAULTS = {
     "styled": True,             # pages as their makers meant them, not just text
     "engine": "DuckDuckGo",     # one of ENGINES
     "google": "",               # the answer to its question about cookies, the only cookie that is kept
+    "stay": False,              # keep logins on the card
     "placing": False,           # games go to their folder without a question
     "history": True,            # remember visited pages and searches
     "cache": True,              # keep style sheets, scripts and pictures on the card
@@ -86,6 +89,8 @@ TOP, BOTTOM = 32, 26
 ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
+ENOUGH = 12.0                   # seconds of work within 15 after which a page's scripts are asked about
+MAX_OPEN = 6                    # pages open next to each other
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
 
@@ -112,6 +117,10 @@ class Browser:
         self.data = self.load_data()
         if self.data["google"]:
             net.set_page_cookie(GOOGLE, "SOCS=%s; Domain=.google.com; Path=/; Secure; Max-Age=34000000" % self.data["google"])
+        self.logins = logins.Logins(os.path.join(os.path.dirname(DATA_FILE), "logins.json"))
+        self.logins.on = self.data["stay"]
+        if self.logins.on:
+            self.logins.load()
         self.use_cache()
         self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
         self.icons = icons.Icons(os.path.join(os.path.dirname(DATA_FILE), "icons"))
@@ -123,6 +132,8 @@ class Browser:
             self.roots.append("/roms2")
         self.history = []           # to go back through
         self.view = None            # current Visit
+        self.others = []            # further open pages: [their history, their Visit]
+        self.finding = None         # [words, places, number of the one shown], see find_words
         self.layout = None
         self.images = {}            # url -> (texture, w, h) or False when it failed
         self.asked = set()
@@ -656,7 +667,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.history.append(self.view)
             for stale in self.history[:-8]:     # reloaded if you go back that far
                 if stale.data is None:
-                    stale.page = None
+                    stale.page = stale.source = None
         if "#" in visit.url:
             visit.goal = visit.url.partition("#")[2]
         elif data is None and (referer or "").startswith("about:"):
@@ -722,6 +733,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.note_place()
         self.past.save()
         self.generation += 1
+        self.finding = None
+        self.work, self.allowed = [], 1             # see watch_scripts
         self.times.setdefault("page", time.time())
         self.stop_engine()
         self.stop_painter()
@@ -788,7 +801,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.show_plain()
             view.goal = goal
             return True
-        changed = p.collect()
+        changed = p.collect() | self.collect_found()
         new = p.newest()
         if not new:
             return changed
@@ -819,6 +832,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             n = self.find_target(mark[0]) if mark else None
             self.scroll_to(new.targets[n][1][0].y - mark[1] if n is not None else
                            view.scroll if old.zoom == new.zoom else share * new.height)
+        if self.finding:
+            p.find(self.finding[0])
         for f in new.page.targets:          # what the reader typed or ticked, but not what the page itself says
             if isinstance(f, Field) and (f.checked != f.was_checked if f.kind in ("checkbox", "radio") else
                                          f.value != f.default and f.kind not in ("submit", "button", "image")) and not getattr(f, "sent", False):
@@ -897,6 +912,36 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.replace_page(newest)
         return changed
 
+    work, allowed = [], 1       # [(time, seconds of work so far)] of the page's scripts, and how much more they may do
+
+    def watch_scripts(self):
+        """Scripts that never stop: ask what to do with them. The page stays as it is meanwhile. True if asked."""
+        eng, now = self.engine, time.time()
+        if not eng or self.work and now - self.work[-1][0] < 0.5:
+            return False
+        self.work = [w for w in self.work if now - w[0] < 15] + [(now, eng.worked())]
+        if self.work[-1][1] - self.work[0][1] < ENOUGH * self.allowed or now - self.acted < 1.5:
+            return False
+        eng.pause(True)
+        site = self.site(self.view.url)
+        print("js: too much work on", site)
+        pick = self.menu("This page is very busy", ["Stop its scripts", "Let them go on", "Never run scripts on " + site],
+                         "The scripts of %s have been working without a break, which makes everything slow. "
+                         "Without them you can still read the page and open links." % site)
+        self.work = []
+        if eng is not self.engine:
+            return True
+        if pick == 0:
+            self.stop_engine()
+            self.toast = ("Scripts stopped on this page", time.time() + 2)
+        elif pick == 2:
+            self.stop_engine()
+            self.toggle_scripts()
+        else:
+            self.allowed = 1000                 # not again on this page
+            eng.pause(False)
+        return True
+
     def tell_place(self, layout=None):
         """Tell the page's scripts where things are: after a layout, and when scrolling pauses."""
         eng, view, now = self.engine, self.view, time.time()
@@ -954,7 +999,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def script_dialog(self, eng, m):
         self.auto += 1
         self.waiting = False
-        value = None
+        value, asked = None, time.time()
         if self.auto <= 3:
             host = urllib.parse.urlsplit(self.view.url).hostname
             text, off = str(m.get("text"))[:600], "Turn off this site's scripts"
@@ -968,6 +1013,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     self.toggle_scripts()
                     return
                 value = pick == 0 if asks else None
+        if "began" in self.times and "scripts" not in self.times:
+            self.times["asked"] = self.times.get("asked", 0) + time.time() - asked      # nobody worked meanwhile
         eng.post({"id": m["id"], "value": value})
 
     def tell_page(self, message, fallback=None):
@@ -1002,7 +1049,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if not self.history:
             return False
         self.note_place()
-        visit = self.history.pop()
+        self.reopen(self.history.pop())
+        return True
+
+    def reopen(self, visit):
+        """Show a page again that was left."""
         if visit.url.startswith("about:"):
             visit.page = self.own_page(visit.url)   # what it lists may have changed
         if visit.page is None:
@@ -1015,7 +1066,130 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     self.view.goal = scroll
         else:
             self.open_visit(visit)
+
+    # ------------------------------------------------------------ several open pages
+    def open_beside(self, act):
+        """Do something that opens a page, but in a new place. The page of before stays open."""
+        if len(self.others) >= MAX_OPEN - 1:
+            self.message("Open pages", "%d pages are open. Close one first." % MAX_OPEN)
+            return
+        left = [self.history, self.view]
+        self.history = []
+        act()
+        if self.view is left[1]:                # a download, or it did not open
+            self.history = left[0]
+            return
+        self.others.append(left)
+        self.spare()
+        self.toast = ("%d pages are open, see the menu" % (len(self.others) + 1), time.time() + 2.5)
+
+    def switch_to(self, n, close=False):
+        """Go to another open page, and close this one or keep it."""
+        left = [self.history, self.view]
+        self.history, visit = self.others.pop(n)
+        self.reopen(visit)
+        if self.view is left[1]:                # could not be loaded again
+            self.others.insert(n, [self.history, visit])
+            self.history = left[0]
+        elif not close:
+            self.others.append(left)
+            self.spare()
+
+    def spare(self):
+        """Pages in the background load again when they are needed; only the last one is kept ready."""
+        for n, (visits, view) in enumerate(self.others):
+            for visit in visits + ([view] if n < len(self.others) - 1 else []):
+                if visit.data is None and not getattr(visit, "raw", None) and not getattr(visit, "reading", False):
+                    visit.title = visit.page.title if visit.page else getattr(visit, "title", "")
+                    visit.page = visit.source = None
+
+    def open_pages(self):
+        """The list of them."""
+        name = lambda view: (view.page.title if view.page else getattr(view, "title", "")) or view.url
+        options = ["New page"] + [name(view) for _, view in reversed(self.others)]
+        if self.others:
+            options.append("Close this page")
+        pick = self.menu("Open pages", options, "Here: " + name(self.view))
+        if pick == 0:
+            self.open_beside(lambda: self.go("about:home", replace=True))
+        elif pick is not None and pick <= len(self.others):
+            self.switch_to(len(self.others) - pick)
+        elif pick is not None:
+            self.switch_to(len(self.others) - 1, close=True)
+
+    # ------------------------------------------------------------ find in page
+    def find_words(self):
+        words = " ".join((self.keyboard("Find on this page", self.finding[0] if self.finding else self.last_words) or "").split())
+        if not words:
+            return
+        self.last_words = words
+        self.finding = [words, None, 0]
+        if self.plain:
+            self.finding[1] = self.layout.find(words)
+            self.show_found()
+        else:
+            self.painter.find(words)
+
+    last_words = ""
+
+    def collect_found(self):
+        got = None
+        while not self.painter.found.empty():
+            got = self.painter.found.get_nowait()
+        if got is None or not self.finding or self.plain:
+            return False
+        fresh, self.finding[1] = self.finding[1] is None, got
+        self.finding[2] = min(self.finding[2], max(0, len(got) - 1))
+        if fresh:
+            self.show_found()
         return True
+
+    def show_found(self):
+        """Go to the first one from here on."""
+        places = self.finding[1]
+        if not places:
+            self.toast = ('"%s" is not on this page' % self.finding[0][:40], time.time() + 2.5)
+            self.finding = None
+            return
+        self.finding[2] = next((n for n, boxes in enumerate(places) if boxes[0].y >= self.view.scroll), 0)
+        self.next_found(0)
+
+    def next_found(self, step):
+        places = self.finding[1]
+        self.finding[2] = (self.finding[2] + step) % len(places)
+        box = places[self.finding[2]][0]
+        self.view.focus, self.pointed = None, 0
+        if not self.view.scroll + self.covered() + 8 <= box.y <= self.view.scroll + self.body - box.h - 30:
+            self.scroll_to(box.y - self.body // 3)
+
+    def draw_found(self, off):
+        for n, boxes in enumerate(self.finding[1]):
+            for b in boxes:
+                y = b.y + off + self.shift(b)
+                if y < self.scr.h - BOTTOM and y + b.h > TOP:
+                    self.scr.round(b.x - 2, y - 1, b.w + 4, b.h + 2, 4, FOCUS if n == self.finding[2] else (255, 214, 60), 120 if n == self.finding[2] else 80)
+
+    # ------------------------------------------------------------ reading view
+    def read(self):
+        """Just the article, in large letters. B goes back to the full page."""
+        view = self.view
+        try:
+            text = self.busy("Looking for the article", lambda cancelled: reader.article(
+                view.page.html, view.page.title, history.host(view.url), view.page.base, self.data["dark"]))
+        except net.Cancelled:
+            return
+        except (RecursionError, ValueError) as exc:
+            print("no reading view:", type(exc).__name__, exc)
+            text = None
+        if not text:
+            self.message("Reading view", "There is no article on this page that could be shown by itself.")
+            return
+        visit = Visit(view.url, None, view.referer)
+        visit.page, visit.reading = Page(view.url, text), True
+        self.history.append(view)
+        self.report_speed()
+        self.stats, self.times = dict(net.STATS), {"began": time.time()}
+        self.open_visit(visit)
 
     def jump(self, name):
         if not self.plain and not self.layout.ready:
@@ -1059,6 +1233,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     break
         self.layout = Layout(self.view.page, self.scr.w, self.measure, self.image_size)
         self.laid_out = self.view
+        if self.finding and self.finding[1] is not None:
+            self.finding[1] = self.layout.find(self.finding[0])
+            self.finding[2] = min(self.finding[2], max(0, len(self.finding[1]) - 1))
         if anchor and self.view.scroll:
             for top, height, boxes in self.layout.lines:
                 if boxes[-1].item >= anchor[0]:
@@ -1152,6 +1329,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                             s.frame(b.x, y, b.w, b.h, FOCUS, 3)
                     elif b.kind == "field":
                         self.draw_field(b, y, hot)
+            if self.finding and self.finding[1]:
+                self.draw_found(off)
             if self.pointed and self.inp.pointing and time.time() - self.pointed < 5:
                 s.pointer(*self.pointer)
             s.clip()
@@ -1180,6 +1359,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if note:
                 self.hints("B cancel", 8, s.h - BOTTOM + 4, room)
                 s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, room - 110), 13, BAR_DIM)
+            elif self.finding and self.finding[1]:
+                self.hints("A next   X previous   B done   %d of %d" % (self.finding[2] + 1, len(self.finding[1])), 8, s.h - BOTTOM + 4, room)
             elif focus is not None and isinstance(focus, Link):
                 s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
             else:
@@ -1532,6 +1713,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                    ("Reload", lambda: self.go(view.url, view.data, view.referer, replace=True))]
         if web:
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
+        focus = self.layout.targets[view.focus][0] if view.focus is not None else None
+        if isinstance(focus, Link) and focus.url and not focus.video and focus.url.startswith("http"):
+            options.append(("Open the link in a new page", lambda: self.open_beside(
+                lambda: self.go(focus.url, referer=view.url, hint=focus.download, replace=True))))
+        options.append(("Open pages: %d" % (len(self.others) + 1), self.open_pages))
+        if web and not getattr(view, "raw", None):
+            options.append(("Find on this page", self.find_words))
+            options.append(("Back to the full page", self.back) if getattr(view, "reading", False) else ("Reading view", self.read))
         options += [("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
                      lambda: self.go("about:downloads")),
@@ -1575,6 +1764,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     ("Search with", names, names.index(d["engine"]) if d["engine"] in names else 0,
                      lambda n: d.update(engine=names[n])),
                     switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
+                    ("Website logins", "kept on the card" if d["stay"] else "until you close the browser", None, self.login_settings),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
                     ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files)]
         try:
@@ -1655,6 +1845,24 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
 
+    def login_settings(self):
+        on = self.data["stay"]
+        pick = self.menu("Website logins", ["Forget them when the browser closes" if on else "Stay signed in", "Sign out everywhere now"],
+                         "Staying signed in keeps the cookies of websites on this card, and what else they store. "
+                         "Anyone who has the card or uses the console can then use your accounts.")
+        if pick == 0:
+            self.data["stay"] = self.logins.on = not on
+            if on:
+                self.logins.forget()
+            else:
+                self.logins.save()
+            self.save_data()
+        elif pick == 1:
+            self.logins.sign_out()
+            self.data["google"] = ""
+            self.save_data()
+            self.message("Website logins", "You are signed out everywhere. Open pages may need a reload to show it.")
+
     def help(self):
         self.message("Buttons",
                      "Left stick: mouse pointer; push it against the edge to scroll\nRight stick: scroll\n"
@@ -1669,7 +1877,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         times, self.times = self.times, {}
         if "page" not in times or not self.view or not self.view.url.startswith("http"):
             return
-        steps = ["%s %.1f" % (k, times[k] - times["began"]) for k in ("page", "styled", "scripts") if k in times]
+        steps = ["%s %.1f" % (k, times[k] - times["began"] - (times.get("asked", 0) if k == "scripts" else 0)) for k in ("page", "styled", "scripts") if k in times]
         used = {k: v - self.stats.get(k, 0) for k, v in net.STATS.items()}
         print("speed: %s: %s s, %d requests on %d connections, %d from the card, %d KB" % (
             urllib.parse.urlsplit(self.view.url).hostname, ", ".join(steps), used["requests"], used["opened"],
@@ -2295,7 +2503,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     # ------------------------------------------------------------ main loop
     def handle(self, key):
         view = self.view
+        if self.finding and self.finding[1] and key in ("a", "x", "b"):
+            if key == "b":
+                self.finding = None
+            else:
+                self.next_found(1 if key == "a" else -1)
+            return
         if key in ("up", "down", "left", "right"):
+            self.finding = None
             self.pointed = 0
             self.move(key)
         elif key in ("a", "l3"):
@@ -2303,7 +2518,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.pointed = time.time()
             self.activate()
         elif key == "b":
-            if not self.back() and self.confirm("Exit", "Close the browser?"):
+            if self.back():
+                return
+            if self.others:
+                self.switch_to(len(self.others) - 1, close=True)
+            elif self.confirm("Exit", "Close the browser?"):
                 raise Quit()
         elif key == "y":
             self.address()
@@ -2348,6 +2567,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.report_speed()
         self.note_place()
         self.past.save()
+        self.logins.save()
         self.stop_engine()
         self.goodbye()
         self.stop_painter()
@@ -2379,6 +2599,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if now - self.noted > 15:           # these consoles are often just switched off
                 self.note_place()
                 self.past.save()
+                self.logins.save()
             if self.collect() or self.ask_unpack() or keys or dirty:
                 self.draw_page()
                 self.scr.show()
@@ -2387,7 +2608,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
         self.tell_place()
-        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
+        return self.watch_scripts() | self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""

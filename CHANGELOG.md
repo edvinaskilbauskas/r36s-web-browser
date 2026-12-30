@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.12.0
+
+- Reading view, in the Start menu: just the article, in large letters. B goes back to the full page
+- Find on this page, in the Start menu: marks the words, and A and X step through them
+- Several open pages: with a link chosen, Start > Open the link in a new page. Start > Open pages lists and closes them
+- Stay signed in, if you want: Start > Settings > Website logins keeps logins on the card. It is off at first, because
+  anyone with the card could use them
+- Scripts that keep the console busy without a break are stopped, and the browser asks whether they may go on
+- Pages are laid out faster: a quarter less time on a large page, measured on a computer
+- Large pages take up to 40% less memory while scripts change them
+- The `speed:` lines in log.txt no longer count the time a website's question was open
+
 ## 0.11.0
 
 - .7z, .rar, .tar.gz and .gz files are unpacked too, not just .zip, with a progress bar. If a file is damaged, protected

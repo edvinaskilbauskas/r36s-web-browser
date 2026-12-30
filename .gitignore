@@ -13,6 +13,8 @@
 /app/cache/
 /app/history.json
 /app/history.json.tmp
+/app/logins.json
+/app/logins.json.tmp
 
 __pycache__/
 *.pyc
