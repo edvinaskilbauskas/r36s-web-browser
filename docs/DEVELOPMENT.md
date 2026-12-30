@@ -31,6 +31,8 @@ Keys: arrows, Enter (A), Esc (B), F1 (Start), F2 (Y), F3 (X), F4 (Select), Page 
 ```mermaid
 flowchart LR
     B["browser.py<br>screens, menus, downloads"] --> N["net.py<br>requests, cookies, zips"]
+    B --> L["downloads.py<br>downloads in the background"]
+    L --> N
     N --- C["cache.py<br>files kept on the card"]
     B --> E["engine.py<br>rules for scripts"]
     B --> S["styled.py<br>CSS pages"]
@@ -62,7 +64,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_core.py` | HTML parsing, network rules, downloads, unzipping |
 | `test_scripts.py` | JavaScript, DOM, same-origin policy, the sandbox |
 | `test_render.py` | CSS layout and painting, the sandbox |
-| `test_ui.py` | the whole app, driven with gamepad events; `--simple` for the text view |
+| `test_ui.py` | the whole app, driven with gamepad events, also while downloads run; `--simple` for the text view |
 | `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
 | `test_speed.py` | kept connections, files and compiled scripts kept on the card, order of the pictures |
 | `test_video.py` | moving pictures, videos, and installing ffmpeg with a made-up `apt-get`; plays only if ffmpeg is there |

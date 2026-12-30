@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Downloads go on while other pages are open. The bar at the top shows how far they are; Start > Downloads
+  lists them, and stops or continues them. They need the browser to stay open
+- Files that a site gives only once, or only after a form, are asked for just once
+- Start > Scripts on ... turns the scripts of one website off, and leaves the others alone. The questions that
+  a site's scripts ask offer it too
+- Scripts can load what a page made itself (blob: and data: addresses)
+- Fields that are turned off are not sent with a form, and forms inside a dialog close it
+
 ## 0.8.0
 
 - Websites show in their own fonts, and icon fonts show icons (WOFF2, WOFF and TrueType, also variable ones).

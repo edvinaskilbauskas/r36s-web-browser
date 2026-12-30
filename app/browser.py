@@ -51,7 +51,7 @@ DEFAULTS = {
     "motion": True,             # GIF pictures move
     "fonts": True,              # letters and icons that a website brings along
     "javascript": True,
-    "no_scripts": [],           # sites where they are off all the same
+    "scriptless": [],           # websites whose scripts stay off, by name
     "ads": False,               # ad and tracking scripts cost more than most pages
     "styled": True,             # pages as their makers meant them, not just text
     "engine": "DuckDuckGo",     # one of ENGINES
@@ -152,7 +152,6 @@ class Browser:
             if since < 5 and data["zoom"] <= 18 or since == 5 and data["zoom"] == 9:
                 data["zoom"] = DEFAULTS["zoom"]
             data["zoom_since"] = DEFAULTS["zoom_since"]
-            data["no_scripts"] = [h for h in data["no_scripts"] if isinstance(h, str)]
         except (OSError, ValueError, AttributeError):
             pass
         return data
@@ -600,7 +599,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 def work(cancelled, url=url, data=data):
                     res = net.fetch(url, data, referer, hint, cancelled)
                     if res.kind == "html":
-                        runs = self.runs_scripts(res.url)
+                        runs = self.scripts_on(res.url) and engine.available()
                         res.page = Page(res.url, res.text, scripts=runs and res.script and engine.wanted(res.text))
                     return res
                 res = self.busy("Loading " + urllib.parse.urlsplit(url).netloc, work)
@@ -717,7 +716,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.painter = None
         if not self.painter:
             self.show_plain()
-        if visit.source and self.runs_scripts(visit.url):
+        if visit.source and self.scripts_on(visit.url) and engine.available():
             try:
                 k = 16.0 / self.size()
                 self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
@@ -819,21 +818,6 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.painter.set_field(f, self.view.page)
 
     # ------------------------------------------------------------ JavaScript
-    @staticmethod
-    def site(url):
-        return (urllib.parse.urlsplit(url).hostname or "").lower()
-
-    def runs_scripts(self, url):
-        return bool(self.data["javascript"] and engine.available() and self.site(url) not in self.data["no_scripts"])
-
-    def switch_scripts(self):
-        """Turn the scripts of the site on the screen off or on, and open the page again."""
-        site, off = self.site(self.view.url), self.data["no_scripts"]
-        self.data["no_scripts"] = [h for h in off if h != site] if site in off else (off + [site])[-200:]
-        self.save_data()
-        self.toast = ("Scripts of %s are %s" % (site, "on" if site in off else "off"), time.time() + 2.5)
-        self.go(self.view.url, self.view.data, self.view.referer, replace=True)
-
     def stop_engine(self):
         if self.engine:
             self.engine.stop()
@@ -947,7 +931,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 options = ["OK", "Cancel", off] if asks else ["OK", off]
                 pick = self.menu("%s %s" % (host, "asks" if asks else "says"), options, text)
                 if pick == len(options) - 1:
-                    self.switch_scripts()
+                    self.toggle_scripts()
                     return
                 value = pick == 0 if asks else None
         eng.post({"id": m["id"], "value": value})
@@ -1465,6 +1449,24 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.message("Address", "That is not a valid address:\n" + text)
 
     # ------------------------------------------------------------ main menu
+    @staticmethod
+    def site(url):
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        return host[4:] if host.startswith("www.") else host
+
+    def scripts_on(self, url):
+        return self.data["javascript"] and self.site(url) not in self.data["scriptless"]
+
+    def toggle_scripts(self):
+        """Scripts of this one site; the page opens again."""
+        view, site, off = self.view, self.site(self.view.url), self.data["scriptless"]
+        if site in off:
+            off.remove(site)
+        else:
+            off.append(site)
+        self.save_data()
+        self.go(view.url, view.data, view.referer, replace=True)
+
     def main_menu(self):
         view = self.view
         marked = [b for b in self.data["bookmarks"] if b[1] == view.url]
@@ -1474,11 +1476,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                    ("Reload", lambda: self.go(view.url, view.data, view.referer, replace=True))]
         if web:
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
-            if self.data["javascript"] and engine.available():
-                options.append(("Scripts of this site: %s" % ("on" if self.runs_scripts(view.url) else "off"), self.switch_scripts))
         options += [("History", lambda: self.go("about:history")),
                     ("Downloads", lambda: self.go("about:downloads")),
-                    ("Zoom: %d%%" % self.percent(), self.pick_zoom),
+                    ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
+        if web and self.data["javascript"] and engine.available():
+            options.append(("Scripts on %s: %s" % (self.site(view.url), "on" if self.scripts_on(view.url) else "off"),
+                            self.toggle_scripts))
+        options += [
                     ("Settings", self.settings),
                     ("Buttons", self.help),
                     ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",

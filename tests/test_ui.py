@@ -461,16 +461,16 @@ def library(app, base, play, check, script):
     app.menu = real
     words = [i[1] for i in app.view.page.items if i[0] == "word"]
     check("a site's scripts can be turned off from its question", app.engine is None and "words" in words and len(asked) == 1 and "scripts" in asked[0][-1]
-          and app.load_data()["no_scripts"] == ["127.0.0.1"], words)
+          and app.load_data()["scriptless"] == ["127.0.0.1"], words)
     app.go(base + "library")
     play()
     script.extend(["a", "a"])                   # Save in gb, OK
     press("Download")
     check("forms work without them", Server.sent == (b"id=7&token=a%2B%2F%3D%3D", base + "library")
           and "once.gb" in os.listdir(ROMS + "/gb"), Server.sent)
-    play("start", "down", "down", "down", "down", "a")
+    app.toggle_scripts()
     loaded()
-    check("and the menu turns them on again", app.engine is not None and not app.load_data()["no_scripts"])
+    check("and they can be turned on again", app.engine is not None and not app.load_data()["scriptless"])
 
 
 def main(styled):

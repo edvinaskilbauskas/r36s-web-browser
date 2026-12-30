@@ -32,7 +32,7 @@
 - **Pages look like pages.** Colors, columns, flexbox, grid and icons, through a real CSS engine.
 - **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery.
 - **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zips can be
-  unpacked, and broken connections resume.
+  unpacked, and broken connections resume. Keep browsing while they run.
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
 - **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
