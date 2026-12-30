@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.11.0
+
+- .7z, .rar, .tar.gz and .gz files are unpacked too, not just .zip, with a progress bar. If a file is damaged, protected
+  with a password or too big for the card, the browser says so, keeps it, and leaves nothing half done
+- The browser looks inside discs (.bin, .iso, .cue, .pbp) to tell PlayStation, PSP, Saturn, Sega CD and Dreamcast apart,
+  and knows many more kinds of games. BIOS files go to the bios folder
+- Games on several discs get a playlist (.m3u), and discs without a .cue get one
+- Start > Downloads puts everything that waits there in its folder with one press
+- Start > Settings > Downloaded games: games can go to their folder without a question
+- Start > Games on this card: look through the game folders, and move, rename, unpack or delete games. Saved games,
+  tracks and discs go along
+- Google can be chosen under Start > Settings > Search with. Its question about cookies comes only once. If it asks for
+  a robot check, the browser offers the same search elsewhere
+
 ## 0.10.0
 
 - Dark websites: Start > Settings > Website colors asks sites for their dark colors. Many modern ones have them;

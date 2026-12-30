@@ -31,15 +31,16 @@
 
 - **Pages look like pages.** Colors, columns, flexbox, grid and icons, through a real CSS engine.
 - **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery.
-- **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zips are
-  unpacked there and deleted, if you like, and broken connections resume. Keep browsing while they run.
+- **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked, and
+  discs are looked into to find their console. Several discs get a playlist. **Games on this card** moves, renames and
+  deletes games together with their saves
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
 - **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
   and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.
 - **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
-  are forgotten on exit. Saved website files can be deleted or turned off in the settings. No accounts, no telemetry.
+  are forgotten on exit, except your answer to Google's cookie question. Saved website files can be deleted or turned off in the settings. No accounts, no telemetry.
 
 ## Screenshots
 
@@ -113,7 +114,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, history, downloads, zoom, settings, updates, ... |
+| Start | menu: bookmarks, history, downloads, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on
@@ -135,8 +136,8 @@ browser on a small console, so some things are out of reach:
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space. **No** YouTube or other streaming sites
 - **No** browser games or file uploads
 - **No** big web apps such as YouTube or Google Docs
-- **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google search
-  is one of them; DuckDuckGo, Bing and Brave can be chosen in the settings
+- **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
+  search works, but asks for such a check after many searches in a short time; the browser then offers another search engine
 - GIF pictures move, but other animations are not shown. Headers stay at the top if they are small; other parts that would stick to the screen scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.

@@ -26,11 +26,12 @@ import threading
 import time
 import traceback
 import urllib.parse
-import zipfile
 
+import archive
 import cache
 import downloads
 import engine
+import games
 import history
 import icons
 import net
@@ -42,7 +43,8 @@ from page import Field, Layout, Link, Page, clean_url, form_request
 APP_DIR = os.path.dirname(os.path.realpath(__file__))
 DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
 ENGINES = [("DuckDuckGo", "https://html.duckduckgo.com/html/?q="), ("Bing", "https://www.bing.com/search?q="),
-           ("Brave", "https://search.brave.com/search?q=")]
+           ("Brave", "https://search.brave.com/search?q="), ("Google", "https://www.google.com/search?q=")]
+GOOGLE = "https://www.google.com/"
 DEFAULTS = {
     "zoom": 11,
     "zoom_since": 6,            # the version that last changed this default; see load_data
@@ -56,6 +58,8 @@ DEFAULTS = {
     "dark": False,              # ask websites for their dark colors
     "styled": True,             # pages as their makers meant them, not just text
     "engine": "DuckDuckGo",     # one of ENGINES
+    "google": "",               # the answer to its question about cookies, the only cookie that is kept
+    "placing": False,           # games go to their folder without a question
     "history": True,            # remember visited pages and searches
     "cache": True,              # keep style sheets, scripts and pictures on the card
     "updates": True,            # look for a new version now and then
@@ -106,6 +110,8 @@ class Browser:
         self.scr = sdl.Screen("Web Browser", os.path.join(APP_DIR, "fonts"), windowed)
         self.inp = sdl.Input(self.scr)
         self.data = self.load_data()
+        if self.data["google"]:
+            net.set_page_cookie(GOOGLE, "SOCS=%s; Domain=.google.com; Path=/; Secure; Max-Age=34000000" % self.data["google"])
         self.use_cache()
         self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
         self.icons = icons.Icons(os.path.join(os.path.dirname(DATA_FILE), "icons"))
@@ -138,7 +144,7 @@ class Browser:
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
         self.downloads = downloads.Downloads()
-        self.unasked = []           # zips that came in the background, to ask about
+        self.unasked = []           # packed files that came in the background, to ask about
         self.shown_downloads = ""   # what the bar at the top says about them
         for _ in range(2):
             threading.Thread(target=self.image_worker, daemon=True).start()
@@ -576,8 +582,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 rows.append('<li><a class="card new" href="about:unpack?%d">%s<small>Unpack or move</small></a></li>' % (n, words))
             else:
                 rows.append('<li class="card">%s</li>' % words)
-        return "<title>Downloads</title>" + self.OWN_CSS + "<h1>Downloads</h1><ul>%s</ul>" % (
-            "".join(rows) or '<li class="card"><div class="words">Nothing yet.</div></li>')
+        ready = len(self.waiting_files())
+        first = '<a class="card new" href="about:sort"><div class="words"><b>Put %s</b><br><small>Unpacks them too</small></div></a>' % (
+            "%d games in their folders" % ready if ready > 1 else "the game in its folder") if ready else ""
+        return "<title>Downloads</title>" + self.OWN_CSS + "<h1>Downloads</h1>%s<ul>%s</ul>%s" % (
+            first, "".join(rows) or '<li class="card"><div class="words">Nothing yet.</div></li>',
+            '<div class="more"><a href="about:games">Games on this card</a></div>')
 
     def go(self, url, data=None, referer=None, hint=None, replace=False):
         """Load an address; downloads go to the save dialog instead."""
@@ -589,6 +599,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
         if url == "about:update":
             self.update()
+            return
+        if url in ("about:sort", "about:games"):
+            self.sort_downloads() if url == "about:sort" else self.browse_games()
             return
         if url.startswith(("about:download?", "about:unpack?")):
             what, _, n = url.partition("?")
@@ -630,6 +643,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 visit.page.items = [("img", res.url, visit.page.title, 0, 0, None)]
                 visit.raw = res.raw
                 break
+            self.keep_answer(res.url)
             if self.turned_away(res.url):
                 return
             visit.page = res.page
@@ -677,6 +691,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif goal:
             self.scroll_to(goal)
 
+    def keep_answer(self, url):
+        """Google asks about cookies before the first search. Once answered, it need not ask every time."""
+        if urllib.parse.urlsplit(url).hostname != "www.google.com" or not self.data["history"]:
+            return
+        found = re.search(r"(?:^|; )SOCS=([\w.-]{1,300})(?:;|$)", net.page_cookies(GOOGLE))
+        # CAA...: not answered yet; CAES...: answered
+        if found and found.group(1).startswith("CAES") and found.group(1) != self.data["google"]:
+            self.data["google"] = found.group(1)
+            self.save_data()
+
     def turned_away(self, url):
         """Google's robot check needs a bigger browser. Offer the same search elsewhere. True if taken."""
         parts = urllib.parse.urlsplit(url)
@@ -684,13 +708,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return False
         asked = urllib.parse.parse_qs(parts.query).get("continue", [""])[0]
         words = urllib.parse.parse_qs(urllib.parse.urlsplit(asked).query).get("q", [""])[0].strip()
-        name = self.data["engine"]
+        name = self.data["engine"] if self.data["engine"] != "Google" else ENGINES[0][0]
         if self.menu("Google wants a bigger browser",
                      [("Search with " + name) if words else "Open " + name, "Show Google's page"],
-                     "Google asks this browser to prove that it is not a robot, with a test that does not run here." +
+                     "Google asks this browser to prove that it is not a robot, with a test that does not run here. "
+                     "It does so after many searches in a short time; later it may work again." +
                      ("\nYour search: " + words if words else "")) != 0:
             return False
-        self.go(self.engine_url() + urllib.parse.quote_plus(words))
+        self.go(dict(ENGINES).get(name, ENGINES[0][1]) + urllib.parse.quote_plus(words))
         return True
 
     def open_visit(self, visit):
@@ -1510,6 +1535,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         options += [("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
                      lambda: self.go("about:downloads")),
+                    ("Games on this card", self.browse_games),
                     ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
         if web and self.data["javascript"] and engine.available():
             options.append(("Scripts on %s: %s" % (self.site(view.url), "on" if self.scripts_on(view.url) else "off"),
@@ -1548,6 +1574,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     switch("Ads and trackers", "ads", "skipped", "allowed"),
                     ("Search with", names, names.index(d["engine"]) if d["engine"] in names else 0,
                      lambda n: d.update(engine=names[n])),
+                    switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
                     ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files)]
         try:
@@ -1620,6 +1647,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         self.past.clear()
         self.icons.clear()
+        self.data["google"] = ""
+        net.set_page_cookie(GOOGLE, "SOCS=; Domain=.google.com; Path=/; Max-Age=0")
+        self.save_data()
         if pick == 1:
             self.data["history"] = self.past.on = self.icons.on = not self.data["history"]
             self.save_data()
@@ -1736,7 +1766,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         choices = []
         for root in self.roots:
             good, every = net.folders_for(name, root)
-            choices += [os.path.join(root, d) for d in good + [d for d in every if d not in good]]
+            choices += [os.path.join(root, d) for d in good + [d for d in every if d not in good and d.lower() not in games.CLOSED]]
         if not choices:
             self.message("Save", "No game folders found in %s." % " or ".join(self.roots))
             return None
@@ -1745,11 +1775,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def choose_dest(self, title, name, note, inner=None):
         """Ask where a file goes. Returns a folder or None."""
-        options, folders = [], []
-        for root in self.roots:
-            for d in net.folders_for(inner or name, root)[0]:
-                folders.append(os.path.join(root, d))
-                options.append("Save in " + folders[-1])
+        folders = games.folders(games.recognize(inner or name), self.roots, games.ext(inner or name))
+        options = ["Save in " + f for f in folders]
         inbox = self.inbox()
         options += ["Save in " + inbox, "Choose another folder...", "Cancel"]
         pick = self.menu(title, options, note)
@@ -1808,8 +1835,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.watch(res.url)
             if pick != 1:
                 return None
-        if res.name.lower().endswith(".zip"):
-            # Look inside first, then ask: the zip's name rarely says which console.
+        if archive.is_one(res.name) or games.ext(res.name) in games.DISCS:
+            # Look inside first, then ask: the name rarely says which console.
             if self.menu("Download file?", ["Download", "Cancel"], note) != 0:
                 return None
             folder = self.inbox()
@@ -1825,8 +1852,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return os.path.join(self.roots[0], "downloads")
 
     def unplaced(self, path):
-        """A zip that nobody has said yet where to put."""
-        return path.lower().endswith(".zip") and os.path.dirname(path) == self.inbox()
+        """A game or packed file that nobody has said yet where to put."""
+        return (archive.is_one(path) or games.known(path)) and os.path.dirname(path) == self.inbox()
 
     def watch_download(self, job):
         """Show how far it is. True when it ended, False when the reader went on browsing."""
@@ -1864,9 +1891,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         self.keep_download(job)
         path = job.path
-        if job.zipped:
-            path = self.settle_zip(path)
-        self.message("Saved", "%s\n\nin %s" % (os.path.basename(path), os.path.dirname(path)))
+        if job.unsorted:
+            path = self.settle(path)
+        self.saved(path)
 
     def keep_download(self, job):
         """Note a finished file in the list, and forget how it got there."""
@@ -1880,20 +1907,34 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if os.path.basename(os.path.dirname(path)) != "downloads":
             self.new_games = True
 
-    def settle_zip(self, path):
-        """Ask where a zip goes. Returns where it is, or the game that was in it."""
+    def saved(self, path):
+        """Say where a game is now, unless it went there by itself: then a short note will do."""
+        if self.data["placing"] and not self.unplaced(path):
+            self.toast = ("%s is in %s" % (os.path.basename(path), os.path.basename(os.path.dirname(path))), time.time() + 4)
+        else:
+            self.message("Saved", "%s\n\nin %s%s" % (os.path.basename(path), os.path.dirname(path), self.extras))
+
+    extras = ""                 # what was made for the last game, to tell with it
+
+    def settle(self, path):
+        """Ask where a file goes, and bring it there. Returns where it is, or the game that was in it."""
+        self.extras = ""
         try:
-            new = self.place_zip(path)
+            new = self.place(path)
         except net.Cancelled:
             return path
         except Exception as exc:                # damaged, card full, read-only card...
-            print("unpacking failed:", type(exc).__name__, exc)
-            self.message("The zip was kept", net.explain(exc))
+            print("placing failed:", type(exc).__name__, exc)
+            self.message("The file was kept", "%s\n%s" % (os.path.basename(path), net.explain(exc)))
             return path
+        self.moved(path, new)
+        return new
+
+    def moved(self, path, new):
+        """Keep the list of downloads right."""
         self.data["downloads"] = [new if p == path else p for p in self.data["downloads"]]
         self.save_data()
         self.note_game(new)
-        return new
 
     def collect_downloads(self):
         """What the downloads in the background are up to. True if the screen changed."""
@@ -1901,8 +1942,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         for job in ended:
             if job.state == "done":
                 self.keep_download(job)
-                text = job.name + (" is here" if job.zipped else " is saved")
-                if job.zipped and self.unplaced(job.path):
+                text = job.name + (" is here" if job.unsorted else " is saved")
+                if job.unsorted and self.unplaced(job.path):
                     self.unasked.append(job.path)
             elif job.state == "failed":
                 text = "Failed: " + job.name
@@ -1951,7 +1992,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.list_downloads()
 
     def ask_unpack(self):
-        """A zip came in the background: ask where its games go, but never under a button being pressed."""
+        """A packed file came in the background: ask where its games go, but never under a button being pressed."""
         if not self.unasked or time.time() - self.acted < 1.5:
             return False
         path = self.unasked.pop(0)
@@ -1961,13 +2002,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return True
 
     def unpack_later(self, n):
-        """A zip that came while the reader was elsewhere."""
+        """A packed file or disc that came while the reader was elsewhere."""
         saved = self.data["downloads"]
         if n < len(saved) and self.unplaced(saved[n]) and os.path.exists(saved[n]):
             old = saved[n]
-            new = self.settle_zip(old)
+            new = self.settle(old)
             if new != old:
-                self.message("Saved", "%s\n\nin %s" % (os.path.basename(new), os.path.dirname(new)))
+                self.saved(new)
             if self.view.url == "about:downloads":
                 self.list_downloads()
 
@@ -1980,44 +2021,276 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return self.menu("Still downloading", ["Keep downloading", "Close, and stop it" if len(jobs) == 1 else "Close, and stop them"],
                          "%s will not be complete if the browser closes now." % what) == 1
 
-    def place_zip(self, path):
-        """Offer to move or unpack a downloaded zip, based on what is in it."""
-        try:
-            with zipfile.ZipFile(path) as zf:
-                names = [i.filename for i in zf.infolist() if not i.is_dir()]
-        except (zipfile.BadZipFile, OSError):
-            self.message("Zip file", "This does not look like a working zip file. It was saved anyway.")
+    def look_at(self, path):
+        """(names inside or None, the main game's name, folders for it, whether that is certain)."""
+        name, size = os.path.basename(path), os.path.getsize(path)
+        if not archive.is_one(name):
+            begin = games.head(path)
+            guess = games.recognize(name, begin, size)
+            return None, name, games.folders(guess, self.roots, games.ext(name)), games.sure(name, guess, begin)
+
+        def look(cancelled):
+            inside = archive.contents(path, cancelled)
+            there = [(s, -n, i) for n, (i, s) in enumerate(inside) if games.known(i) and not archive.junk(i)]
+            if not there:
+                return inside, "", b"", 0
+            size, n, main = max(there)
+            asks = games.ext(main) in games.DISCS or games.ext(main) in (".md", ".gen")
+            return inside, main, archive.head(path, -n) if asks else b"", size
+        inside, main, begin, size = self.busy("Looking inside", look, lambda: (None, name))
+        if not main:
+            return inside, "", [], False
+        guess = games.recognize(main, begin, size)
+        kinds = {games.SAME.get(f, f) for i, _ in inside if games.known(i) and games.ext(i) not in games.DISCS
+                 for f in games.recognize(i)[:1]}
+        return inside, main, games.folders(guess, self.roots, games.ext(main)), games.sure(main, guess, begin) and len(kinds) < 2
+
+    def place(self, path, ask=True):
+        """Unpack or move a file that came, to where its games belong.
+
+        Returns where the game is now. Without ask, whatever is not certain stays.
+        """
+        inside, main, folders, certain = self.look_at(path)
+        name = os.path.basename(path)
+        if certain and folders and (not ask or self.data["placing"]):
+            return self.bring(path, folders[0], inside is not None, ask)
+        if not ask:
             return path
-        inner = next((n for n in names if os.path.splitext(n)[1].lower() in net.ROM_DIRS), None)
-        listing = ", ".join(os.path.basename(n) for n in names[:3]) + (" ..." if len(names) > 3 else "")
-        note = "%d file%s inside: %s" % (len(names), "" if len(names) == 1 else "s", listing)
-        folders = [os.path.join(root, d) for root in self.roots
-                   for d in net.folders_for(inner or os.path.basename(path), root)[0]]
-        options = ["Unpack in " + f for f in folders] + ["Unpack in another folder...", "Keep it zipped...", "Decide later"]
-        pick = self.menu(os.path.basename(path), options, note + "\nThe zip is deleted once it is unpacked.")
+        if inside is None:
+            options = ["Move to " + f for f in folders] + ["Move to another folder...", "Decide later"]
+            pick = self.menu(name, options, net.human(os.path.getsize(path)))
+            if pick is None or pick == len(options) - 1:
+                return path
+            folder = folders[pick] if pick < len(folders) else self.pick_folder(name)
+            return self.bring(path, folder, False) if folder else path
+        listing = ", ".join(os.path.basename(n.replace("\\", "/")) for n, _ in inside[:3]) + (" ..." if len(inside) > 3 else "")
+        note = "%d file%s inside: %s" % (len(inside), "" if len(inside) == 1 else "s", listing)
+        # Without a game that anybody knows, a zip is most likely one for an arcade emulator, which reads it as it is.
+        arcade = games.folders(games.ARCADE, self.roots) if not main and name.lower().endswith(".zip") else []
+        if arcade:
+            note += "\nArcade games stay zipped."
+        options = ["Keep zipped in " + f for f in arcade] + ["Unpack in " + f for f in folders] + [
+            "Unpack in another folder...", "Keep it packed...", "Decide later"]
+        pick = self.menu(name, options, note + "\nThe packed file is deleted once it is unpacked.")
         if pick is None or pick == len(options) - 1:
             return path
+        if pick < len(arcade):
+            return self.bring(path, arcade[pick], False)
+        pick -= len(arcade)
         if pick <= len(folders):
-            folder = folders[pick] if pick < len(folders) else self.pick_folder(inner or os.path.basename(path))
-            if not folder:
-                return path
-            os.makedirs(folder, exist_ok=True)
-            written = self.busy("Unpacking", lambda cancelled: net.unzip(path, folder, cancelled),
-                                lambda: (None, "Unpacking..."))
-            os.remove(path)
-            wanted = [w for w in written if os.path.splitext(w)[1].lower() in net.ROM_DIRS]
-            return (wanted or written or [folder])[0]
-        folder = self.choose_dest("Where should the zip go?", os.path.basename(path), note, inner)
-        if not folder:
-            return path
+            folder = folders[pick] if pick < len(folders) else self.pick_folder(main or name)
+            return self.bring(path, folder, True) if folder else path
+        folder = self.choose_dest("Where should it go?", name, note, main or None)
+        return self.bring(path, folder, False) if folder and folder != os.path.dirname(path) else path
+
+    def bring(self, path, folder, unpack, ask=True):
+        """Unpack or move into this folder. Returns where the game is, or path if it stays."""
         os.makedirs(folder, exist_ok=True)
-        if folder == os.path.dirname(path):
-            return path
-        target = self.free_path(folder, os.path.basename(path))
-        if not target:
-            return path
-        shutil.move(path, target)
-        return target
+        if not unpack:
+            if os.path.exists(os.path.join(folder, os.path.basename(path))):
+                target = self.free_path(folder, os.path.basename(path)) if ask else None
+                if not target:
+                    return path
+                shutil.move(path, target)
+                return target
+            new = self.carry(path, folder)
+            return self.complete([new], new)
+        state = [0, 0]
+
+        def progress(got, total):
+            state[0], state[1] = got, total
+
+        def report():
+            got, total = state
+            return min(1.0, got / float(total)) if total else None, "%s%s" % (
+                net.human(got), " of " + net.human(total) if total else "")
+
+        def work(replace):
+            return self.busy("Unpacking " + os.path.basename(path), lambda cancelled: archive.unpack(
+                path, folder, replace, progress, cancelled), report)
+        try:
+            written = work(False)
+        except archive.Clash as exc:
+            if not ask or self.menu("Already there", ["Replace the old files", "Cancel"], "%s%s in %s." % (
+                    exc.names[0], " and %d more are" % (len(exc.names) - 1) if len(exc.names) > 1 else " is", folder)) != 0:
+                return path
+            written = work(True)
+        os.remove(path)
+        return self.complete(written, written[0])
+
+    def complete(self, written, main):
+        """Add what discs need to start. Returns what to start."""
+        made = games.finish(written)
+        sheets = [m for m in made if games.ext(m) == ".m3u"]
+        self.extras = "".join("\n\nAlso made %s, %s." % (os.path.basename(m), "which starts the game with all its discs"
+                              if m in sheets else "which the emulator needs") for m in made[:2])
+        return (sheets or made or [main])[0]
+
+    def carry(self, path, folder):
+        """Move a game and what belongs to it, with progress if it goes to another card."""
+        state = [0, 0]
+
+        def progress(got, total):
+            state[0], state[1] = got, total
+        return self.busy("Moving " + os.path.basename(path), lambda cancelled: games.move(path, folder, progress, cancelled),
+                         lambda: (state[0] / float(state[1]) if state[1] else None, net.human(state[0]) if state[1] else ""))
+
+    def waiting_files(self):
+        """What lies in the downloads folder and could be sorted, oldest first."""
+        inbox = self.inbox()
+        try:
+            names = [n for n, folder in games.listing(inbox) if not folder]
+        except OSError:
+            return []
+        return [os.path.join(inbox, n) for n in names if self.unplaced(os.path.join(inbox, n))
+                and not self.downloads.writing(os.path.join(inbox, n))]
+
+    def sort_downloads(self):
+        """Everything that is certain goes to its folder; the rest is asked about."""
+        files = self.waiting_files()
+        if not files:
+            self.message("Sort downloads", "There are no games waiting in %s." % self.inbox())
+            return
+        done, left = [], []
+        for path in files:
+            if not os.path.exists(path):        # went along with another one
+                continue
+            try:
+                new = self.place(path, ask=False)
+            except net.Cancelled:
+                break
+            except Exception as exc:
+                print("placing failed:", type(exc).__name__, exc)
+                new = path
+            if new == path:
+                left.append(path)
+            else:
+                self.moved(path, new)
+                done.append(new)
+        where = {}
+        for path in done:
+            folder = os.path.basename(os.path.dirname(path))
+            where[folder] = where.get(folder, 0) + 1
+        note = "Placed: " + (", ".join("%d in %s" % (n, f) for f, n in sorted(where.items())) or "none") + "."
+        if left:
+            if self.menu("Sort downloads", ["Ask me about the rest", "Leave them"], note + "\nNot certain about %d: %s" % (
+                    len(left), ", ".join(os.path.basename(p) for p in left[:3]) + (" ..." if len(left) > 3 else ""))) == 0:
+                for path in left:
+                    if os.path.exists(path):
+                        self.settle(path)
+        else:
+            self.message("Sort downloads", note)
+        if self.view.url == "about:downloads":
+            self.list_downloads()
+
+    # ------------------------------------------------------------ games on the card
+    def browse_games(self):
+        """The game folders: how many are in each, and what can be done with them."""
+        everything, pos = False, 0
+        while True:
+            rows = []
+            for root in self.roots:
+                for name in net.folders_for("", root)[1]:
+                    path = os.path.join(root, name)
+                    if name.lower() in games.CLOSED:
+                        continue
+                    count = len(games.listing(path))
+                    if count or everything or path == self.inbox():
+                        rows.append((path != self.inbox(), path, "%s   (%d)" % (path if len(self.roots) > 1 else name, count)))
+            rows.sort()
+            free = ", ".join("%s free%s" % (net.human(shutil.disk_usage(r).free), " on " + r if len(self.roots) > 1 else "")
+                             for r in self.roots)
+            options = [r[2] for r in rows] + ["Sort the downloads into their folders"] + ([] if everything else ["Show empty folders too"])
+            pick = self.menu("Games on this card", options, free, pos)
+            if pick is None:
+                return
+            pos = pick
+            if pick < len(rows):
+                self.browse_folder(rows[pick][1])
+            elif pick == len(rows):
+                self.sort_downloads()
+            else:
+                everything = True
+
+    def browse_folder(self, folder, top=True):
+        pos, words = 0, ""
+        while True:
+            rows = [r for r in games.listing(folder) if words.lower() in r[0].lower()]
+            options = [n + ("/" if d else "") for n, d in rows]
+            find = ["Find: " + words if words else "Find by name..."] if words or len(rows) > 20 else []
+            if not options and not find:
+                self.message(os.path.basename(folder), "This folder is empty.")
+                return
+            pick = self.menu(folder, find + options, "%d found" % len(rows) if words else "", min(pos, len(find + options) - 1))
+            if pick is None:
+                return
+            pos = pick
+            if pick < len(find):
+                words, pos = self.keyboard("Part of the name", words) or "", 0
+                continue
+            name, inner = rows[pick - len(find)]
+            if self.manage_game(os.path.join(folder, name), inner):
+                words = "" if len(rows) == 1 else words
+
+    def manage_game(self, path, is_folder):
+        """Move, rename, unpack or delete one. True if it is not there any more."""
+        name = os.path.basename(path)
+        parts = games.belongs(path)
+        note = "%s%s" % (net.human(games.size(parts)), ", %d files that belong together" % len(parts) if len(parts) > 1 else "")
+        if self.downloads.writing(path):
+            self.message(name, "It is still being downloaded.")
+            return False
+        actions = [("Move to its folder" if self.unplaced(path) else "Move to another folder...", "move"), ("Rename...", "rename"),
+                   ("Delete...", "delete")]
+        if is_folder:
+            actions.insert(0, ("Open", "open"))
+        elif archive.is_one(name) and not self.unplaced(path):
+            actions.insert(0, ("Unpack here", "unpack"))
+        pick = self.menu(name, [a[0] for a in actions], note)
+        if pick is None:
+            return False
+        what = actions[pick][1]
+        new = path
+        self.extras = ""
+        try:
+            if what == "open":
+                self.browse_folder(path)
+                return False
+            if what == "unpack":
+                new = self.bring(path, os.path.dirname(path), True)
+            elif what == "move" and self.unplaced(path):
+                new = self.place(path)
+            elif what == "move":
+                folder = self.pick_folder(name)
+                if not folder or folder == os.path.dirname(path):
+                    return False
+                new = self.carry(path, folder)
+            elif what == "rename":
+                stem = name if is_folder else os.path.splitext(name)[0]
+                words = (self.keyboard("New name", stem) or "").strip()
+                if not words or words == stem:
+                    return False
+                new = games.rename(path, words)
+            elif self.menu("Delete %s?" % name, ["Keep it", "Delete"], note + "\nThis cannot be undone." + (
+                    "\nSaved games go with it." if any(games.KEPT.search(p) for p in parts) else "")) == 1:
+                self.busy("Deleting", lambda cancelled: games.remove(parts), lambda: (None, name))
+                self.new_games = True
+                self.data["downloads"] = [p for p in self.data["downloads"] if p not in parts]
+                self.save_data()
+                self.toast = ("Deleted", time.time() + 3)
+                return True
+        except net.Cancelled:
+            return False
+        except Exception as exc:                # card full, read-only card...
+            print("cannot %s:" % what, type(exc).__name__, exc)
+            self.message("That did not work", net.explain(exc))
+            return False
+        if new == path:
+            return False
+        self.moved(path, new)
+        self.new_games = True
+        self.message("Done", "%s\n\nin %s%s" % (os.path.basename(new), os.path.dirname(new), self.extras))
+        return True
 
     # ------------------------------------------------------------ main loop
     def handle(self, key):

@@ -8,6 +8,8 @@ import os
 import threading
 import time
 
+import archive
+import games
 import net
 
 AT_ONCE = 2                         # the rest wait: the card and the wifi are slow
@@ -17,7 +19,7 @@ class Download:
     def __init__(self, number, res, path, reserved):
         self.number, self.res, self.path, self.reserved = number, res, path, reserved
         self.name = os.path.basename(path)
-        self.zipped = res.name.lower().endswith(".zip")
+        self.unsorted = archive.is_one(res.name) or games.ext(res.name) in games.DISCS    # look at it before it gets a place
         self.again()
 
     def again(self):

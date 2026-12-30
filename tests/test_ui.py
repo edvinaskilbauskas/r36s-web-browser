@@ -4,6 +4,7 @@
 Needs SDL2, SDL2_ttf and SDL2_image. Run: python3 tests/test_ui.py [--simple]
 """
 
+import base64
 import http.server
 import io
 import os
@@ -22,8 +23,10 @@ os.environ.update(SDL_VIDEODRIVER="dummy", BROWSER_ROMS=ROMS,
                   BROWSER_DATA=os.path.join(TMP, "data.json"))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import browser  # noqa: E402
 import sdl  # noqa: E402
+import test_games  # noqa: E402
 
 SLOW = float(os.environ.get("SLOW", "1"))      # e.g. 5 under emulation
 BUTTONS = {"a": 0, "b": 1, "x": 2, "y": 3, "select": 4, "start": 6, "l1": 9, "r1": 10,
@@ -71,6 +74,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             return
         elif self.path == "/pack.zip":
             body = blob.getvalue()
+        elif self.path == "/demo.7z":
+            body = base64.b64decode(test_games.SEVEN)
         elif self.path == "/slow.zip":
             body = blob.getvalue()
         elif self.path.startswith("/slow"):
@@ -305,11 +310,24 @@ def recent(app, base, play, check, script):
           app.view.url)
     check("only for Google", not app.turned_away("https://google.example.org/sorry/index")
           and not app.turned_away("https://www.google.com/search?q=a"))
+    play()
+    app.data["engine"] = "Google"
+    script.append("a")
+    check("not with Google again", app.turned_away(sorry) and app.view.url.endswith("/find?q=red+panda"), app.view.url)
+    app.data["engine"] = "DuckDuckGo"
+    kept = []
+    for value in ("CAAaBgiAk9HZ", "CAESHAgBEhIaAB"):
+        browser.net.set_page_cookie(browser.GOOGLE, "SOCS=%s; Domain=.google.com; Path=/; Secure" % value)
+        app.keep_answer("https://www.google.com/search?q=a")
+        kept.append(app.data["google"])
+    check("the answer about Google's cookies is kept", kept == ["", "CAESHAgBEhIaAB"] and app.load_data()["google"] == kept[1], kept)
     play()                                  # the page has to be there before a menu gets keys
     path = app.past.path
     kept = os.path.exists(path)
     script.extend(["a", "a"])
     app.history_settings()
+    app.keep_answer("https://www.google.com/")
+    check("and with it Google's cookie", app.data["google"] == "" and browser.net.page_cookies(browser.GOOGLE) == "")
     check("history can be deleted", kept and not app.past.visits and not app.past.searches and not os.path.exists(path))
     play()
     script.extend(["down", "a", "a"])
@@ -435,6 +453,74 @@ def background(app, base, play, check, script):
     check("closing the browser leaves no partial files", not [n for n in os.listdir(ROMS + "/gb") if n.endswith(".part")]
           and not app.downloads.active(), os.listdir(ROMS + "/gb"))
     GATE.set()
+    play()
+
+
+def placing(app, base, play, check, script):
+    """7z files, games that find their folder by themselves, sorting, and the list of games on the card."""
+    def there(folder):
+        return sorted(os.listdir(os.path.join(ROMS, folder)))
+    made = [f for f in ("gba", "psx", "segacd", "arcade") if not os.path.isdir(ROMS + "/" + f)]
+    for folder in made:
+        os.mkdir(ROMS + "/" + folder)
+    game = "Pok\u00e9mon Demo.gba"
+    play()
+    script.extend(["a", "a", "a"])              # Download, Unpack in gba, OK
+    app.go(base + "demo.7z")
+    check("a 7z is unpacked into the right folder", there("gba") == [game] and there("downloads") == []
+          and app.data["downloads"][-1] == ROMS + "/gba/" + game, there("gba"))
+    os.remove(ROMS + "/gba/" + game)
+    app.data["placing"] = True
+    play()
+    script.append("a")                          # Download, and no more questions
+    app.go(base + "demo.7z")
+    check("or without a question", there("gba") == [game] and "is in gba" in app.toast[0] and not script, app.toast)
+    play()
+    script.extend(["a", "down", "a", "a"])      # Download, there already: Cancel, OK
+    app.go(base + "demo.7z")
+    check("but it asks before it replaces a game", there("downloads") == ["demo.7z"] and there("gba") == [game], there("downloads"))
+    app.data["placing"] = False
+    os.remove(ROMS + "/gba/" + game)
+
+    inbox = ROMS + "/downloads/"
+    disc = test_games.disc(b"PLAYSTATION")
+    for name, data in (("Quest (Disc 1).bin", disc), ("Quest (Disc 2).bin", disc), ("odd.bin", bytes(3000)), ("notes.pdf", b"x")):
+        test_games.write(inbox + name, data)
+    test_games.zipped(inbox + "tiles.zip", [("ic1.rom", b"1"), ("ic2.rom", b"2")])
+    app.go("about:downloads")
+    play()
+    script.extend(["down", "a"])                # Leave the rest
+    app.go("about:sort")
+    check("everything that is certain is sorted at once", there("gba") == [game] and there("psx") == [
+        "Quest (Disc 1).bin", "Quest (Disc 1).cue", "Quest (Disc 2).bin", "Quest (Disc 2).cue", "Quest.m3u"], there("psx"))
+    check("and the rest stays", there("downloads") == ["notes.pdf", "odd.bin", "tiles.zip"], there("downloads"))
+    play()
+    check("the list offers it", "Put 2 games in their folders" in " ".join(i[1] for i in app.view.page.items if i[0] == "word"))
+    script.append("a")                          # Keep zipped in arcade
+    check("an arcade game stays zipped", app.settle(inbox + "tiles.zip") == ROMS + "/arcade/tiles.zip" and there("arcade") == ["tiles.zip"])
+
+    app.keyboard = lambda title, value="", **more: "Renamed"
+    script.extend(["down", "a"])                # Rename (after Move), OK
+    script.append("a")
+    check("a game can get another name", app.manage_game(ROMS + "/gba/" + game, False) and there("gba") == ["Renamed.gba"], there("gba"))
+    del app.keyboard
+    script.extend(["down", "down", "a", "a"])   # Delete, Keep it
+    check("deleting asks first", not app.manage_game(ROMS + "/psx/Quest.m3u", False) and len(there("psx")) == 5)
+    script.extend(["down", "down", "a", "down", "a"])
+    check("and takes all discs", app.manage_game(ROMS + "/psx/Quest.m3u", False) and there("psx") == [], there("psx"))
+    menus, real = [], app.menu
+    app.menu = lambda title, options, note="", start=0: menus.append((title, options, note))
+    app.browse_games()
+    del app.menu
+    check("the folders with games are listed", menus[0][1][0].startswith("downloads   (") and "gba   (1)" in menus[0][1]
+          and "free" in menus[0][2] and not [o for o in menus[0][1] if o.startswith("ports")], menus)
+    for name in ("odd.bin", "notes.pdf"):
+        os.remove(inbox + name)
+    os.remove(ROMS + "/gba/Renamed.gba")
+    os.remove(ROMS + "/arcade/tiles.zip")
+    for folder in made:
+        os.rmdir(ROMS + "/" + folder)
+    app.go(base)
     play()
 
 
@@ -581,6 +667,7 @@ def main(styled):
     settings(app, base, play, check)
     background(app, base, play, check, script)
     os.remove(ROMS + "/gb/once.gb")
+    placing(app, base, play, check, script)
     library(app, base, play, check, script)
     recent(app, base, play, check, script)
     play("start", "up", "b")

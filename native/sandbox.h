@@ -1,5 +1,5 @@
-/* Shared by jshost and pagehost: after this, the process can only compute and
- * talk over the pipes it already has. Both handle data straight from the web. */
+/* Shared by the helpers: after this, the process can only compute and
+ * talk over the pipes it already has. All handle data straight from the web. */
 #ifndef SANDBOX_H
 #define SANDBOX_H
 #include <errno.h>
@@ -31,6 +31,9 @@ static int lock_down(int last_fd, unsigned megabytes) {
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
         ALLOW(__NR_read), ALLOW(__NR_write), ALLOW(__NR_ppoll),
+#ifdef SANDBOX_SEEK                     /* in the files it already has */
+        ALLOW(__NR_lseek),
+#endif
 #ifdef __NR_poll
         ALLOW(__NR_poll),
 #endif

@@ -14,4 +14,6 @@
 | **A site is slow or looks broken** | Its line starting with `speed:` in `log.txt` shows where the time went. Under **Start > Settings**, set **Page style** to simple text, or turn **JavaScript** off. |
 | **"Please allow ads" or "failed to load"** | This browser cannot show ads, even with **Ads and trackers** set to allowed, and some sites notice. If the message has a Cancel button, press it. Otherwise turn **JavaScript** off under **Start > Settings**; many sites work without it. |
 | **"Are you human" check** | These need a full desktop browser. Download the file on a computer instead. |
+| **"Google wants a bigger browser"** | Google asks for a robot check after many searches in a short time. Search with another engine for now, and try Google again later. |
+| **"The file was kept"** | It could not be unpacked, and the message says why. Files with a password, or in several parts (`.part1.rar`, `.7z.001`), have to be unpacked on a computer. |
 | **A downloaded game is not listed** | Let the browser restart the game list when you leave, or restart the console. |

@@ -51,6 +51,7 @@ flowchart LR
 | `app/` | what goes on the card: Python, fonts, and the built helpers |
 | `native/jshost/` | the JavaScript process and the DOM it offers to pages |
 | `native/pagehost/` | the layout and painting process |
+| `native/unpackhost/` | reads 7z and RAR files, locked in like the other two |
 | `native/sandbox.h` | takes away both processes' rights at start |
 | `tests/` | see below |
 

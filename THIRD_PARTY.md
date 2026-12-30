@@ -13,10 +13,12 @@ these projects, under their own terms:
 | [nanosvg](https://github.com/memononen/nanosvg) | SVG icons | zlib |
 | [FreeType](https://freetype.org) | drawing text | FreeType License |
 | [Brotli](https://github.com/google/brotli), the decoder | unpacking fonts of websites | MIT |
+| [libarchive](https://libarchive.org) | reading .7z and .rar files | BSD 2-Clause |
+| [liblzma](https://tukaani.org/xz/), the decoder | the same | 0BSD |
 | DejaVu and Liberation fonts | text | [DejaVu](app/fonts/LICENSE-DejaVu.txt), [OFL 1.1](app/fonts/LICENSE-Liberation.txt) |
 
 Full license texts: [app/js/LICENSES.txt](app/js/LICENSES.txt),
-[app/render/LICENSES.txt](app/render/LICENSES.txt) and [app/fonts](app/fonts). They
+[app/render/LICENSES.txt](app/render/LICENSES.txt), [app/unpack/LICENSES.txt](app/unpack/LICENSES.txt) and [app/fonts](app/fonts). They
 are part of every release.
 
 SDL2, SDL2_ttf, SDL2_image and Python are not included; the console's system has them.

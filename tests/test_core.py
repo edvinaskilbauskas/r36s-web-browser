@@ -161,17 +161,6 @@ def main():
         check("error page is shown", net.fetch(base + "/nope").kind == "html")
         left = [f for f in os.listdir(tmp) if ".part" in f]
         check("no partial files left", not left, left)
-
-        archive = os.path.join(tmp, "a.zip")
-        out = os.path.join(tmp, "a", "gb")
-        os.makedirs(out)
-        with zipfile.ZipFile(archive, "w") as zf:
-            zf.writestr("../../evil.gb", b"1")
-            zf.writestr("disc/game.cue", b"2")
-        done = net.unzip(archive, out)
-        check("zip cannot escape its folder", sorted(os.path.relpath(d, out) for d in done) ==
-              ["disc/game.cue", "evil.gb"] and not os.path.exists(os.path.join(tmp, "evil.gb")), done)
-        check("unzip never overwrites", raises(net.FetchError, net.unzip, archive, out))
     ours()
     with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
         path = os.path.join(tmp, "history.json")

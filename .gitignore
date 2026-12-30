@@ -4,6 +4,7 @@
 /app/js/dom.bin
 /app/js/jshost-*
 /app/render/pagehost-*
+/app/unpack/unpackhost-*
 
 # written by the browser itself
 /app/data.json

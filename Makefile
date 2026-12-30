@@ -4,9 +4,9 @@ GAMES ?= $(HOME)/browser-test
 build:
 	native/build.sh
 
-test: test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places test_sockets
+test: test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places test_sockets test_games
 
-test_core test_scripts test_render test_ui test_update test_speed test_video test_places test_sockets:
+test_core test_scripts test_render test_ui test_update test_speed test_video test_places test_sockets test_games:
 	python3 tests/$@.py
 
 test_simple:

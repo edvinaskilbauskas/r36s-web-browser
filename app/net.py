@@ -17,7 +17,6 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 import zlib
 
 from page import clean_url
@@ -30,17 +29,20 @@ CHUNK = 128 * 1024
 
 # Extension -> folders under /roms that make sense for it, best first.
 ROM_DIRS = {
-    ".gb": ["gb"], ".gbc": ["gbc", "gb"], ".gba": ["gba"], ".nes": ["nes"],
-    ".fds": ["fds", "nes"], ".sfc": ["snes"], ".smc": ["snes"], ".md": ["megadrive", "genesis"],
-    ".gen": ["megadrive", "genesis"], ".smd": ["megadrive", "genesis"],
-    ".sms": ["mastersystem"], ".gg": ["gamegear"], ".32x": ["sega32x"],
-    ".a26": ["atari2600"], ".a78": ["atari7800"], ".lnx": ["atarilynx"],
-    ".pce": ["pcengine"], ".ws": ["wonderswan"], ".wsc": ["wonderswancolor", "wonderswan"],
+    ".gb": ["gb"], ".gbc": ["gbc", "gb"], ".sgb": ["sgb", "gb"], ".gba": ["gba"], ".nes": ["nes", "famicom"], ".unf": ["nes", "famicom"],
+    ".fds": ["fds", "nes"], ".sfc": ["snes", "sfc"], ".smc": ["snes", "sfc"], ".fig": ["snes", "sfc"], ".swc": ["snes", "sfc"],
+    ".bs": ["satellaview"], ".md": ["megadrive", "genesis"], ".gen": ["megadrive", "genesis"], ".smd": ["megadrive", "genesis"],
+    ".68k": ["megadrive", "genesis"], ".sms": ["mastersystem"], ".gg": ["gamegear"], ".32x": ["sega32x"], ".sg": ["sg-1000"],
+    ".a26": ["atari2600"], ".a52": ["atari5200"], ".a78": ["atari7800"], ".j64": ["atarijaguar"], ".jag": ["atarijaguar"],
+    ".lnx": ["atarilynx"], ".st": ["atarist"], ".xex": ["atari800"], ".atr": ["atari800"],
+    ".pce": ["pcengine", "turbografx"], ".sgx": ["supergrafx"], ".ws": ["wonderswan"], ".wsc": ["wonderswancolor", "wonderswan"],
     ".ngp": ["ngp"], ".ngc": ["ngpc"], ".vb": ["virtualboy"], ".z64": ["n64"],
-    ".n64": ["n64"], ".v64": ["n64"], ".nds": ["nds"], ".d64": ["c64"], ".prg": ["c64"],
-    ".adf": ["amiga"], ".wad": ["doom"], ".pbp": ["psx", "psp"], ".cue": ["psx", "segacd"],
-    ".cso": ["psp"], ".gdi": ["dreamcast"], ".cdi": ["dreamcast"], ".chd": ["psx", "segacd", "dreamcast"],
-    ".p8": ["pico-8"], ".min": ["pokemonmini"], ".col": ["coleco"], ".int": ["intellivision"],
+    ".n64": ["n64"], ".v64": ["n64"], ".ndd": ["n64dd"], ".nds": ["nds"], ".d64": ["c64"], ".t64": ["c64"], ".crt": ["c64"], ".prg": ["c64"],
+    ".adf": ["amiga"], ".ipf": ["amiga"], ".lha": ["amiga"], ".hdf": ["amiga"], ".wad": ["doom"], ".pk3": ["doom"],
+    ".tzx": ["zxspectrum"], ".z80": ["zxspectrum"], ".mx1": ["msx"], ".mx2": ["msx2", "msx"], ".cdt": ["amstradcpc"],
+    ".pbp": ["psx", "psp"], ".cue": ["psx", "segacd", "saturn"], ".cso": ["psp"], ".gdi": ["dreamcast"], ".cdi": ["dreamcast"],
+    ".chd": ["psx", "segacd", "dreamcast", "saturn"], ".vec": ["vectrex"], ".mgw": ["gameandwatch"], ".sv": ["supervision"],
+    ".p8": ["pico-8"], ".tic": ["tic80"], ".uze": ["uzebox"], ".min": ["pokemonmini"], ".col": ["coleco"], ".int": ["intellivision"],
 }
 
 
@@ -500,45 +502,6 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
         for leftover in (part, part + "2"):
             if os.path.exists(leftover):
                 os.remove(leftover)
-
-
-def unzip(path, folder, cancelled=lambda: False):
-    """Unpack next to other games. Returns names written; never overwrites."""
-    written = []
-    with zipfile.ZipFile(path) as zf:
-        members = [m for m in zf.infolist() if not m.is_dir()
-                   and not m.filename.startswith("__MACOSX/")]
-        free = shutil.disk_usage(folder).free
-        need = sum(m.file_size for m in members)
-        if need > free - KEEP_FREE:
-            raise FetchError("Not enough free space to unpack: needs %s." % human(need))
-        plan = []
-        for m in members:
-            parts = [safe_name(p) for p in m.filename.replace("\\", "/").split("/")
-                     if p not in ("", ".", "..")]
-            if not parts:
-                continue
-            target = os.path.join(folder, *parts)
-            if os.path.exists(target):
-                raise FetchError("%s already exists there. The zip was kept." % parts[-1])
-            plan.append((m, target))
-        try:
-            for m, target in plan:
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                with zf.open(m) as src, open(target, "xb") as dst:
-                    written.append(target)
-                    while True:
-                        if cancelled():
-                            raise Cancelled()
-                        block = src.read(CHUNK)
-                        if not block:
-                            break
-                        dst.write(block)
-        except BaseException:
-            for target in written:
-                os.remove(target)
-            raise
-    return written
 
 
 def human(n):
