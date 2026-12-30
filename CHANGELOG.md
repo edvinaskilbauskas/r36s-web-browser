@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.6.0
+
+- Settings stay open while you change them: left and right switch a value, and so does A. B closes them
+- Websites start at 60% zoom, the browser's own pages at 70% with slightly larger labels
+- Smaller mouse pointer
+- More modern sites look right, such as those built with Tailwind CSS: new color formats, `@property`,
+  nested rules, and more kinds of media queries
+- More modern scripts run: streams, SHA-256 checksums, form validation, and many smaller additions
+- Faster: style sheets are read once, not each time a page changes, and see-through parts are painted quicker.
+  Large sites also need less memory
+
 ## 0.5.0
 
 - Faster: large scripts are kept in compiled form, so the next visit to a site starts them sooner

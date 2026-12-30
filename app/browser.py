@@ -41,8 +41,8 @@ DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
 ENGINES = [("DuckDuckGo", "https://html.duckduckgo.com/html/?q="), ("Bing", "https://www.bing.com/search?q="),
            ("Brave", "https://search.brave.com/search?q=")]
 DEFAULTS = {
-    "zoom": 9,
-    "zoom_since": 5,            # 0.5.0 made it smaller; see load_data
+    "zoom": 11,
+    "zoom_since": 6,            # the version that last changed this default; see load_data
     "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
     "javascript": True,
@@ -71,7 +71,7 @@ BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
 PANEL, PANEL_HI, KEY = (32, 38, 51), (250, 152, 32), (50, 58, 76)
 TOP, BOTTOM = 32, 26
 ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
-OWN_ZOOM, TEXT_ZOOM = 18, 16        # smallest on our own pages, and as simple text
+OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
@@ -138,8 +138,10 @@ class Browser:
             data.update({k: v for k, v in saved.items()
                          if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
             data["zoom"] = min(ZOOMS[-1], max(ZOOMS[0], data["zoom"]))
-            if "zoom_since" not in saved and data["zoom"] <= 18:
-                data["zoom"] = DEFAULTS["zoom"]     # the old default was saved like a choice
+            since = saved.get("zoom_since", 0)      # old defaults were saved like a choice
+            if since < 5 and data["zoom"] <= 18 or since == 5 and data["zoom"] == 9:
+                data["zoom"] = DEFAULTS["zoom"]
+            data["zoom_since"] = DEFAULTS["zoom_since"]
         except (OSError, ValueError, AttributeError):
             pass
         return data
@@ -261,6 +263,47 @@ class Browser:
                     return pos
                 elif key == "b":
                     return None
+
+    def switches(self, title, rows):
+        """A menu that stays open: left and right change a value, and so does A.
+
+        rows: (name, values, chosen number, set(number)), or (name, text, None, open()).
+        """
+        pos = 0
+        while True:
+            lines = rows()
+            x, y, w, h = self.panel(title, 80 + 34 * len(lines), "Left/Right change   A next   B done")
+            fits = max(1, h // 34)
+            first = min(max(0, pos - fits // 2), max(0, len(lines) - fits))
+            for i in range(first, min(first + fits, len(lines))):
+                name, values, chosen, _ = lines[i]
+                top, here = y + (i - first) * 34, i == pos
+                if here:
+                    self.scr.round(x - 8, top, w + 16, 32, 8, PANEL_HI)
+                ink, soft = ((20, 20, 20), (90, 50, 5)) if here else (BAR_FG, BAR_DIM)
+                self.scr.text(x, top + 5, name, 17, ink, here)
+                value = values if chosen is None else values[chosen]
+                size = self.scr.measure(value, 16, here)[0]
+                right = x + w - (0 if chosen is None else 20)
+                self.scr.text(right - size, top + 6, value, 16, ink if here else soft, here)
+                if chosen is not None:
+                    self.scr.text(right + 9, top + 4, "\u203a", 19, soft, True)
+                    self.scr.text(right - size - 17, top + 4, "\u2039", 19, soft, True)
+            self.scr.show()
+            for key in self.events(60):
+                if key in ("up", "down"):
+                    pos = (pos + (1 if key == "down" else -1)) % len(lines)
+                elif key in ("left", "right", "a"):
+                    _, values, chosen, act = lines[pos]
+                    if chosen is not None:
+                        act((chosen + (-1 if key == "left" else 1)) % len(values))
+                    elif key != "left":
+                        act()
+                elif key in ("b", "start"):
+                    return
+                else:
+                    continue
+                break                           # what is on the screen has changed
 
     def message(self, title, text):
         self.menu(title, ["OK"], text)
@@ -405,22 +448,22 @@ class Browser:
 
     # ------------------------------------------------------------ pages
     OWN_CSS = """<style>
-body{margin:0;padding:20px 22px 26px;font-family:sans-serif;background:linear-gradient(#1b2131,#11141d 420px);background-color:#11141d;color:#eef1f7}
+body{margin:0;padding:20px 22px 26px;box-sizing:border-box;min-height:99vh;font-family:sans-serif;background:linear-gradient(#1b2131,#11141d 420px) no-repeat #11141d;color:#eef1f7}html{background:#11141d}
 h1{margin:0 0 14px;font-size:25px;letter-spacing:-.5px}h1 span{color:#fa9820}
-h4{margin:22px 0 9px;font-size:12px;color:#8f9ab0;text-transform:uppercase;letter-spacing:1px}
-a{color:#eef1f7;text-decoration:none}small{color:#8f9ab0;font-weight:normal;font-size:12px}
+h4{margin:22px 0 9px;font-size:13px;color:#8f9ab0;text-transform:uppercase;letter-spacing:1px}
+a{color:#eef1f7;text-decoration:none}small{color:#8f9ab0;font-weight:normal;font-size:13px}
 form{display:flex;gap:8px;margin:0}input[type=search]{flex:1;padding:11px 16px;border:1px solid #46516a;border-radius:22px;font-size:16px;background:#fff;color:#1e2430}
 input[type=submit]{padding:11px 20px;border:0;border-radius:22px;background:#fa9820;color:#20160a;font-weight:bold;font-size:15px}
 ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 .card{display:flex;gap:12px;align-items:center;padding:10px 13px;background:#232a3b;border:1px solid #303950;border-radius:12px}
-.card b{font-size:14px}.words{flex:1;min-width:0;line-height:1.35}
+.card b{font-size:15px}.words{flex:1;min-width:0;line-height:1.35}
 .icon{width:36px;height:36px;line-height:36px;border-radius:10px;text-align:center;font-weight:bold;font-size:17px;color:#fff}
 .big{background:#2b3349;border-color:#4a587a}.big b{font-size:16px}.big .icon{width:46px;height:46px;line-height:46px;font-size:22px}
 .bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#fa9820}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:13px}
-.tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:12px 6px;background:#232a3b;border:1px solid #303950;border-radius:12px;text-align:center;font-size:12px;line-height:1.3}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:14px}
+.tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:12px 6px;background:#232a3b;border:1px solid #303950;border-radius:12px;text-align:center;font-size:14px;line-height:1.3}
 .tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#3b2c14;border-color:#8a5a17}
-.more{margin-top:20px;text-align:center}.more a{padding:8px 16px;margin:0 4px;border-radius:18px;background:#2b3349;font-size:13px}
+.more{margin-top:20px;text-align:center}.more a{padding:8px 16px;margin:0 4px;border-radius:18px;background:#2b3349;font-size:14px}
 </style>"""
     TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
 
@@ -1310,18 +1353,43 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             options[pick][1]()
 
     def settings(self):
-        d = self.data
-        options = [("Left stick: %s" % ("mouse pointer" if d["pointer"] else "jump between links"), self.toggle_pointer),
-                   ("Pictures: %s" % ("on" if d["images"] else "off"), self.toggle_images),
-                   ("Page style: %s" % ("full" if d["styled"] else "simple text"), self.toggle_styled),
-                   ("JavaScript: %s" % ("on" if d["javascript"] else "off"), self.toggle_js),
-                   ("Ads and trackers: %s" % ("allowed" if d["ads"] else "skipped"), self.toggle_ads),
-                   ("Search with: %s" % d["engine"], self.pick_engine),
-                   ("History: %s" % ("on" if d["history"] else "off"), self.history_settings),
-                   ("Saved website files", self.saved_files)]
-        pick = self.menu("Settings", [o[0] for o in options])
-        if pick is not None:
-            options[pick][1]()
+        d, view = self.data, self.view
+        before = dict(d)
+
+        def switch(name, key, off, on):
+            return name, (off, on), int(d[key]), lambda n: d.update({key: bool(n)})
+
+        def zoom(n):
+            d["zoom"], self.zoom_at = ZOOMS[n], time.time()
+
+        def rows():
+            names = [n for n, _ in ENGINES]
+            return [("Zoom", ["%d%%" % self.percent(z) for z in ZOOMS],
+                     min(range(len(ZOOMS)), key=lambda n: abs(ZOOMS[n] - d["zoom"])), zoom),
+                    switch("Left stick", "pointer", "jumps between links", "mouse pointer"),
+                    switch("Pictures", "images", "off", "on"),
+                    switch("Page style", "styled", "simple text", "full"),
+                    switch("JavaScript", "javascript", "off", "on"),
+                    switch("Ads and trackers", "ads", "skipped", "allowed"),
+                    ("Search with", names, names.index(d["engine"]) if d["engine"] in names else 0,
+                     lambda n: d.update(engine=names[n])),
+                    ("History", "on" if d["history"] else "off", None, self.history_settings),
+                    ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files)]
+        try:
+            self.switches("Settings", rows)
+        finally:
+            self.save_data()
+        self.pointed = 0
+        changed = {k for k in before if before[k] != d[k]}
+        if view is not self.view:
+            return
+        if view.url.startswith("http") and changed & {"javascript", "ads"}:
+            self.go(view.url, view.data, view.referer, replace=True)
+        elif changed & {"images", "styled"}:
+            view.goal = view.scroll
+            self.open_visit(view)
+        elif view.url in ("about:home", "about:history") and changed & {"engine", "history"}:
+            self.go(view.url, replace=True)
 
     def leave(self):
         raise Quit()
@@ -1369,15 +1437,6 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.relayout()
         return True
 
-    def pick_engine(self):
-        names = [n for n, _ in ENGINES]
-        pick = self.menu("Search with", names, start=names.index(self.data["engine"]) if self.data["engine"] in names else 0)
-        if pick is not None:
-            self.data["engine"] = names[pick]
-            self.save_data()
-            if self.view.url == "about:home":
-                self.go("about:home", replace=True)
-
     def history_settings(self):
         pick = self.menu("History", ["Delete the history now",
                                      "Keep a history: %s" % ("on" if self.data["history"] else "off")],
@@ -1389,36 +1448,6 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.data["history"] = self.past.on = not self.data["history"]
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
-        if self.view.url in ("about:home", "about:history"):
-            self.go(self.view.url, replace=True)
-
-    def toggle_pointer(self):
-        self.data["pointer"] = not self.data["pointer"]
-        self.pointed = 0
-        self.save_data()
-
-    def toggle_images(self):
-        self.data["images"] = not self.data["images"]
-        self.save_data()
-        self.view.goal = self.view.scroll
-        self.open_visit(self.view)
-
-    def toggle_styled(self):
-        self.data["styled"] = not self.data["styled"]
-        self.save_data()
-        self.open_visit(self.view)
-
-    def toggle_ads(self):
-        self.data["ads"] = not self.data["ads"]
-        self.save_data()
-        if self.view.url.startswith("http"):
-            self.go(self.view.url, self.view.data, self.view.referer, replace=True)
-
-    def toggle_js(self):
-        self.data["javascript"] = not self.data["javascript"]
-        self.save_data()
-        if self.view.url.startswith("http"):
-            self.go(self.view.url, self.view.data, self.view.referer, replace=True)
 
     def help(self):
         self.message("Buttons",

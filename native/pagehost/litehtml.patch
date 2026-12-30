@@ -71,6 +71,25 @@ index ce1604a..1509e70 100644
  
          bool parse(const std::string& text, document_mode mode);
          void calc_specificity();
+diff --git a/include/litehtml/document.h b/include/litehtml/document.h
+index 042f972..55a1952 100644
+--- a/include/litehtml/document.h
++++ b/include/litehtml/document.h
+@@ -305,6 +305,14 @@ namespace litehtml
+         std::shared_ptr<render_item>   root_render();
+         void                           get_fixed_boxes(position::vector& fixed_boxes);
+         void                           add_fixed_box(const position& pos);
++        const media_query_list_list::vector& media_lists() const
++        {
++            return m_media_lists;
++        }
++        const media_features& get_media_features() const
++        {
++            return m_media;
++        }
+         void                           add_media_list(const media_query_list_list::ptr& list);
+         bool                           media_changed();
+         bool                           lang_changed();
 diff --git a/include/litehtml/element.h b/include/litehtml/element.h
 index 62f6a29..a24dd2a 100644
 --- a/include/litehtml/element.h
@@ -95,8 +114,138 @@ index bd4ea95..f6bba7e 100644
          style                  m_style;
          // Declarations produced by presentational attributes (width/height, size, rows/cols, ...).
          // They are kept apart from m_style so refresh_styles() can re-apply them with the same
+diff --git a/include/litehtml/string_id.h b/include/litehtml/string_id.h
+index d5c7380..a8b0082 100644
+--- a/include/litehtml/string_id.h
++++ b/include/litehtml/string_id.h
+@@ -170,7 +170,13 @@ namespace litehtml
+         _pointer_events_,
+ 
+         // Details open attribute is appended here for the same reason.
+-        _open_, )
++        _open_,
++
++        // Media features that describe the reader's preferences, and separate transform properties.
++        _prefers_color_scheme_, _light_, _dark_, _prefers_reduced_motion_, _reduce_, _no_preference_,
++        _prefers_contrast_, _more_, _less_, _custom_, _prefers_reduced_transparency_, _forced_colors_,
++        _display_mode_, _browser_, _standalone_, _fullscreen_, _scripting_, _property_, _translate_, _scale_,
++        _rotate_, )
+ #undef STRING_ID
+     extern const string_id empty_id; // _id("")
+     extern const string_id star_id;  // _id("*")
+diff --git a/include/litehtml/stylesheet.h b/include/litehtml/stylesheet.h
+index fc447e6..f1092c6 100644
+--- a/include/litehtml/stylesheet.h
++++ b/include/litehtml/stylesheet.h
+@@ -137,6 +137,38 @@ namespace litehtml
+         bool         m_built = false;
+     };
+ 
++    // What @property says about custom properties: https://drafts.css-houdini.org/css-properties-values-api/
++    struct registered_property
++    {
++        css_token_vector initial;
++        bool             has_initial = false;
++        bool             inherits    = true;
++    };
++    inline std::unordered_map<string_id, registered_property> registered_properties;
++
++    // r36s-web-browser: a page is opened anew whenever its scripts have changed it, mostly with the same style
++    // sheets. A parsed sheet is therefore kept for the next document. Only one document at a time may be styled
++    // from these, because the order of the selectors and their layers belong to a document.
++    struct parsed_sheet;
++    class sheet_cache
++    {
++        std::unordered_map<std::string, std::shared_ptr<parsed_sheet>> m_old, m_now;
++
++      public:
++        // Returns nullptr if the sheet isn't known, or if this document uses it already.
++        std::shared_ptr<parsed_sheet> take(const std::string& key);
++        void                          keep(const std::string& key, const std::shared_ptr<parsed_sheet>& sheet)
++        {
++            m_now[key] = sheet;
++        }
++        // Forgets the sheets that the latest document didn't use.
++        void next_document()
++        {
++            m_old = std::move(m_now);
++            m_now.clear();
++        }
++    };
++
+     class css
+     {
+         css_selector::vector m_selectors;
+@@ -171,10 +203,19 @@ namespace litehtml
+ 
+         void sort_selectors();
+ 
++        // Same as parse_css_stylesheet, but reuses what the previous document parsed.
++        void add_sheet(sheet_cache& cache, const std::string& text, const std::string& baseurl,
++                       const std::string& media, const std::shared_ptr<document>& doc);
++
+       private:
++        void merge_layers(css_layer& from, css_layer& to, std::unordered_map<css_layer*, css_layer*>& map);
+         void parse_raw_rules(const raw_rule::vector& rules, const std::string& baseurl,
+                              const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                              bool top_level, css_layer* layer);
++        void parse_nested_group(const raw_rule::ptr& group, const std::string& baseurl,
++                                const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
++                                css_layer* layer, const css_token_vector& selector);
++        void parse_property_rule(const raw_rule::ptr& rule);
+         bool parse_style_rule(const raw_rule::ptr& rule, const std::string& baseurl,
+                               const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                               css_layer* layer, const css_token_vector* parent_selector = nullptr);
+diff --git a/src/css_length.cpp b/src/css_length.cpp
+index befe651..8b76296 100644
+--- a/src/css_length.cpp
++++ b/src/css_length.cpp
+@@ -9,6 +9,25 @@
+ 
+ namespace litehtml
+ {
++    // Nothing slides in or out of view here, so svh, lvh and dvh are all vh. Sizes of containers
++    // are not known this early; the page is the outermost one.
++    static std::string basic_unit(const std::string& unit)
++    {
++        if(unit.size() > 2 && unit[1] == 'v' && (unit[0] == 's' || unit[0] == 'l' || unit[0] == 'd'))
++        {
++            return basic_unit(unit.substr(1));
++        }
++        if(unit == "vi" || unit == "cqw" || unit == "cqi")
++        {
++            return "vw";
++        }
++        if(unit == "vb" || unit == "cqh" || unit == "cqb")
++        {
++            return "vh";
++        }
++        return unit == "cqmin" ? "vmin" : unit == "cqmax" ? "vmax" : unit;
++    }
++
+     struct css_math_expression
+     {
+         enum operation
+@@ -212,7 +231,7 @@ namespace litehtml
+                         }
+                     } else if(token.type == DIMENSION)
+                     {
+-                        const auto unit = css_values(css_units_strings).value_index(lowcase(token.unit()));
++                        const auto unit = css_values(css_units_strings).value_index(basic_unit(lowcase(token.unit())));
+                         if(!unit || *unit == css_units_none || *unit == css_units_percentage)
+                         {
+                             return nullptr;
+@@ -570,7 +589,7 @@ namespace litehtml
+                 return false;
+             }
+ 
+-            auto idx = css_values(css_units_strings).value_index(lowcase(token.unit()));
++            auto idx = css_values(css_units_strings).value_index(basic_unit(lowcase(token.unit())));
+             // note: 1none and 1\% are invalid
+             if(!idx.has_value() || idx.value() == css_units_none || idx.value() == css_units_percentage)
+             {
 diff --git a/src/css_properties.cpp b/src/css_properties.cpp
-index f0cf112..5f41f4e 100644
+index f0cf112..0c0e7e3 100644
 --- a/src/css_properties.cpp
 +++ b/src/css_properties.cpp
 @@ -63,6 +63,21 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
@@ -133,6 +282,59 @@ index f0cf112..5f41f4e 100644
      doc->cvt_units(m_css_height, m_font_metrics, 0_px);
  
      doc->cvt_units(m_css_min_width, m_font_metrics, 0_px);
+@@ -437,6 +457,16 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+     // The computed value of opacity is clamped to [0, 1]. https://drafts.csswg.org/css-color-4/#propdef-opacity
+     m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
+     m_transform = el->get_property<transform_vector>(_transform_, false, {}, offset(m_transform));
++    // translate, rotate and scale come before transform, in this order.
++    for(const auto name : {_scale_, _rotate_, _translate_})
++    {
++        const property_value* value = el->m_style.find_property(name);
++        if(value && value->is<transform_vector>())
++        {
++            const auto& ops = value->get<transform_vector>();
++            m_transform.insert(m_transform.begin(), ops.begin(), ops.end());
++        }
++    }
+     for(auto& op : m_transform)
+     {
+         if(op.type == transform_translate)
+diff --git a/src/document.cpp b/src/document.cpp
+index 3e60d40..3cccdb3 100644
+--- a/src/document.cpp
++++ b/src/document.cpp
+@@ -329,26 +329,21 @@ namespace litehtml
+             }
+ 
+             // parse style sheets linked in document
+-            auto skip = find_overridden_duplicates(m_css);
++            static sheet_cache sheets;
++            auto               skip = find_overridden_duplicates(m_css);
+             for(size_t i = 0; i < m_css.size(); i++)
+             {
+                 if(skip[i])
+                 {
+                     continue;
+                 }
+-                const auto&                css = m_css[i];
+-                media_query_list_list::ptr media;
+-                if(css.media != "")
+-                {
+-                    auto mq_list = parse_media_query_list(css.media, shared_from_this());
+-                    media        = std::make_shared<media_query_list_list>();
+-                    media->add(mq_list);
+-                }
++                const auto& css = m_css[i];
+                 {
+                     LITEHTML_PERF_SCOPE("parse: parse_linked_styles");
+-                    m_styles.parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
++                    m_styles.add_sheet(sheets, css.text, css.baseurl, css.media, shared_from_this());
+                 }
+             }
++            sheets.next_document();
+             // Sort css selectors using CSS rules.
+             {
+                 LITEHTML_PERF_SCOPE("parse: sort_selectors");
 diff --git a/src/element.cpp b/src/element.cpp
 index dad12a7..e63f21f 100644
 --- a/src/element.cpp
@@ -147,7 +349,7 @@ index dad12a7..e63f21f 100644
              return true;
          }
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
-index 24b701e..4df2e37 100644
+index 24b701e..026c189 100644
 --- a/src/html_tag.cpp
 +++ b/src/html_tag.cpp
 @@ -224,6 +224,25 @@ namespace litehtml
@@ -190,6 +392,69 @@ index 24b701e..4df2e37 100644
              uint32_t apply = select(*sel, false);
  
              if(apply != select_no_match)
+@@ -419,10 +445,17 @@ namespace litehtml
+                 return true;
+             }
+         }
+-        if(auto _parent = parent())
++        const auto known = registered_properties.empty() ? registered_properties.end() : registered_properties.find(name);
++        const bool registered = known != registered_properties.end();
++        if(auto _parent = parent(); _parent && (!registered || known->second.inherits))
+         {
+             return _parent->get_custom_property(name, result);
+         }
++        if(registered && known->second.has_initial)
++        {
++            result = known->second.initial;
++            return true;
++        }
+         return false;
+     }
+ 
+diff --git a/src/media_query.cpp b/src/media_query.cpp
+index a914b18..9e9ab70 100644
+--- a/src/media_query.cpp
++++ b/src/media_query.cpp
+@@ -112,6 +112,19 @@ namespace litehtml
+             return compare(pointer_keyword(feat.pointer));
+         case _any_pointer_:
+             return compare(pointer_keyword(feat.any_pointer));
++        case _prefers_color_scheme_:
++            return compare(_light_);
++        case _prefers_reduced_motion_: // nothing is animated
++            return compare(_reduce_);
++        case _prefers_reduced_transparency_:
++        case _prefers_contrast_:
++            return compare(_no_preference_);
++        case _forced_colors_:
++            return compare(_none_);
++        case _display_mode_:
++            return compare(_browser_);
++        case _scripting_:
++            return compare(_enabled_);
+         default:
+             assert(0); // must never happen, unknown media features are handled in parse_media_feature
+             return false;
+@@ -528,6 +541,19 @@ namespace litehtml
+         {"pointer",             {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
+         {"any-pointer",         {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
+ 
++        ////////////////////////////////////////////////
++        // User Preference Media Features
++        ////////////////////////////////////////////////
++
++        // https://drafts.csswg.org/mediaqueries-5/#mf-user-preferences
++        {"prefers-color-scheme",         {_discrete_, _keyword_, {_light_, _dark_}}},
++        {"prefers-reduced-motion",       {_discrete_, _keyword_, {_no_preference_, _reduce_}}},
++        {"prefers-reduced-transparency", {_discrete_, _keyword_, {_no_preference_, _reduce_}}},
++        {"prefers-contrast",             {_discrete_, _keyword_, {_no_preference_, _more_, _less_, _custom_}}},
++        {"forced-colors",                {_discrete_, _keyword_, {_none_, _active_}}},
++        {"display-mode",                 {_discrete_, _keyword_, {_browser_, _standalone_, _fullscreen_}}},
++        {"scripting",                    {_discrete_, _keyword_, {_none_, _enabled_}}},
++
+         ////////////////////////////////////////////////
+         // Deprecated Media Features
+         ////////////////////////////////////////////////
 diff --git a/src/render_inline_context.cpp b/src/render_inline_context.cpp
 index dc79d14..9195139 100644
 --- a/src/render_inline_context.cpp
@@ -231,11 +496,294 @@ index dc79d14..9195139 100644
                                  }
                              }
  
+diff --git a/src/style.cpp b/src/style.cpp
+index 165b2ff..1264edd 100644
+--- a/src/style.cpp
++++ b/src/style.cpp
+@@ -974,6 +974,57 @@ namespace litehtml
+                 add_parsed_property(name, property_value(ops, important));
+                 return;
+             }
++        // One function each, applied before transform: https://drafts.csswg.org/css-transforms-2/#individual-transforms
++        case _translate_:
++        case _scale_:
++        case _rotate_:
++            {
++                transform_vector ops;
++                if(!is_one_of(ident, "none", "initial", "unset"))
++                {
++                    transform_op op;
++                    if(value.empty() || value.size() > 3)
++                    {
++                        return;
++                    }
++                    if(name == _translate_)
++                    {
++                        op.type = transform_translate;
++                        if(!op.tx.from_token(value[0], f_length_percentage) ||
++                           (value.size() > 1 && !op.ty.from_token(value[1], f_length_percentage)))
++                        {
++                            return;
++                        }
++                    } else if(name == _scale_)
++                    {
++                        op.type = transform_scale;
++                        for(size_t i = 0; i < value.size(); i++)
++                        {
++                            if(!is_one_of(value[i].type, NUMBER, PERCENTAGE) || !std::isfinite(value[i].n.number))
++                            {
++                                return;
++                            }
++                        }
++                        const auto factor = [](const css_token& t) {
++                            return static_cast<double>(t.n.number) / (t.type == PERCENTAGE ? 100.0 : 1.0);
++                        };
++                        op.a = factor(value[0]);
++                        op.b = value.size() > 1 ? factor(value[1]) : op.a;
++                    } else
++                    {
++                        float degrees;
++                        op.type = transform_rotate;
++                        if(value.size() != 1 || !parse_angle(value[0], degrees))
++                        {
++                            return;
++                        }
++                        op.a = degrees * 3.14159265358979323846 / 180;
++                    }
++                    ops.push_back(op);
++                }
++                add_parsed_property(name, property_value(ops, important));
++                return;
++            }
+         case _transform_origin_:
+             parse_transform_origin(value, important);
+             return;
 diff --git a/src/stylesheet.cpp b/src/stylesheet.cpp
-index 3873c64..607dba8 100644
+index 3873c64..1eb42f1 100644
 --- a/src/stylesheet.cpp
 +++ b/src/stylesheet.cpp
-@@ -725,6 +725,28 @@ namespace litehtml
+@@ -38,7 +38,9 @@ namespace litehtml
+         // Any such function is unsupported, so it evaluates to false.
+         if(token.type == CV_FUNCTION)
+         {
+-            result = false;
++            // selector( <complex-selector> ) is one we can answer.
++            result = lowcase(token.name()) == "selector" &&
++                     !parse_selector_list(token.value, strict_mode, no_quirks_mode).empty();
+             return true;
+         }
+         // everything but a block is not a <supports-in-parens> at all
+@@ -287,6 +289,13 @@ namespace litehtml
+                     break;
+                 }
+ 
++            // https://drafts.css-houdini.org/css-properties-values-api/#at-property-rule
++            // @property <dashed-ident> { syntax: ...; inherits: ...; initial-value: ... }
++            case _property_:
++                parse_property_rule(rule);
++                import_allowed = false;
++                break;
++
+             default:
+                 css_parse_error("unrecognized rule @" + rule->name);
+             }
+@@ -614,7 +623,7 @@ namespace litehtml
+         {
+             if(nested->type != raw_rule::qualified)
+             {
+-                css_parse_error("unsupported nested rule");
++                parse_nested_group(nested, baseurl, doc, media, layer, selector_tokens);
+                 continue;
+             }
+             parse_style_rule(nested, baseurl, doc, media, layer, &selector_tokens);
+@@ -622,6 +631,186 @@ namespace litehtml
+         return true;
+     }
+ 
++    // @media, @supports and @layer inside a style rule: https://drafts.csswg.org/css-nesting-1/#conditionals
++    // .a { @media m { color: red } } stands for @media m { .a { color: red } }
++    void css::parse_nested_group(const raw_rule::ptr& group, const std::string& baseurl,
++                                 const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
++                                 css_layer* layer, const css_token_vector& selector)
++    {
++        if(group->block.type != CURLY_BLOCK)
++        {
++            return;
++        }
++        auto       inner_media = media;
++        css_layer* inner_layer = layer;
++        switch(_id(lowcase(group->name)))
++        {
++        case _media_:
++            {
++                auto mq_list = parse_media_query_list(group->prelude, doc);
++                if(!mq_list.empty())
++                {
++                    inner_media = std::make_shared<media_query_list_list>(media ? *media : media_query_list_list());
++                    inner_media->add(mq_list);
++                    if(doc)
++                    {
++                        doc->add_media_list(inner_media);
++                    }
++                }
++                break;
++            }
++        case _supports_:
++            if(!eval_supports_condition(normalize(group->prelude, f_componentize), doc ? doc->container() : nullptr))
++            {
++                return;
++            }
++            break;
++        case _layer_:
++            {
++                int                      index = 0;
++                std::vector<std::string> name;
++                skip_whitespace(group->prelude, index);
++                if(index == static_cast<int>(group->prelude.size()))
++                {
++                    inner_layer = create_anonymous_layer(layer);
++                } else if(parse_layer_name(group->prelude, index, name))
++                {
++                    inner_layer = find_or_create_layer(layer, name);
++                } else
++                {
++                    return;
++                }
++                break;
++            }
++        default:
++            css_parse_error("unsupported nested rule");
++            return;
++        }
++        auto rule     = std::make_shared<raw_rule>(raw_rule::qualified);
++        rule->prelude = selector;
++        rule->block   = std::move(group->block);
++        parse_style_rule(rule, baseurl, doc, inner_media, inner_layer);
++    }
++
++    void css::parse_property_rule(const raw_rule::ptr& rule)
++    {
++        int index = 0;
++        skip_whitespace(rule->prelude, index);
++        const css_token& token = at(rule->prelude, index);
++        if(rule->block.type != CURLY_BLOCK || token.type != IDENT || token.name().compare(0, 2, "--") != 0)
++        {
++            return;
++        }
++        raw_declaration::vector decls;
++        raw_rule::vector        nested;
++        css_parser::borrow_tokens(rule->block.value).consume_style_block_contents(decls, nested);
++        registered_property property;
++        for(auto& decl : decls)
++        {
++            const auto name = lowcase(decl.name);
++            if(name == "initial-value")
++            {
++                property.initial     = normalize(decl.value, f_componentize | f_remove_whitespace);
++                property.has_initial = true;
++            } else if(name == "inherits")
++            {
++                for(const auto& t : decl.value)
++                {
++                    if(t.type == IDENT)
++                    {
++                        property.inherits = t.ident() != "false";
++                    }
++                }
++            }
++        }
++        registered_properties[_id(token.name())] = std::move(property);
++    }
++
++    struct parsed_sheet
++    {
++        css                                                sheet;
++        std::vector<css_layer*>                            layers; // of each selector, within this sheet
++        media_query_list_list::vector                      media;
++        std::unordered_map<string_id, registered_property> properties;
++    };
++
++    std::shared_ptr<parsed_sheet> sheet_cache::take(const std::string& key)
++    {
++        auto found = m_old.find(key);
++        if(found == m_old.end())
++        {
++            return nullptr;
++        }
++        auto sheet = std::move(found->second);
++        m_old.erase(found);
++        m_now[key] = sheet;
++        return sheet;
++    }
++
++    void css::merge_layers(css_layer& from, css_layer& to, std::unordered_map<css_layer*, css_layer*>& map)
++    {
++        map[&from] = &to;
++        for(const auto& child : from.children)
++        {
++            merge_layers(*child, child->anonymous ? *create_anonymous_layer(&to) : *find_or_create_layer(&to, {child->name}),
++                         map);
++        }
++    }
++
++    void css::add_sheet(sheet_cache& cache, const std::string& text, const std::string& baseurl,
++                        const std::string& media, const std::shared_ptr<document>& doc)
++    {
++        const auto& screen = doc->get_media_features();
++        std::string key    = std::to_string(int(doc->mode())) + ' ' + std::to_string(float(screen.width)) + ' ' +
++                          std::to_string(float(screen.height)) + ' ' + baseurl + '\n' + media + '\n' + text;
++        auto parsed = cache.take(key);
++        if(!parsed)
++        {
++            parsed = std::make_shared<parsed_sheet>();
++            media_query_list_list::ptr list;
++            if(!media.empty())
++            {
++                list = std::make_shared<media_query_list_list>();
++                list->add(parse_media_query_list(media, doc));
++            }
++            // What parsing leaves outside the sheet is noted down too.
++            auto others = std::move(registered_properties);
++            registered_properties.clear();
++            const size_t before = doc->media_lists().size();
++            parsed->sheet.parse_css_stylesheet(text, baseurl, doc, list);
++            parsed->media.assign(doc->media_lists().begin() + std::ptrdiff_t(before), doc->media_lists().end());
++            parsed->properties    = std::move(registered_properties);
++            registered_properties = std::move(others);
++            for(const auto& selector : parsed->sheet.m_selectors)
++            {
++                parsed->layers.push_back(selector->m_layer);
++            }
++            // An imported sheet may still be on its way.
++            if(text.find("@import") == std::string::npos)
++            {
++                cache.keep(key, parsed);
++            }
++        } else
++        {
++            for(const auto& list : parsed->media)
++            {
++                doc->add_media_list(list);
++            }
++        }
++        for(const auto& [name, property] : parsed->properties)
++        {
++            registered_properties[name] = property;
++        }
++        std::unordered_map<css_layer*, css_layer*> map;
++        merge_layers(parsed->sheet.m_outer_layer, m_outer_layer, map);
++        for(size_t i = 0; i < parsed->layers.size(); i++)
++        {
++            const auto& selector = parsed->sheet.m_selectors[i];
++            selector->m_layer    = map[parsed->layers[i]];
++            add_selector(selector);
++        }
++    }
++
+     void css::sort_selectors()
+     {
+         // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the
+@@ -725,6 +914,28 @@ namespace litehtml
          for(std::uint32_t index = 0; index < static_cast<std::uint32_t>(selectors.size()); ++index)
          {
              const css_selector& selector = *selectors[index];
@@ -264,3 +812,356 @@ index 3873c64..607dba8 100644
              if(has_selection_pseudo_element(selector.m_right))
              {
                  // Universal ::selection rules are collected by the document once; only the scoped ones are kept
+diff --git a/src/web_color.cpp b/src/web_color.cpp
+index 4893bcc..0236c57 100644
+--- a/src/web_color.cpp
++++ b/src/web_color.cpp
+@@ -477,9 +477,337 @@ namespace litehtml
+     }
+ 
+     // https://drafts.csswg.org/css-color-5/#typedef-color-function
+-    bool parse_func_color(const css_token& tok, web_color& color)
++    // Colors in other spaces are converted to sRGB as they are read.
++    // https://drafts.csswg.org/css-color-4/#color-conversion-code
++    namespace
+     {
+-        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color);
++        struct color_channels
++        {
++            double v[3] = {0, 0, 0};
++            double a    = 1;
++        };
++
++        double to_linear(double c)
++        {
++            const double m = std::fabs(c);
++            return m <= 0.04045 ? c / 12.92 : std::copysign(std::pow((m + 0.055) / 1.055, 2.4), c);
++        }
++
++        double from_linear(double c)
++        {
++            const double m = std::fabs(c);
++            return m <= 0.0031308 ? c * 12.92 : std::copysign(1.055 * std::pow(m, 1 / 2.4) - 0.055, c);
++        }
++
++        void multiply(const double (&m)[9], double (&v)[3])
++        {
++            const double x = v[0], y = v[1], z = v[2];
++            for(int i = 0; i < 3; i++)
++            {
++                v[i] = m[i * 3] * x + m[i * 3 + 1] * y + m[i * 3 + 2] * z;
++            }
++        }
++
++        // linear sRGB to Oklab and back
++        void to_oklab(double (&v)[3])
++        {
++            multiply({0.4122214708, 0.5363325363, 0.0514459929, 0.2119034982, 0.6806995451, 0.1073969566, 0.0883024619,
++                      0.2817188376, 0.6299787005},
++                     v);
++            for(auto& x : v)
++            {
++                x = std::cbrt(x);
++            }
++            multiply({0.2104542553, 0.7936177850, -0.0040720468, 1.9779984951, -2.4285922050, 0.4505937099,
++                      0.0259040371, 0.7827717662, -0.8086757660},
++                     v);
++        }
++
++        void from_oklab(double (&v)[3])
++        {
++            multiply({1, 0.3963377774, 0.2158037573, 1, -0.1055613458, -0.0638541728, 1, -0.0894841775, -1.2914855480},
++                     v);
++            for(auto& x : v)
++            {
++                x = x * x * x;
++            }
++            multiply({4.0767416621, -3.3077115913, 0.2309699292, -1.2684380046, 2.6097574011, -0.3413193965,
++                      -0.0041960863, -0.7034186147, 1.7076147010},
++                     v);
++        }
++
++        void from_lab(double (&v)[3])
++        {
++            const double fy = (v[0] + 16) / 116, fx = v[1] / 500 + fy, fz = fy - v[2] / 200;
++            const auto   cube = [](double f) { return f * f * f > 216.0 / 24389 ? f * f * f : (116 * f - 16) * 27 / 24389; };
++            v[0] = cube(fx) * 0.9642956764;
++            v[1] = cube(fy);
++            v[2] = cube(fz) * 0.8251046025;
++            // XYZ under D50 to linear sRGB
++            multiply({3.1341359569, -1.6173863321, -0.4906619460, -0.9787955570, 1.9162543773, 0.0334427365,
++                      0.0719553933, -0.2289767889, 1.4053860547},
++                     v);
++        }
++
++        // r, g, b from 0 to 1, or what the function is made of: used to resolve "from <color>".
++        color_channels channels_of(const web_color& c, const std::string& space)
++        {
++            color_channels ret;
++            ret.v[0] = c.red / 255.0;
++            ret.v[1] = c.green / 255.0;
++            ret.v[2] = c.blue / 255.0;
++            ret.a    = c.alpha / 255.0;
++            if(space == "rgb" || space == "rgba" || space == "srgb")
++            {
++                return ret;
++            }
++            for(auto& x : ret.v)
++            {
++                x = to_linear(x);
++            }
++            if(space == "oklab" || space == "oklch")
++            {
++                to_oklab(ret.v);
++            }
++            if(space == "oklch")
++            {
++                const double a = ret.v[1], b = ret.v[2];
++                ret.v[1] = std::hypot(a, b);
++                ret.v[2] = std::atan2(b, a) * 180 / 3.14159265358979323846;
++            }
++            return ret;
++        }
++
++        web_color make_color(double (&v)[3], double a, bool linear)
++        {
++            const auto to_byte = [](double x) {
++                return static_cast<byte>(std::isfinite(x) ? std::lround(std::min(1.0, std::max(0.0, x)) * 255) : 0);
++            };
++            if(linear)
++            {
++                for(auto& x : v)
++                {
++                    x = from_linear(x);
++                }
++            }
++            return {to_byte(v[0]), to_byte(v[1]), to_byte(v[2]), to_byte(a)};
++        }
++    } // namespace
++
++    // oklch() oklab() lch() lab() color(), and any of them or rgb() with "from <color>"
++    static bool parse_wide_func(const css_token& tok, web_color& color, document_container* container)
++    {
++        if(tok.type != CV_FUNCTION)
++        {
++            return false;
++        }
++        std::string name = lowcase(tok.name());
++        if(!is_one_of(name, "oklch", "oklab", "lch", "lab", "color", "rgb", "rgba"))
++        {
++            return false;
++        }
++        const auto&    tokens = tok.value;
++        size_t         i      = 0;
++        bool           from   = false;
++        web_color      origin;
++        if(tokens.size() > 2 && tokens[0].type == IDENT && tokens[0].ident() == "from")
++        {
++            if(!parse_color(tokens[1], origin, container) || origin.is_current_color)
++            {
++                return false;
++            }
++            from = true;
++            i    = 2;
++        }
++        if(name == "color")
++        {
++            if(i >= tokens.size() || tokens[i].type != IDENT)
++            {
++                return false;
++            }
++            name = tokens[i++].ident();
++            if(!is_one_of(name, "srgb", "srgb-linear", "display-p3"))
++            {
++                return false;
++            }
++        } else if((name == "rgb" || name == "rgba" || name == "lab" || name == "lch") && from != (name[0] == 'r'))
++        {
++            return false;
++        }
++        if(tokens.size() != i + 3 && !(tokens.size() == i + 5 && tokens[i + 3].ch == '/'))
++        {
++            return false;
++        }
++
++        const bool     rgb   = name[0] == 'r', polar = name == "oklch" || name == "lch";
++        const auto     known = from ? channels_of(origin, name) : color_channels();
++        const char*    names = rgb || name[0] == 's' || name[0] == 'd' ? "rgb" : polar ? "lch" : "lab";
++        // what 100% stands for
++        const double   full[3] = {name == "lab" || name == "lch" ? 100.0 : 1.0,
++                                  name == "oklab" || name == "oklch" ? 0.4 : name == "lab" ? 125.0 : name == "lch" ? 150.0 : 1.0,
++                                  name == "oklab" ? 0.4 : name == "lab" ? 125.0 : 1.0};
++        color_channels c;
++        if(from)
++        {
++            c.a = known.a;
++        }
++        for(size_t n = i; n < tokens.size(); n++)
++        {
++            const size_t at_ = n - i;
++            if(at_ == 3)
++            {
++                continue; // the slash
++            }
++            const css_token& t   = tokens[n];
++            double&          out = at_ == 4 ? c.a : c.v[at_];
++            float            angle;
++            if(t.type == NUMBER)
++            {
++                out = t.n.number / (rgb && at_ < 3 ? 255.0 : 1.0);
++            } else if(t.type == PERCENTAGE)
++            {
++                out = t.n.number / 100.0 * (at_ == 4 ? 1.0 : full[at_]);
++            } else if(polar && at_ == 2 && parse_angle(t, angle))
++            {
++                out = angle;
++            } else if(t.type == IDENT && t.ident() == "none")
++            {
++                out = 0;
++            } else if(from && t.type == IDENT)
++            {
++                const std::string id = t.ident();
++                if(id == "alpha")
++                {
++                    out = known.a;
++                } else if(id.size() == 1 && std::string(names).find(id) != std::string::npos)
++                {
++                    out = known.v[std::string(names).find(id)];
++                } else
++                {
++                    return false;
++                }
++            } else
++            {
++                return false;
++            }
++        }
++
++        if(polar)
++        {
++            const double hue = c.v[2] * 3.14159265358979323846 / 180, chroma = std::max(0.0, c.v[1]);
++            c.v[1] = chroma * std::cos(hue);
++            c.v[2] = chroma * std::sin(hue);
++        }
++        if(name == "oklab" || name == "oklch")
++        {
++            from_oklab(c.v);
++        } else if(name == "lab" || name == "lch")
++        {
++            from_lab(c.v);
++        } else if(name == "display-p3")
++        {
++            for(auto& x : c.v)
++            {
++                x = to_linear(x);
++            }
++            multiply({1.2249401763, -0.2249401763, 0, -0.0420569547, 1.0420569547, 0, -0.0196375546, -0.0786360456,
++                      1.0982736001},
++                     c.v);
++        }
++        color = make_color(c.v, c.a, !rgb && name != "srgb");
++        return true;
++    }
++
++    // color-mix( in <space> , <color> <percentage>? , <color> <percentage>? )
++    // https://drafts.csswg.org/css-color-5/#color-mix
++    static bool parse_color_mix(const css_token& tok, web_color& color, document_container* container)
++    {
++        if(tok.type != CV_FUNCTION || lowcase(tok.name()) != "color-mix")
++        {
++            return false;
++        }
++        const auto list = parse_comma_separated_list(tok.value);
++        if(list.size() != 3 || list[0].size() < 2 || list[0][0].ident() != "in")
++        {
++            return false;
++        }
++        const std::string space = list[0][1].ident();
++        web_color         c[2];
++        double            p[2] = {-1, -1};
++        for(int i = 0; i < 2; i++)
++        {
++            bool found = false;
++            for(const auto& t : list[i + 1])
++            {
++                if(t.type == PERCENTAGE && p[i] < 0)
++                {
++                    p[i] = std::min(100.f, std::max(0.f, t.n.number)) / 100.0;
++                } else if(!found && parse_color(t, c[i], container))
++                {
++                    found = true;
++                } else
++                {
++                    return false;
++                }
++            }
++            if(!found)
++            {
++                return false;
++            }
++        }
++        if(c[0].is_current_color || c[1].is_current_color)
++        {
++            color = web_color::current_color; // not known yet: closest there is
++            return true;
++        }
++        if(p[0] < 0 && p[1] < 0)
++        {
++            p[0] = p[1] = 0.5;
++        } else if(p[0] < 0)
++        {
++            p[0] = 1 - p[1];
++        } else if(p[1] < 0)
++        {
++            p[1] = 1 - p[0];
++        }
++        const double sum = p[0] + p[1];
++        if(sum <= 0)
++        {
++            return false;
++        }
++        const std::string how   = space == "srgb" || space == "hsl" || space == "hwb" ? "srgb"
++                                  : space == "srgb-linear" || space == "xyz"          ? "srgb-linear"
++                                                                                      : "oklab";
++        const auto        one   = channels_of(c[0], how), two = channels_of(c[1], how);
++        const double      w     = p[0] / sum, alpha = one.a * w + two.a * (1 - w);
++        double            v[3];
++        for(int i = 0; i < 3; i++)
++        {
++            v[i] = alpha > 0 ? (one.v[i] * one.a * w + two.v[i] * two.a * (1 - w)) / alpha : 0;
++        }
++        if(how == "oklab")
++        {
++            from_oklab(v);
++        }
++        color = make_color(v, alpha * std::min(1.0, sum), how != "srgb");
++        return true;
++    }
++
++    // light-dark( <color> , <color> ): pages are shown light
++    static bool parse_light_dark(const css_token& tok, web_color& color, document_container* container)
++    {
++        if(tok.type != CV_FUNCTION || lowcase(tok.name()) != "light-dark")
++        {
++            return false;
++        }
++        const auto list = parse_comma_separated_list(tok.value);
++        return list.size() == 2 && list[0].size() == 1 && parse_color(list[0][0], color, container);
++    }
++
++    bool parse_func_color(const css_token& tok, web_color& color, document_container* container)
++    {
++        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color) || parse_wide_func(tok, color, container) ||
++               parse_color_mix(tok, color, container) || parse_light_dark(tok, color, container);
+     }
+ 
+     std::string resolve_name(const std::string& name, document_container* container)
+@@ -523,7 +851,7 @@ namespace litehtml
+     // https://drafts.csswg.org/css-color-5/#typedef-color
+     bool parse_color(const css_token& tok, web_color& color, document_container* container)
+     {
+-        return parse_hash_color(tok, color) || parse_func_color(tok, color) || parse_name_color(tok, color, container);
++        return parse_hash_color(tok, color) || parse_func_color(tok, color, container) || parse_name_color(tok, color, container);
+     }
+ 
+     web_color web_color::darken(double fraction) const

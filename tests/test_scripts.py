@@ -58,6 +58,25 @@ def serve():
     return "http://127.0.0.1:%d" % httpd.server_address[1]
 
 
+# What current sites expect from a browser; it writes down what is missing.
+MODERN = r"""<p id=o></p><form id=f><label for=a>x</label><input id=a required><input id=e type=email value=bad><select id=s><option>1</select></form><iframe id=fr></iframe><script>
+(async()=>{const r=[];const t=(n,v)=>{if(!v)r.push(n)};
+const rs=new ReadableStream({start(c){c.enqueue('a');c.enqueue('b');c.close()}});let s='';for await(const x of rs)s+=x;t('iter',s==='ab');
+let n=0;const p=new ReadableStream({pull(c){n<3?c.enqueue(n++):c.close()}}).pipeThrough(new TransformStream({transform(v,c){c.enqueue(v*2)},flush(c){c.enqueue('end')}}));let q=[];for await(const x of p)q.push(x);t('pipe',q.join()==='0,2,4,end');
+const [x,y]=new ReadableStream({start(c){c.enqueue(1);c.enqueue(2);c.close()}}).tee();const all=async z=>{const o=[];for await(const v of z)o.push(v);return o.join()};t('tee',(await all(x))==='1,2'&&(await all(y))==='1,2');
+const res=new Response('héllo');const rd=res.body.pipeThrough(new TextDecoderStream()).getReader();t('body',(await rd.read()).value==='héllo');t('body end',(await rd.read()).done);
+t('stream response',await new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{"a":1}'));c.close()}})).json().then(v=>v.a===1));
+let err;try{await new ReadableStream({start(c){c.error(new Error('no'))}}).getReader().read()}catch(e){err=e.message}t('error',err==='no');
+const b=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('abc')));t('sha',[...b].map(v=>v.toString(16).padStart(2,'0')).join('')==='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+const mm=[['(min-width:600px) and (max-width:700px)',1],['(min-width:700px)',0],['(width >= 600px)',1],['(400px <= width < 641px)',1],['print',0],['not print',1],['screen and (min-width:100px)',1],['not all and (min-width:100px)',0],['(prefers-color-scheme: dark)',0],['(prefers-color-scheme: light)',1],['(min-width:9999px), (min-width:1px)',1],['(min-width:9999px) or (hover:none)',1],['not (min-width:9999px)',1],['(min-width:40em)',1],['((min-width:1px) and (max-width:2px)) or (pointer:coarse)',1],['(hover)',0],['(orientation:landscape)',1]];for(const [m,w] of mm)t(m,matchMedia(m).matches===!!w);
+t('required',!a.checkValidity()&&a.validity.valueMissing&&!a.validity.valid);a.value='1';t('ok',a.checkValidity());t('email',e.validity.typeMismatch);t('labels',a.labels.length===1);e.setCustomValidity('x');t('custom',e.validationMessage==='x');t('form valid',f.checkValidity!==undefined&&typeof f.checkValidity()==='boolean');
+const o=document.createElement('option');o.textContent='2';s1=document.getElementById('s');s1.add(o);t('select add',s1.children.length===2);
+t('frame',fr.contentWindow&&fr.contentDocument.body&&fr.contentWindow.Array===Array&&fr.contentWindow.parent===window);t('div no frame',document.body.contentWindow===undefined);t('instanceof',navigator instanceof Navigator&&localStorage instanceof Storage&&!({} instanceof Navigator));
+t('rect',new DOMRect(1,2,3,4).right===4);let l=[];await Promise.all([navigator.locks.request('k',async()=>{l.push(1);await new Promise(r=>setTimeout(r,20));l.push(2)}),navigator.locks.request('k',()=>{l.push(3)})]);t('locks',l.join()==='1,2,3');
+const vt=document.startViewTransition(()=>{document.title='vt'});await vt.finished;t('view transition',document.title==='vt');t('post',await scheduler.postTask(()=>5)===5);
+document.getElementById('o').textContent='failed: ['+r.join(' | ')+']'})().catch(e=>{document.getElementById('o').textContent='threw '+e+e.stack})</script>"""
+
+
 class Tab:
     """The part of browser.py that talks to an Engine, without a screen."""
 
@@ -218,6 +237,11 @@ def main():
       o.textContent = `hits ${hits > 500} wrong ${wrong.length} ${wrong.slice(0, 5)}`;</script>""")
     check("elements are found as before", "hits true wrong 0" in pick.text(), pick.text())
     pick.eng.stop()
+
+    late = Tab(there + "/", MODERN)
+    late.wait(lambda: "failed" in late.text() or "threw" in late.text())
+    check("modern JavaScript", "failed: []" in late.text(), late.text())
+    late.eng.stop()
 
     # The rules hold even if a page took over the engine process completely.
     eng = other.eng

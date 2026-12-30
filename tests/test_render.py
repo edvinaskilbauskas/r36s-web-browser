@@ -4,6 +4,7 @@
 Needs SDL2 and SDL2_image. Run: python3 tests/test_render.py
 """
 
+import concurrent.futures
 import http.server
 import os
 import struct
@@ -61,6 +62,85 @@ class Server(http.server.BaseHTTPRequestHandler):
 
 class Scr:
     w, h = 640, 480
+
+
+# Each rule should turn a box green. Current sites are built from these.
+MODERN = {
+    'tw border': '@property --bs{syntax:"*";inherits:false;initial-value:solid}#t{width:80px;height:20px;border:10px;border-style:var(--bs);border-width:10px;border-color:green;background:green}',
+    'tw noinherit': '@property --p{syntax:"*";inherits:false;initial-value:green}body{--p:red}#t{background:var(--p)}',
+    'inherit prop': '@property --p{syntax:"*";inherits:true;initial-value:red}body{--p:green}#t{background:var(--p)}',
+    'lab': '#t{background:lab(46.2775% -47.5521 48.5837)}',
+    'lch': '#t{background:lch(46.2775% 67.9842 134.3838)}',
+    'p3': '#t{background:color(srgb 0 .50196 0)}',
+    'mix oklab': '#t{background:color-mix(in oklab,green,green)}',
+    'mix transparent': '#t{background:color-mix(in oklab,rgb(0 128 0) 100%,transparent)}',
+    'mix var': ':root{--g:oklch(51.98% 0.1769 142.5)}#t{background:color-mix(in oklab,var(--g) 100%,transparent)}',
+    'ld dark kept light': ':root{color-scheme:light dark}#t{background:light-dark(green,red)}',
+    'dark off': '#t{background:green}@media (prefers-color-scheme:dark){#t{background:red}}',
+    'motion': '@media (prefers-reduced-motion:reduce){#t{background:green}}',
+    'no-pref': '#t{background:green}@media (prefers-reduced-motion:no-preference){#t{background:red}}',
+    'nested supports': '#t{@supports (display:grid){background:green}}',
+    'nested deep': '#t{@media (min-width:1px){&:not(.z){background:green}}}',
+    'nested layer': '#t{@layer q{background:green}}',
+    'rotate': '#t{rotate:0deg;background:green}',
+    'scale': '#t{scale:1;background:green}',
+    'translate pct': '#t{margin-left:100px;translate:-100% 0;background:green}',
+    'calc dvh': '#t{height:0;height:calc(100dvh - 300px);background:green}',
+    'supports oklch': '@supports (color:oklch(0% 0 0)){#t{background:green}}',
+    'supports badsel': '#t{background:green}@supports selector(::zz-foo:::){#t{background:red}}',
+    '@layer': '@layer a{#t{background:green}}',
+    '@layer order': '@layer a,b;@layer b{#t{background:green}}@layer a{#t{background:red}}',
+    'unlayered wins': '#t{background:green}@layer a{#t#t{background:red}}',
+    'nesting &': 'body{& #t{background:green}}',
+    'nesting plain': 'body{#t{background:green}}',
+    'nesting media': '#t{@media (min-width:1px){background:green}}',
+    ':is': ':is(#t,.q){background:green}',
+    ':where': ':where(#t){background:green}',
+    ':has': 'body:has(#t) #t{background:green}',
+    ':not list': '#t:not(.a,.b){background:green}',
+    'oklch': '#t{background:oklch(51.98% 0.1769 142.5)}',
+    'oklab': '#t{background:oklab(0.5198 -0.1403 0.1077)}',
+    'color-mix': '#t{background:color-mix(in srgb,green 100%,red)}',
+    'rgb space': '#t{background:rgb(0 128 0 / 100%)}',
+    'hsl space': '#t{background:hsl(120deg 100% 25.1%)}',
+    'light-dark': '#t{background:light-dark(green,red)}',
+    'var fallback': '#t{background:var(--x,green)}',
+    '@property': '@property --p{syntax:"<color>";inherits:false;initial-value:green}#t{background:var(--p)}',
+    '@supports': '@supports (display:grid){#t{background:green}}',
+    '@supports not': '#t{background:green}@supports not (display:grid){#t{background:red}}',
+    '@supports sel': '@supports selector(:has(a)){#t{background:green}}',
+    'media range': '@media (width>=100px){#t{background:green}}',
+    'media not': '#t{background:green}@media not all and (min-width:10px){#t{background:red}}',
+    'prefers': '@media (prefers-color-scheme:light){#t{background:green}}',
+    'hover none': '#t{background:green}@media (hover:none) and (pointer:foo){#t{background:red}}',
+    'clamp': '#t{width:0;width:clamp(100px,50vw,200px);background:green}',
+    'min()': '#t{width:0;width:min(200px,50vw);background:green}',
+    'calc nested': '#t{width:0;width:calc(calc(10px + 2em)*3);background:green}',
+    'calc var': ':root{--s:.25rem}#t{width:0;width:calc(var(--s)*20);background:green}',
+    'aspect': '#t{height:auto;aspect-ratio:1;background:green}',
+    'inset': '#t{position:absolute;inset:0;width:auto;height:auto;background:green}',
+    'logical': '#t{width:0;inline-size:100px;background:green}',
+    'padding-inline': '#t{width:0;padding-inline:50px;background:green}',
+    'dvh': '#t{height:0;height:50dvh;background:green}',
+    'gradient oklch': '#t{background:linear-gradient(in oklab,green,green)}',
+    'currentcolor': '#t{color:green;background:currentColor}',
+    ':root vars in is': ':is(:root){--c:green}#t{background:var(--c)}',
+    '::before': '#t::before{content:"";display:block;width:100px;height:40px;background:green}',
+    'important layer': '@layer a{#t{background:green!important}}#t{background:red}',
+    'translate': '#t{translate:0 0;background:green}',
+    'transform': '#t{margin-left:300px;transform:translateX(-300px);background:green}',
+    'translate prop': '#t{margin-left:300px;translate:-300px;background:green}',
+    'mask none': '#t{background:green;mask:none}',
+    'sticky': '#t{position:sticky;top:0;background:green}',
+    'minmax grid': 'body{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr))}#t{background:green}',
+    'subgrid': '#t{display:grid;grid-template-columns:subgrid;background:green}',
+    'attr cs': '[ID="t" i]{background:green}',
+    ':focus-visible': '#t{background:green}#t:focus-visible{background:red}',
+    'content-visibility': '#t{content-visibility:auto;background:green}',
+    'starting-style': '#t{background:green;@starting-style{background:red}}',
+    'relative color': '#t{background:rgb(from green r g b)}',
+    'round': '#t{width:round(103px,10px);background:green}',
+}
 
 
 class Shown:
@@ -146,6 +226,33 @@ def main():
         check("no more files or processes", "Max open files            3 " in limits
               and "Max processes             0 " in limits, limits)
     s.p.stop()
+    def green(rule):
+        one = Shown("http://127.0.0.1:1/", "<html><head><style>body{margin:0}#t{width:100px;height:40px}</style><style>%s</style></head>"
+                    "<body><div id=t></div></body></html>" % rule, height=96)
+        seen = one.at(20, 20)
+        one.p.stop()
+        return close(seen, (0, 128, 0), 3)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        missing = [name for name, ok in zip(MODERN, pool.map(green, MODERN.values())) if not ok]
+    check("modern CSS (%d rules)" % len(MODERN), not missing, missing)
+
+    # A page is opened again with the same sheets, or others: parsed ones are kept, but must not leak.
+    p = styled.Painter(here, Scr, 422, True)
+    wrong = []
+    sheet = "<style>@layer a,b;@layer b{#t{color:%s}}@layer a{#t{color:red}}@media(min-width:1px){#t{height:%dpx}}</style>"
+    for n, (extra, want) in enumerate((("", 40), ("", 40), ("<style>@layer b{#t{height:90px!important}}</style>", 90), ("", 40),
+                                       (sheet % ("red", 60), 60), ("", 40))):
+        page = Page(here, "<style>body{margin:0}</style>%s%s<div id=t></div><a href=/x>x</a>" % (sheet % ("green", 40), extra))
+        p.load(page, 16, False)
+        got, end = None, time.time() + 10 * SLOW
+        while time.time() < end and not (got and got.page is page):
+            got = p.newest() or got
+            time.sleep(0.01)
+        if not got or got.page is not page or abs(got.targets[0][1][0].y - want) > 4:
+            wrong.append((n, want, got and got.targets[0][1][0].y))
+    check("kept style sheets", not wrong, wrong)
+    p.stop()
+
     big = Shown(here, "<body style='margin:0'>" + "<a href=/x>x</a> <p>y" * 40, zoom=32)
     check("zoom", big.rect(lambda t: True).h > 1.8 * s.rect(lambda t: isinstance(t, Link)).h)
     big.p.stop()

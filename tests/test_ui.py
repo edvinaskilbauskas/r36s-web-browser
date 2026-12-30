@@ -142,7 +142,7 @@ def pointer(app, base, play, check, stick, styled):
     app.view.focus = None
     app.zoom(1)
     app.zoom(1)
-    check("the new zoom is shown at once", app.toast[0] == "70%" and app.data["zoom"] == 13 and app.moving(), app.toast)
+    check("the new zoom is shown at once", app.toast[0] == "80%" and app.data["zoom"] == 14 and app.moving(), app.toast)
     app.draw_page()                         # the preview
     app.scr.show()
     play()
@@ -155,7 +155,7 @@ def pointer(app, base, play, check, stick, styled):
             if not app.painter.ghost:
                 break
             time.sleep(0.02)
-        check("the preview gives way to the new page", app.painter.ghost is None and app.layout.zoom == 13)
+        check("the preview gives way to the new page", app.painter.ghost is None and app.layout.zoom == 14)
     for _ in range(20):
         app.zoom(1)
     check("zoom ends at 200%", app.data["zoom"] == 36 and app.percent() == 200)
@@ -165,20 +165,54 @@ def pointer(app, base, play, check, stick, styled):
     while app.data["zoom"] < was:
         app.zoom(1)
     play()
-    check("50% is the usual size", app.percent() == 50 and app.data["zoom"] == was)
+    check("60% is the usual size", app.percent() == 60 and app.data["zoom"] == was)
     app.go("about:home")
     play()
-    check("but not for the browser's own pages", app.size() == 18 and (not styled or app.layout.zoom == 18))
+    check("but not for the browser's own pages", app.size() == 13 and (not styled or app.layout.zoom == 13))
     app.go(base)
     play()
     held = app.data
-    for saved, want in (('{"zoom": 18}', 9), ('{"zoom": 11}', 9), ('{"zoom": 27}', 27), ('{"zoom": 18, "zoom_since": 5}', 18),
-                        ('{"zoom": 500, "zoom_since": 5}', 36), ("[]", 9), ("", 9)):
+    for saved, want in (('{"zoom": 18}', 11), ('{"zoom": 27}', 27), ('{"zoom": 9, "zoom_since": 5}', 11),
+                        ('{"zoom": 18, "zoom_since": 5}', 18), ('{"zoom": 9, "zoom_since": 6}', 9),
+                        ('{"zoom": 500, "zoom_since": 5}', 36), ("[]", 11), ("", 11)):
         with open(browser.DATA_FILE, "w") as fh:
             fh.write(saved)
         check("zoom from %s" % (saved or "nothing"), app.load_data()["zoom"] == want, app.load_data()["zoom"])
     app.data = held
     app.save_data()
+
+
+def settings(app, base, play, check):
+    """Values change in place, and the page is opened again only once."""
+    def press(*keys):
+        """Straight into the menu, whatever is still loading behind it."""
+        left, real = list(keys), app.events
+        app.events = lambda wait=0: [left.pop(0)]
+        app.settings()
+        app.events = real
+        return not left
+
+    app.go(base)
+    play()
+    shown, opened = [], []
+    real, visit = app.scr.show, app.open_visit
+    app.scr.show = lambda: shown.append(dict(app.data)) or real()
+    app.open_visit = lambda view: opened.append(view) or visit(view)
+    was = dict(app.data)
+    done = press("down", "right", "down", "a", "down", "left", "left", "right", "up", "b")
+    app.scr.show, app.open_visit = real, visit
+    check("settings stay open until B", done and len(shown) == 10, len(shown))
+    check("left, right and A change a setting", app.data["pointer"] != was["pointer"] and app.data["images"] != was["images"]
+          and app.data["styled"] != was["styled"], app.data)
+    check("which is saved", app.load_data() == app.data)
+    check("the page opens again once, at the end", len(opened) == 1, len(opened))
+    press("down", "a", "down", "a", "down", "a", "start")
+    check("and back", app.data == was, app.data)
+    play()
+    press("right", "right", "left", "b")
+    check("zoom is one of them", app.data["zoom"] == 13 and app.zoom_at, app.data["zoom"])
+    app.set_zoom(was["zoom"])
+    play()
 
 
 def recent(app, base, play, check, script):
@@ -334,6 +368,7 @@ def main(styled):
     play("b")
     check("back restarts the page", app.view.page.title == "App" and app.engine is not None)
     pointer(app, base, play, check, stick, styled)
+    settings(app, base, play, check)
     recent(app, base, play, check, script)
     play("start", "up", "b")
     stick(3, 30000)

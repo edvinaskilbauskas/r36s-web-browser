@@ -14,6 +14,7 @@ import 'core-js/actual/btoa';
 import { parseHTML } from 'linkedom';
 import { NEXT, VALUE } from 'linkedom-symbols';
 import { speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
+import { ReadableStream, addModern, drain, mediaMatches } from './modern.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -174,13 +175,12 @@ class Response {
   #take() {
     if (this.bodyUsed) return Promise.reject(new TypeError('body already used'));
     this.bodyUsed = true;
-    return Promise.resolve(this._b);
+    return this._b instanceof ReadableStream ? drain(this._b) : Promise.resolve(this._b);
   }
   get body() {
-    const self = this; let done = false;
-    return { getReader: () => ({
-      read: () => done ? Promise.resolve({ done: true, value: undefined }) : (done = true, self.arrayBuffer().then(b => ({ done: false, value: new Uint8Array(b) }))),
-      cancel: () => Promise.resolve(), releaseLock() {} }) };
+    if (this._b == null || this._b instanceof ReadableStream) return this._b;
+    if (!this._stream) this._stream = new ReadableStream({ start: c => this.arrayBuffer().then(b => { if (b.byteLength) c.enqueue(new Uint8Array(b)); c.close(); }, e => c.error(e)) });
+    return this._stream;
   }
   text() { return this.#take().then(b => b == null ? '' : typeof b === 'string' ? b : b instanceof Blob ? b._s : utf8.decode(b)); }
   json() { return this.text().then(parse); }
@@ -745,8 +745,10 @@ function install(o) {
   complete(document);
   window = src.window;
   for (const n of names) { let v; try { v = window[n]; } catch {} if (v !== undefined) G[n] = v; }
+  // linkedom takes no null for the options.
+  for (const n of ['Event', 'CustomEvent']) if (G[n]) { const K = G[n]; G[n] = new Proxy(K, { construct: (_, [type, init], target) => Reflect.construct(K, [type, init ?? {}], target) }); }
   for (const n of ['MouseEvent', 'PointerEvent', 'KeyboardEvent', 'FocusEvent', 'UIEvent', 'TouchEvent', 'WheelEvent', 'SubmitEvent', 'ErrorEvent', 'PopStateEvent', 'HashChangeEvent', 'MessageEvent', 'ProgressEvent', 'StorageEvent', 'TransitionEvent', 'AnimationEvent', 'PromiseRejectionEvent', 'InputEvent'])
-    G[n] = class extends window.Event { constructor(t, i = {}) { super(t, i); for (const k in i) if (!(k in this)) this[k] = i[k]; }
+    G[n] = class extends window.Event { constructor(t, i) { super(t, i ??= {}); for (const k in i) if (!(k in this)) this[k] = i[k]; }
       getModifierState() { return false; } initMouseEvent() {} };
   const view = new Proxy({}, { get: (_, k) => G[k] });
   window = view;
@@ -778,7 +780,7 @@ function install(o) {
     scrollTo() {}, scrollBy() {}, scroll() {}, moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
     getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt: () => null }),
     getComputedStyle: e => { const inl = e && e.style; const base = { display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', width: 'auto', height: 'auto', boxSizing: 'content-box', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || base[k] || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
-    matchMedia: q => ({ matches: /max-width:\s*(\d+)/.test(q) ? G.innerWidth <= +RegExp.$1 : /min-width:\s*(\d+)/.test(q) ? G.innerWidth >= +RegExp.$1 : /prefers-reduced-motion|orientation:\s*landscape/.test(q), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
+    matchMedia: q => ({ matches: mediaMatches(q, G.innerWidth, G.innerHeight), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
     crypto: { getRandomValues: a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < b.length; i++) b[i] = random() & 255; return a; },
       randomUUID: () => { const h = () => (random() & 0xffff).toString(16).padStart(4, '0'); return `${h()}${h()}-${h()}-4${h().slice(1)}-a${h().slice(1)}-${h()}${h()}${h()}`; }, subtle: undefined },
     console: Object.fromEntries(['log', 'info', 'warn', 'error', 'debug', 'trace', 'assert', 'dir', 'table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'timeLog', 'count', 'clear'].map(k => [k, /^(error|warn|log)$/.test(k) ? log : () => {}])),
@@ -852,6 +854,7 @@ function install(o) {
   };
   patchDom(Math.min(640, o.width || 640));
   speedUpDom(window, document, host.scan);
+  addModern(G, window, document, { parseHTML, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
   G.CSSStyleSheet = Sheet;
 }
 

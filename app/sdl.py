@@ -343,7 +343,7 @@ class Screen:
     def pointer(self, x, y):
         tex = self.shape("arrow")
         if tex:
-            Copy(self.ren, tex, None, C.byref(Rect(int(x) - 2, int(y) - 2, 20, 28)))
+            Copy(self.ren, tex, None, C.byref(Rect(int(x) - 1, int(y) - 1, 14, 20)))
 
     def clip(self, x=None, y=0, w=0, h=0):
         SetClip(self.ren, None if x is None else C.byref(Rect(x, y, w, h)))

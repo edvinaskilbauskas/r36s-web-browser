@@ -1071,8 +1071,15 @@ class Container : public lh::document_container
         unsigned k = unsigned(min(1.f, max(0.f, opacities.back())) * 256);
         opacities.pop_back();
         Surface& to = surface();
-        for(size_t i = 0; i < to.data.size(); i++)
-            if(top->data[i]) over(to.data[i], scale(top->data[i], k));
+        const Px* from = top->data.data();
+        Px* into = to.data.data();
+        const size_t n = to.data.size();
+        for(size_t i = 0; i < n; i++)
+        {
+            // Mostly empty: skip eight pixels at a time.
+            while(i + 8 <= n && !(from[i] | from[i + 1] | from[i + 2] | from[i + 3] | from[i + 4] | from[i + 5] | from[i + 6] | from[i + 7])) i += 8;
+            if(i < n && from[i]) over(into[i], scale(from[i], k));
+        }
     }
     void push_mask(lh::uint_ptr, const std::vector<lh::mask_layer>& l) override
     {
@@ -1377,6 +1384,7 @@ static void open_page(const std::string& body, const std::string& master)
     box.view_h = height / zoom;
     laid_width = 0;
     box.sheets = 0;
+    lh::registered_properties.clear();
     doc = lh::document::createFromString(lh::estring(r.rest(), lh::encoding::utf_8), &box, master, extra);
     lay_out();
     report();

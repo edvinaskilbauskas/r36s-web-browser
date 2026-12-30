@@ -120,7 +120,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 
 | Console | System | Status |
 | --- | --- | --- |
-| R36S | dArkOS | Runs, including page styling. Online updates are tested on a PC, not yet on the console |
+| R36S | dArkOS | Runs, including page styling and online updates |
 | Other RK3326 / RK3566 handhelds | ArkOS, dArkOS | Should work, untested |
 
 It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built in or a USB adapter).
@@ -138,7 +138,8 @@ browser on a small console, so some things are out of reach:
 - Web fonts and animations are not shown, and parts that would stick to the screen scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.
-The settings can allow them, for sites that insist.
+The settings can allow them, but ads themselves are never shown, so a site that insists on
+them [may still complain](docs/TROUBLESHOOTING.md).
 
 If a site is slow or looks wrong, switch **Page style** to simple text or turn **JavaScript**
 off under **Start > Settings**. More in [troubleshooting](docs/TROUBLESHOOTING.md).

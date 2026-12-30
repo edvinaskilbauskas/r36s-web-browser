@@ -12,6 +12,6 @@
 | **An update fails** | Check Wi-Fi and try again; nothing changes until a download is complete and checked. Running the [installer](INSTALL.md) again always works too. |
 | **"Update undone"** | The new version did not start, so the previous one was put back. Please open an issue with `log.txt`. |
 | **A site is slow or looks broken** | Its line starting with `speed:` in `log.txt` shows where the time went. Under **Start > Settings**, set **Page style** to simple text, or turn **JavaScript** off. |
-| **"Please allow ads" or "failed to load"** | Under **Start > Settings**, set **Ads and trackers** to allowed. Such a site may still need a bigger browser. |
+| **"Please allow ads" or "failed to load"** | This browser cannot show ads, even with **Ads and trackers** set to allowed, and some sites notice. If the message has a Cancel button, press it. Otherwise turn **JavaScript** off under **Start > Settings**; many sites work without it. |
 | **"Are you human" check** | These need a full desktop browser. Download the file on a computer instead. |
 | **A downloaded game is not listed** | Let the browser restart the game list when you leave, or restart the console. |
