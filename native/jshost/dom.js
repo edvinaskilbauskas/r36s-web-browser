@@ -129,6 +129,26 @@ class Blob {
   arrayBuffer() { return Promise.resolve(utf8.encode(this._s).buffer); }
   slice(a, b, type) { return new Blob([this._s.slice(a, b)], { type }); }
 }
+/** Addresses that need no network: blob: ones that the page made itself, and data: ones. */
+const blobs = new Map();
+function blobURL(b) {
+  if (!(b instanceof Blob)) return 'about:blank';
+  const id = [8, 4, 4, 4, 12].map(n => Array.from({ length: n }, () => (random() & 15).toString(16)).join('')).join('-');
+  const url = `blob:${docURL.origin}/${id}`;
+  blobs.set(url, b);
+  return url;
+}
+/** { type, body } of such an address, or null. */
+function local(url) {
+  const b = blobs.get(String(url).split('#')[0]);
+  if (b) return { type: b.type, body: b._s };
+  const m = /^data:([^,]*),([^#]*)/i.exec(url);
+  if (!m) return null;
+  try {
+    const text = decodeURIComponent(m[2].replace(/%(?![0-9a-f]{2})/gi, '%25'));
+    return { type: m[1].replace(/;\s*base64\s*$/i, '') || 'text/plain', body: /;\s*base64\s*$/i.test(m[1]) ? utf8.decode(Uint8Array.from(G.atob(text), c => c.charCodeAt(0))) : text };
+  } catch { return null; }
+}
 class File extends Blob { constructor(p, name, o) { super(p, o); this.name = name; } }
 
 class FormData {
@@ -205,6 +225,8 @@ function fetch(input, options) {
   return new Promise((resolve, reject) => {
     const r = new Request(input, options);
     const fail = why => reject(new TypeError('Failed to fetch: ' + why));
+    const here = local(r.url);
+    if (here) return resolve(new Response(here.body, { url: r.url, headers: { 'content-type': here.type } }));
     if (!r.url || !/^https?:/.test(r.url) || blocked(r.url)) return fail(r.url || input);
     const stop = () => reject(r.signal.reason);
     if (r.signal) { if (r.signal.aborted) return stop(); r.signal.addEventListener('abort', stop); }
@@ -364,6 +386,12 @@ function runScript(node, sync) {
     else log('script budget used up, skipping', url);
     fire(node, 'load', { bubbles: false });
   };
+  const here = local(url);                      // read now: many pages take the address back at once
+  if (here) {
+    const run = () => { execute(node, here.body, url.slice(0, 80), module); fire(node, 'load', { bubbles: false }); };
+    if (sync) run(); else { pending++; G_setTimeout(() => { pending--; run(); }, 0); }
+    return;
+  }
   if (!url || !/^https?:/.test(url) || blocked(url)) return void G_setTimeout(() => fire(node, 'error', { bubbles: false }), 0);
   const message = { t: 'script', url, module };
   if (sync) finish(askSync(message)); else { pending++; ask(message, a => { pending--; finish(a); }); }
@@ -966,7 +994,7 @@ function install(o) {
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
   G.FileReader = class { readAsText(b) { b.text().then(s => { this.result = s; this.onload && guard(this.onload, this, { target: this }); }); } addEventListener(t, f) { this['on' + t] = f; } };
-  G.URL.createObjectURL = () => 'about:blank'; G.URL.revokeObjectURL = () => {};
+  G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { blobs.delete(String(u)); };
 
   G.XMLHttpRequestEventTarget = class XMLHttpRequestEventTarget {}; G.XMLHttpRequestUpload = class XMLHttpRequestUpload extends G.XMLHttpRequestEventTarget {};
   G.XMLHttpRequest = class XMLHttpRequest {
