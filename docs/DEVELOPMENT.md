@@ -93,12 +93,12 @@ They use local servers only, never the internet.
 ## Releasing
 
 1. Set the number in `VERSION` and describe the changes in `CHANGELOG.md`.
-2. Commit, push, wait for the tests on GitHub, and run `scripts/release.sh`.
+2. Commit and push to `main`. Once all tests passed there, GitHub publishes the new version by itself.
 
 **Every new version gets a GitHub release.** A version that is only pushed never reaches the consoles.
 
-It publishes from your computer at once, and does not wait for the tests on GitHub. So run
-`make test` first when you can. The installers and the browser's own updates always take the
+`scripts/release.sh` publishes from your computer instead, at once and without waiting for the tests on
+GitHub, so run `make test` first. The installers and the browser's own updates always take the
 latest release, so installed copies offer it within a day. The first lines of the changelog
 entry are shown to users there.
 
