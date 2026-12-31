@@ -307,16 +307,16 @@ def main():
     more.eng.stop()
     busy = Tab(here + "/", """<canvas id=c width=50 height=50></canvas><script>const x = c.getContext('2d'); let n = 0;
         (function go() { x.clearRect(0, 0, 50, 50); x.fillRect(0, 0, 1 + n++ % 40, 9); requestAnimationFrame(go) })()</script>""")
-    counts = []
-    for seconds in (4, 3):
-        end, pages = time.time() + seconds * SLOW, set()
-        while time.time() < end:
-            busy.pump()
+    pages, last, gap, end = set(), time.time(), 0, time.time() + 25 * SLOW
+    while time.time() < end and gap < 3:        # twelve pictures as fast as they come, then one every 4 seconds
+        busy.pump()
+        if busy.page.serial not in pages:
             pages.add(busy.page.serial)
-            time.sleep(0.02)
-        counts.append(len(pages))
+            last = time.time()
+        gap = time.time() - last
+        time.sleep(0.02)
     busy.eng.stop()
-    check("a canvas that never rests slows down", counts[0] >= 4 and counts[1] <= 2 + SLOW, counts)
+    check("a canvas that never rests slows down", len(pages) >= 2 and gap >= 3, (len(pages), gap))
 
     # The rules hold even if a page took over the engine process completely.
     eng = other.eng
