@@ -33,8 +33,8 @@ class YoutubeDL:
     def __init__(self, options): self.options = options
     def __enter__(self): return self
     def __exit__(self, *_): pass
-    def extract_info(self, what, download):
-        assert download is False and self.options["cachedir"] is False
+    def extract_info(self, what, download, process):
+        assert download is False and process == bool(self.options["noplaylist"] is False) and self.options["cachedir"] is False
         if "slow" in what: time.sleep(60)
         if "robot" in what: raise Exception("\\x1b[0;31mERROR:\\x1b[0m [youtube] abcdefghijk: Sign in to confirm you\\u2019re not a bot. Use --cookies")
         if "broken" in what: raise Exception("ERROR: [youtube] abcdefghijk: Unable to extract something; please report this issue")
@@ -42,7 +42,7 @@ class YoutubeDL:
         if what.startswith("ytsearch") or "/videos" in what:
             return {"title": "Some <b>Channel</b> - Videos", "entries": [{"id": "film%07d" % i, "title": "Film <%d>" % i, "channel": "Me & you", "duration": 61 + i,
                     "view_count": 1234567} for i in range(n)] + [{"id": "UCchannel", "title": "A channel"}, None]}
-        return {"id": what[-11:], "title": "A film", "duration": 3, "formats": []}
+        return {"id": what[-11:], "title": "A film", "duration": 3, "formats": [{"format_id": "18", "url": "https://x.test/18", "vcodec": "avc1", "acodec": "mp4a", "height": 360, "available_at": time.time() + 1}]}
 '''
 
 
@@ -78,7 +78,7 @@ def addresses():
 
 
 def choices():
-    def f(number, picture, sound, height=None, protocol="https", **more):
+    def f(number, picture, sound, height=None, protocol=None, **more):
         return dict({"format_id": number, "url": "https://x.test/" + number, "vcodec": picture, "acodec": sound, "height": height, "protocol": protocol}, **more)
     many = [f("134", "avc1.4d", "none", 360, fps=30), f("135", "avc1.4d", "none", 480), f("133", "avc1.4d", "none", 240), f("243", "vp9", "none", 360),
             f("139", "none", "mp4a.40.5", tbr=48), f("140", "none", "mp4a.40.2", tbr=129), f("140-drc", "none", "mp4a.40.2", tbr=130),
@@ -93,7 +93,10 @@ def choices():
             tube.Film(info)
         except net.FetchError as exc:
             return str(exc)
-    check("live", "Live" in fails({"live_status": "is_live", "formats": [f("93", "avc1", "mp4a", 360, "m3u8_native")]}))
+    piece = f("230", "avc1.4d", "none", 360, "m3u8_native", manifest_url="https://x.test/all.m3u8", fps=30)
+    film = tube.Film({"duration": 9, "formats": many + [piece]})
+    check("in pieces, if there are any", (film.url, film.sound, film.rate, film.length) == ("https://x.test/all.m3u8", None, 30.0, 9.0), vars(film))
+    check("live", tube.Film({"duration": 9, "live_status": "is_live", "formats": [piece]}).length == 0)
     check("nothing that plays", "no form" in fails({"formats": [f("1", "avc1", "mp4a", 360, has_drm=True), f("2", "avc1", "mp4a", 360, url="file:///etc/passwd")]}))
 
 
@@ -151,6 +154,8 @@ def pages(app):
     app.go(y + "results?search_query=broken")
     check("an old one is, once", fetched == [1], fetched)
     del app.get_tube
+    film = app.tube.film(FILM)
+    check("it waits until YouTube opens the film", film.url == "https://x.test/18" and film.opens - 0.1 <= time.time() < film.opens + 5 * SLOW, film.opens - time.time())
     real, began = app.events, time.time()
     app.events = lambda wait=30: real(wait) + (["b"] if time.time() - began > 1 else [])
     app.go(y + "results?search_query=slow")
@@ -171,7 +176,7 @@ def play(app, base):
             FILES[name] = fh.read()
 
     class Film:
-        title, length, rate, url, sound = "A film", 3.0, 25.0, base + "/p.mp4", base + "/s.m4a"
+        title, length, rate, lines, url, sound = "A film", 3.0, 25.0, 360, base + "/p.mp4", base + "/s.m4a"
     seen, said, real, Player = [], [], app.tube.film, video.Player
 
     class Watched(Player):
@@ -185,7 +190,7 @@ def play(app, base):
     here = app.view
     app.go("https://youtu.be/" + FILM)
     video.Player, app.tube.film, browser.engine.private = Player, real, private
-    check("a film plays, with sound from another address", seen and seen[0].shown > 10 and seen[0].heard > video.SECOND and not said, (said, seen and vars(seen[0])))
+    check("a film plays, with sound from another address", len(seen) == 1 and seen[0].shown > 10 and seen[0].heard > video.SECOND and not said, (said, seen and vars(seen[0])))
     check("and the list is still there", app.view is here)
     app.go("https://www.youtube.com/")
     check("the start of YouTube lists it", [t.url for t in app.view.page.targets if getattr(t, "url", None)] == ["https://www.youtube.com/watch?v=" + FILM])

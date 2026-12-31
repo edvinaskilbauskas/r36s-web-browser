@@ -49,11 +49,11 @@ def variants(text, base):
     return out
 
 
-def choose(found):
+def choose(found, best=BEST):
     """The version that suits the console."""
     pictures = [v for v in found if v[0] or not v[2] or re.search("avc|hvc|hev|av01|vp0?9", v[2])] or found
     easy = [v for v in pictures if not re.search("hvc|hev|av01|vp0?9|dvh", v[2])] or pictures    # H.264
-    fits = [v for v in easy if (v[0] <= BEST if v[0] else v[1] <= 1800000)]
+    fits = [v for v in easy if (v[0] <= best if v[0] else v[1] <= 1800000)]
     return max(fits, key=lambda v: v[:2]) if fits else min(easy, key=lambda v: v[:2])
 
 
@@ -107,8 +107,8 @@ class Track:
 
 
 class Stream:
-    def __init__(self, url, referer):
-        self.url, self.referer = url, referer
+    def __init__(self, url, referer, best=BEST):
+        self.url, self.referer, self.best = url, referer, best
         self.tracks = []
         self.length, self.separate = 0.0, False
 
@@ -135,7 +135,7 @@ class Stream:
         text, base = self.load(self.url, cancelled)
         found = variants(text, base)
         if found:
-            _, _, _, group, url = choose(found)
+            _, _, _, group, url = choose(found, self.best)
             self.tracks = [Track(url, self.load)]
             self.tracks[0].read(cancelled=cancelled)
             sounds = [a for a in map(attributes, re.findall(r"^#EXT-X-MEDIA:.*", text, re.M))

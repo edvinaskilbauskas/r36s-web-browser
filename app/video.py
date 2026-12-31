@@ -210,13 +210,15 @@ class Player:
         self.decoder = self.texture = self.speaker = None
         self.length, self.rate, self.paused, self.shown = 0.0, 0.0, False, 0
         self.place = 0.0                    # where we are, in seconds
-        self.stream = hls.Stream(url, referer) if hls.is_stream(url) else None
+        self.stream = hls.Stream(url, referer, film.lines if film else hls.BEST) if hls.is_stream(url) else None
         self.next = None                    # a picture whose time has not come
 
     def look(self, cancelled):
         """Ask ffmpeg what this is."""
-        if self.film and self.film.length and not self.stream:
-            self.length, self.rate = self.film.length, min(FASTEST, max(1.0, self.film.rate))
+        if self.film and self.film.length:
+            if self.stream:
+                self.stream.open(cancelled)
+            self.length, self.rate = self.stream.length if self.stream else self.film.length, min(FASTEST, max(1.0, self.film.rate))
             return True
         sample = None
         if self.stream:

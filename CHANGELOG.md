@@ -4,10 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ## 0.20.0
 
-- YouTube: search it, look through channels and playlists, and watch the films full screen, with sound. Links to YouTube on other pages
+- YouTube: search it, look through channels and playlists, and watch films and live broadcasts full screen, with sound. Links to YouTube on other pages
   and embedded films work too. Its own website is too big for this console, so the browser draws simple pages of its own.
   This needs yt-dlp, a free program that is not part of the browser: it asks before it downloads it (3 MB)
-- Signing in, comments, live broadcasts, and films that are only for people who signed in do not work
+- Signing in, comments, and films that are only for people who signed in do not work
 
 ## 0.19.0
 

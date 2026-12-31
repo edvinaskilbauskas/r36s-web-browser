@@ -141,7 +141,7 @@ browser on a small console, so some things are out of reach:
 
 - Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first one installs
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space. YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download: search, channels, playlists
-  and films up to 360p. **No** signing in, live broadcasts or other streaming sites
+  and films up to 360p. **No** signing in, and no other streaming sites
 - **No** browser games or file uploads
 - **No** big web apps such as Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google

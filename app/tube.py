@@ -42,15 +42,16 @@ sys.path.insert(0, sys.argv[1])
 import yt_dlp
 films = int(sys.argv[3])
 options = {"quiet": True, "no_warnings": True, "cachedir": False, "noplaylist": not films, "skip_download": True, "socket_timeout": 20,
-           "extract_flat": "in_playlist", "playlistend": films or 1, "check_formats": False, "ignore_no_formats_error": False}
+           "extract_flat": "in_playlist", "playlistend": films or 1, "check_formats": False,
+           "extractor_args": {"youtube": {"skip": ["translated_subs"]}}}
 try:
     with yt_dlp.YoutubeDL(options) as y:
-        d = y.extract_info(sys.argv[2], download=False)
+        d = y.extract_info(sys.argv[2], download=False, process=bool(films))     # sorting out the kinds of a film takes long, and we do that
     keep = ("id", "title", "channel", "uploader", "duration", "view_count", "live_status")
     short = lambda e: {k: e.get(k) for k in keep}
     out = short(d)
     out["entries"] = [short(e) for e in d.get("entries") or () if e]
-    out["formats"] = [{k: f.get(k) for k in ("format_id", "url", "protocol", "vcodec", "acodec", "height", "fps", "tbr", "language_preference", "has_drm")}
+    out["formats"] = [{k: f.get(k) for k in ("format_id", "url", "protocol", "vcodec", "acodec", "height", "fps", "tbr", "language_preference", "has_drm", "available_at", "manifest_url")}
                       for f in d.get("formats") or ()]
 except Exception as exc:
     out = {"error": str(exc)[:600]}
@@ -193,7 +194,13 @@ class Helper:
         return self.ask("ytsearch%d:%s" % (films, words), films, cancelled)
 
     def film(self, number, cancelled=lambda: False):
-        return Film(self.ask("https://www.youtube.com/watch?v=" + number, 0, cancelled))
+        film = Film(self.ask("https://www.youtube.com/watch?v=" + number, 0, cancelled))
+        end = time.time() + 30
+        while time.time() < min(film.opens, end):       # YouTube refuses whoever comes earlier
+            if cancelled():
+                raise net.Cancelled()
+            time.sleep(0.05)
+        return film
 
 
 class Refused(net.FetchError):
@@ -217,12 +224,13 @@ class Refused(net.FetchError):
 
 class Film:
     """Where the pictures and the sound of a film are."""
+    lines = TALL
 
     def __init__(self, info):
         self.title, self.length = str(info.get("title") or "YouTube video"), float(info.get("duration") or 0)
         self.url, self.sound, self.rate = None, None, 25.0
         usable = [f for f in info.get("formats") or [] if str(f.get("url")).startswith("https://") and not f.get("has_drm")]
-        plain = [f for f in usable if f.get("protocol") == "https"]
+        plain = [f for f in usable if (f.get("protocol") or "https") == "https"]
         shown = lambda f: str(f.get("vcodec")).startswith("avc1") and (f.get("height") or 9999) <= TALL    # noqa: E731
         heard = lambda f: str(f.get("acodec")).startswith("mp4a")   # noqa: E731
         best = lambda some: max(some, key=lambda f: (f.get("height") or 0, -(f.get("fps") or 0), f.get("tbr") or 0))    # noqa: E731
@@ -230,17 +238,22 @@ class Film:
         # The language it was made in, and no "stable volume"; 128 kbit/s are plenty.
         sounds = [f for f in plain if heard(f) and f.get("vcodec") == "none" and not str(f.get("format_id")).endswith("-drc")]
         both = [f for f in plain if shown(f) and heard(f)]
-        live = [f for f in usable if str(f.get("protocol")).startswith("m3u8") and shown(f) and heard(f)]
-        if silent and sounds:
+        # In pieces: the other addresses often end after the first megabyte.
+        pieces = [f for f in usable if str(f.get("protocol")).startswith("m3u8") and str(f.get("manifest_url")).startswith("https://") and shown(f)]
+        if pieces:
+            picture = best(pieces)
+            self.url = picture["manifest_url"]
+        elif silent and sounds:
             picture = best(silent)
             self.sound = max(sounds, key=lambda f: (f.get("language_preference") or -1, f.get("tbr") or 0))["url"]
-        elif both or live and info.get("live_status") not in ("is_live", "is_upcoming"):
-            picture = best(both or live)
-        elif info.get("live_status") in ("is_live", "is_upcoming"):
-            raise net.FetchError("Live broadcasts do not work in this browser yet.")
+        elif both:
+            picture = best(both)
         else:
             raise net.FetchError("YouTube offers this one in no form that this console can play.")
-        self.url, self.rate = picture["url"], float(picture.get("fps") or 25)
+        self.url, self.rate = self.url or picture["url"], float(picture.get("fps") or 25)
+        if info.get("live_status") == "is_live":
+            self.length = 0.0
+        self.opens = max([float(f.get("available_at") or 0) for f in usable if f["url"] in (picture["url"], self.sound)]) + 1
 
 
 # ---------------------------------------------------------------- pages
