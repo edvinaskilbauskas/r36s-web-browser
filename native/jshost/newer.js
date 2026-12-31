@@ -291,10 +291,77 @@ function ranges(document, G, OldRange) {
 
 // ------------------------------------------------------------------ putting it in place
 /** Returns { press(node), popover(node) } for clicks. */
+/** What Svelte, lit and others take straight from the classes: Node's own getters and methods, and nodes made with "new". */
+function addNodes(G, window, document, put) {
+  const N = window.Node.prototype, own = Object.getOwnPropertyDescriptor, up = Object.getPrototypeOf;
+  // linkedom has the real ones on the classes below, and for Node itself only some that say there is nothing.
+  for (const name of ('isConnected nodeName parentElement previousSibling previousElementSibling nextSibling nextElementSibling childNodes firstChild lastChild nodeValue ' +
+    'textContent normalize cloneNode contains insertBefore appendChild replaceChild removeChild').split(' ')) {
+    const base = own(N, name), known = new Map();
+    if (!base || !base.configurable) continue;
+    const real = node => {
+      if (node == null || typeof node !== 'object') throw new TypeError('Illegal invocation');
+      const first = up(node);
+      let d = known.get(first);
+      if (!d) { for (let p = first; p && p !== N && !d; p = up(p)) d = own(p, name); known.set(first, d ||= base); }
+      return d;
+    };
+    if (base.get) Object.defineProperty(N, name, { configurable: true, enumerable: true, get() { const d = real(this); return d.get ? d.get.call(this) : d.value; },
+      set: name === 'textContent' || name === 'nodeValue' ? function (v) { const d = real(this); if (d.set) d.set.call(this, v); } : undefined });
+    else put(N, name, { [name](...a) { return real(this).value.apply(this, a); } }[name]);
+  }
+  const make = (name, build) => {
+    const old = window[name] || G[name];
+    if (!old) return;
+    const C = { [name]: function (...a) { if (!new.target) throw new TypeError(`Class constructor ${name} cannot be invoked without 'new'`); const n = build(...a); if (new.target !== C) Object.setPrototypeOf(n, new.target.prototype); return n; } }[name];
+    Object.setPrototypeOf(C, up(old));
+    C.prototype = old.prototype;
+    put(old.prototype, 'constructor', C);
+    put(G, name, C);
+  };
+  make('DocumentFragment', () => document.createDocumentFragment());
+  make('Text', (t = '') => document.createTextNode(String(t)));
+  make('Comment', (t = '') => document.createComment(String(t)));
+  // Attributes that scripts look for as properties before they use them.
+  const proto = n => window[n] && window[n].prototype, El = proto('HTMLElement');
+  const reflect = (p, prop, kind, start) => {
+    if (!p || prop in p) return;
+    const attr = prop.toLowerCase();
+    Object.defineProperty(p, prop, { configurable: true, enumerable: true,
+      get() { return kind === 'flag' ? this.hasAttribute(attr) : kind === 'number' ? (this.hasAttribute(attr) ? parseInt(this.getAttribute(attr), 10) || 0 : start) : this.getAttribute(attr) ?? ''; },
+      set(v) { if (kind === 'flag') this.toggleAttribute(attr, !!v); else this.setAttribute(attr, v); } });
+  };
+  reflect(El, 'inputMode');
+  for (const p of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement'].map(proto)) {
+    for (const k of ['autocomplete', 'placeholder', 'dirName']) reflect(p, k);
+    for (const k of ['required', 'readOnly', 'multiple']) reflect(p, k, 'flag');
+    for (const k of ['maxLength', 'minLength']) reflect(p, k, 'number', -1);
+    if (!p || p === proto('HTMLSelectElement')) continue;
+    for (const k of ['selectionStart', 'selectionEnd']) if (!(k in p)) Object.defineProperty(p, k, { configurable: true, get() { return String(this.value ?? '').length; }, set() {} });
+    if (!('selectionDirection' in p)) Object.defineProperty(p, 'selectionDirection', { configurable: true, get: () => 'none', set() {} });
+    if (!('setRangeText' in p)) put(p, 'setRangeText', function (t, from = this.value.length, to = from) { const v = String(this.value); this.value = v.slice(0, from) + t + v.slice(to); });
+  }
+  const input = proto('HTMLInputElement');
+  for (const k of ['accept', 'pattern', 'min', 'max', 'step', 'alt']) reflect(input, k);
+  reflect(input, 'size', 'number', 20);
+  if (input && !('list' in input)) Object.defineProperty(input, 'list', { configurable: true, get() { const id = this.getAttribute('list'); return id ? document.getElementById(id) : null; } });
+  const E = window.Element.prototype;
+  if (!('hasPointerCapture' in E)) put(E, 'hasPointerCapture', () => false);
+  if (!('assignedSlot' in N)) Object.defineProperty(N, 'assignedSlot', { configurable: true, get: () => null });
+  if (!('getElementsByName' in document)) put(document, 'getElementsByName', name => document.querySelectorAll(`[name="${String(name).replace(/["\\]/g, '\\$&')}"]`));
+  // The page's fonts come by its style sheets; one that a script adds counts as loaded.
+  if (!G.FontFace) put(G, 'FontFace', class FontFace {
+    constructor(family, source, o = {}) { Object.assign(this, { style: 'normal', weight: '400', stretch: 'normal', display: 'auto', unicodeRange: 'U+0-10FFFF' }, o); this.family = String(family); this.status = 'unloaded'; this.loaded = Promise.resolve(this); }
+    load() { this.status = 'loaded'; return this.loaded; } });
+  for (const [k, v] of Object.entries({ fullscreenElement: null, fullscreenEnabled: false, pictureInPictureElement: null, pictureInPictureEnabled: false, prerendering: false, wasDiscarded: false }))
+    if (!(k in document)) put(document, k, v);
+}
+
 export function addNewer(G, window, document, { later, fire, sha256, changed }) {
   const E = window.Element.prototype, El = window.HTMLElement.prototype, N = window.Node.prototype;
   const put = (o, name, value) => { try { Object.defineProperty(o, name, { configurable: true, writable: true, value }); } catch {} };
   const add = (name, value) => { if (G[name] === undefined) put(G, name, value); };
+  addNodes(G, window, document, put);
   const told = (node, was, now) => later(() => fire(node, 'toggle', { bubbles: false, cancelable: false, oldState: was, newState: now }, G.ToggleEvent), 0);
 
   if (G.crypto) put(G.crypto, 'subtle', subtle(G, sha256));
@@ -518,6 +585,19 @@ export function nameThings(G, window, document) {
     if (e.namespaceURI && e.namespaceURI !== inHtml) return 'Element';
     return own.call(INTERFACES, name) ? `HTML${INTERFACES[name]}Element` : 'HTMLElement';
   };
+  const set = (name, value) => { if (G[name] === undefined) Object.defineProperty(G, name, { configurable: true, writable: true, value }); };
+  const Svg = window.SVGElement || G.SVGElement;
+  if (Svg) for (const name of ('SVG A Circle ClipPath Defs Desc Ellipse Filter ForeignObject G Image Line LinearGradient Marker Mask Path Pattern Polygon Polyline RadialGradient Rect Stop ' +
+    'Style Switch Symbol Text TextPath Title TSpan Use View').split(' ').map(n => `SVG${n}Element`).concat('SVGGraphicsElement', 'SVGGeometryElement')) {
+    if (G[name]) continue;
+    const any = /Graph|Geom/.test(name), C = class extends Svg { static [Symbol.hasInstance](e) { return !!e && e.nodeType === 1 && (any ? !!e.ownerSVGElement || e.localName === 'svg' : interfaceOf(e).toLowerCase() === name.toLowerCase()); } };
+    Object.defineProperty(C, 'name', { value: name }); set(name, C);
+  }
+  for (const name of ['FontFaceSet', 'MutationRecord', 'RadioNodeList', 'HTMLOptionsCollection', 'HTMLFormControlsCollection', 'PerformanceNavigationTiming', 'SubtleCrypto', 'ServiceWorker', 'ServiceWorkerContainer',
+    'Clipboard', 'ClipboardItem', 'Permissions', 'PermissionStatus', 'StaticRange', 'ElementInternals', 'ProcessingInstruction', 'XPathResult', 'MathMLElement', 'WebGLRenderingContext', 'WebGL2RenderingContext', 'DOMQuad', 'StylePropertyMap', 'CSSSupportsRule', 'VTTCue'])
+    set(name, { [name]: class { constructor() { throw new TypeError('Illegal constructor'); } } }[name]);
+  for (const k of ['load', 'error', 'scroll', 'resize', 'message', 'popstate', 'hashchange', 'beforeunload', 'pagehide', 'pageshow', 'focus', 'blur', 'unhandledrejection', 'online', 'offline', 'storage']) if (!(`on${k}` in G)) G[`on${k}`] = null;
+  for (const [k, v] of Object.entries({ screenLeft: 0, screenTop: 0, status: '' })) if (!(k in G)) G[k] = v;
   // The nearest one counts, and linkedom has a class for most elements.
   const seen = new Set();
   for (const name of Object.getOwnPropertyNames(G)) if (/^(HTML|SVG)\w*Element$|^Element$/.test(name) && G[name] && G[name].prototype && !seen.has(G[name].prototype)) {

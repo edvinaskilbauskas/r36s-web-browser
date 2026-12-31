@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
 #include <map>
 #include <set>
 #include <memory>
@@ -374,6 +375,7 @@ struct Font
     lh::text_decoration_style line_style = lh::text_decoration_style_solid;
     lh::web_color line_color = lh::web_color::current_color;
     float thick = 0;
+    float apart = 0, word_apart = 0;    // more room after letters, and after spaces
 };
 
 static uint32_t next_cp(const char*& s)
@@ -447,7 +449,7 @@ static bool nameless(const char* s, const Font& f)
 }
 static float text_width(const char* s, const Font& f)
 {
-    float w = 0;
+    float w = 0, more = 0;
     if(nameless(s, f)) return f.size;
     while(*s)
     {
@@ -455,9 +457,9 @@ static float text_width(const char* s, const Font& f)
         if(cp == '\t') { w += 4 * f.size * 0.28f; continue; }
         if(skipped(f, cp)) continue;
         if(cp == 0xa0) cp = ' ';
-        if(Face* face = pick_face(f, cp, g)) join(face, s, g), w += face->advance(g);
+        if(Face* face = pick_face(f, cp, g)) join(face, s, g), w += face->advance(g), more += f.apart + (cp == ' ' ? f.word_apart : 0);
     }
-    return w * f.size;
+    return w * f.size + more;
 }
 
 struct GlyphKey
@@ -512,7 +514,7 @@ static void draw_letters(Surface& out, const char* s, const Font& f, float x, fl
         Face* face = pick_face(f, cp, g);
         if(!face) continue;
         join(face, s, g);
-        float step = face->advance(g) * size * ratio;
+        float step = (face->advance(g) * size + (f.apart + (cp == ' ' ? f.word_apart : 0)) * size / f.size) * ratio;
         if(cp != ' ' && x < float(c.x1) && x + step + size > float(c.x0))
         {
             float whole_x = floorf(x);
@@ -545,6 +547,9 @@ struct Picture
     std::unique_ptr<Surface> scaled;    // last size used
     std::unique_ptr<Gif> gif;           // if it moves; its frames go into data
     uint32_t id = 0;
+    std::vector<std::string> styles;    // of an inline one: what the page says about each element of it
+    float shown_w = 0, shown_h = 0;     // CSS size it has on the page
+    bool lacks = false;                 // something that belongs to it is not here yet
     bool whole = false;                 // asked for in full size, since it is shown in several: no more shrinking
     size_t bytes() const { return (data.size() + (svg.empty() && scaled ? scaled->data.size() : 0)) * sizeof(Px); }
 };
@@ -600,67 +605,8 @@ static void svg_dimensions(Picture& p)
     p.w = w > 0 ? min(w, 4000.f) : 300;
     p.h = h > 0 ? min(h, 4000.f) : 150;
 }
-/** <use href="#x"> pulled in, and currentColor filled in: nanosvg knows neither. */
-static std::string svg_prepare(std::string s, const std::string& color, const std::string& fill)
-{
-    for(int n = 0; n < 40; n++)
-    {
-        size_t a = s.find("<use");
-        if(a == std::string::npos) break;
-        size_t b = s.find('>', a);
-        if(b == std::string::npos) break;
-        std::string tag = s.substr(a, b - a + 1), ref = attribute(tag, "href");
-        if(ref.empty()) ref = attribute(tag, "xlink:href");
-        if(tag.size() < 2 || tag[tag.size() - 2] != '/')
-        {
-            size_t c = s.find("</use>", b);
-            if(c != std::string::npos) b = c + 5;
-        }
-        std::string body;
-        if(ref.size() > 1 && ref[0] == '#')
-        {
-            size_t at = s.find("id=\"" + ref.substr(1) + "\"");
-            if(at != std::string::npos && (at < a || at > b))
-            {
-                size_t open = s.rfind('<', at), name_end = s.find_first_of(" \t\r\n>/", open + 1), end = s.find('>', at);
-                std::string name = s.substr(open + 1, name_end - open - 1);
-                if(end != std::string::npos && s[end - 1] == '/') body = s.substr(open, end - open + 1);
-                else if(end != std::string::npos)
-                {
-                    size_t close = s.find("</" + name + ">", end);
-                    if(close != std::string::npos)
-                        body = name == "symbol" ? s.substr(end + 1, close - end - 1) : s.substr(open, close - open) + "</" + name + ">";
-                }
-                size_t self = body.find("id=\"" + ref.substr(1) + "\"");
-                if(self != std::string::npos) body.replace(self, 2, "xx");
-                if(body.find("<use") != std::string::npos || body.size() > 200000) body.clear();
-            }
-        }
-        std::string x = attribute(tag, "x"), y = attribute(tag, "y"), tr = attribute(tag, "transform");
-        std::string f = attribute(tag, "fill");
-        s.replace(a, b - a + 1, "<g transform=\"" + tr + " translate(" + (x.empty() ? "0" : x) + "," + (y.empty() ? "0" : y) + ")\"" +
-                                (f.empty() ? "" : " fill=\"" + f + "\"") + ">" + body + "</g>");
-        if(s.size() > 4u << 20) break;
-    }
-    static const char* const names[][2] = {{"viewbox=", "viewBox="}, {"lineargradient", "linearGradient"}, {"radialgradient", "radialGradient"},
-                                           {"gradientunits=", "gradientUnits="}, {"gradienttransform=", "gradientTransform="}};
-    for(auto& n : names)        // scripts' DOM lower-cases them
-        for(size_t i = 0, len = strlen(n[0]); (i = s.find(n[0], i)) != std::string::npos; i += len) s.replace(i, len, n[1]);
-    for(size_t i = 0; i + 12 <= s.size(); i++)
-        if((s[i] == 'c' || s[i] == 'C') && !strncasecmp(&s[i], "currentcolor", 12)) s.replace(i, 12, color);
-    if(!fill.empty())
-    {
-        size_t a = s.find("<svg"), b = a == std::string::npos ? a : s.find('>', a), e = s.rfind("</svg>");
-        if(b != std::string::npos && e != std::string::npos && e > b && attribute(svg_tag(s), "fill").empty())
-        {
-            s.insert(e, "</g>");
-            s.insert(b + 1, "<g fill=\"" + fill + "\">");
-        }
-    }
-    return s;
-}
 static NSVGrasterizer* rasterizer;
-static void draw_svg_words(const std::string& text, Surface& out);
+static void draw_svg(Picture& p, Surface& out, const std::string& color, const std::string& fill);
 
 static Surface* picture_at(Picture& p, int w, int h, const std::string& color = "#000000", const std::string& fill = "")
 {
@@ -684,20 +630,7 @@ static Surface* picture_at(Picture& p, int w, int h, const std::string& color = 
     Surface& out = *p.scaled;
     if(!p.svg.empty())
     {
-        std::string text = svg_prepare(p.svg, color, fill);
-        const std::string words = text.find("<text") != std::string::npos ? text : "";     // parsing eats it
-        NSVGimage* im = nsvgParse(&text[0], "px", 96);
-        if(!im) return p.scaled.get();
-        if(im->width > 0 && im->height > 0)
-        {
-            float k = min(float(w) / im->width, float(h) / im->height);
-            if(!rasterizer) rasterizer = nsvgCreateRasterizer();
-            nsvgRasterize(rasterizer, im, (float(w) - im->width * k) / 2, (float(h) - im->height * k) / 2, k,
-                          reinterpret_cast<unsigned char*>(out.data.data()), w, h, w * 4);
-            for(Px& q : out.data) q = px(q & 255, q >> 8 & 255, q >> 16 & 255, q >> 24);
-        }
-        nsvgDelete(im);
-        if(!words.empty()) draw_svg_words(words, out);
+        draw_svg(p, out, color, fill);
         return &out;
     }
     // Averages when shrinking, interpolates when growing; one axis at a time.
@@ -727,111 +660,17 @@ static Surface* picture_at(Picture& p, int w, int h, const std::string& color = 
     return &out;
 }
 
-/** What nanosvg leaves out: <text>, over the shapes. Turned text stands upright where it begins. */
-static void draw_svg_words(const std::string& text, Surface& out)
+#include "svg.h"
+static svg::Outside drawing_needs;                       // see Container
+static void draw_svg(Picture& p, Surface& out, const std::string& color, const std::string& fill)
 {
-    struct State { Affine m; std::string fill = "#000"; float size = 16, opacity = 1; int anchor = 0; bool bold = false, mono = false, serif = false, middle = false; };
-    std::string top = svg_tag(text), vb = attribute(top, "viewBox");
-    std::replace(vb.begin(), vb.end(), ',', ' ');
-    float vx = 0, vy = 0, vw = 0, vh = 0;
-    if(sscanf(vb.c_str(), "%f %f %f %f", &vx, &vy, &vw, &vh) != 4 || vw <= 0 || vh <= 0)
-        vx = vy = 0, vw = float(atof(attribute(top, "width").c_str())), vh = float(atof(attribute(top, "height").c_str()));
-    if(vw <= 0 || vh <= 0) return;
-    const float k = min(float(out.w) / vw, float(out.h) / vh);
-    std::vector<State> stack(1);
-    stack[0].m = Affine{k, 0, 0, k, (float(out.w) - vw * k) / 2 - vx * k, (float(out.h) - vh * k) / 2 - vy * k};
-    auto read = [&](const std::string& tag, State& st) {
-        auto value = [&](const char* name) {
-            std::string v = attribute(tag, name), style = attribute(tag, "style");
-            size_t i = 0, n = strlen(name);
-            while((i = style.find(name, i)) != std::string::npos)
-            {
-                size_t e = i + n;
-                while(e < style.size() && style[e] == ' ') e++;
-                if((!i || style[i - 1] == ';' || style[i - 1] == ' ') && e < style.size() && style[e] == ':')
-                {
-                    size_t end = style.find(';', e);
-                    return strip(style.substr(e + 1, end == std::string::npos ? end : end - e - 1));
-                }
-                i = e;
-            }
-            return v;
-        };
-        std::string v;
-        if(!(v = value("fill")).empty()) st.fill = v;
-        if(!(v = value("font-size")).empty()) st.size = float(atof(v.c_str()));
-        if(!(v = value("font-weight")).empty()) st.bold = v.find("bold") != std::string::npos || atoi(v.c_str()) >= 600;
-        if(!(v = value("font-family")).empty())
-            st.mono = v.find("mono") != std::string::npos || v.find("ourier") != std::string::npos,
-            st.serif = v.find("serif") == 0 || v.find("Georgia") != std::string::npos || v.find("Times") != std::string::npos;
-        if(!(v = value("text-anchor")).empty()) st.anchor = v == "middle" ? 1 : v == "end" ? 2 : 0;
-        if(!(v = value("dominant-baseline")).empty()) st.middle = v == "middle" || v == "central";
-        if(!(v = value("opacity")).empty()) st.opacity *= float(atof(v.c_str()));
-        if(!(v = value("fill-opacity")).empty()) st.opacity *= float(atof(v.c_str()));
-        if(!(v = attribute(tag, "transform")).empty()) st.m = st.m.after(svg_transform(v));
-    };
-    int hidden = 0;
-    float x = 0, y = 0;
-    for(size_t i = 0; i < text.size();)
-    {
-        size_t a = text.find('<', i);
-        std::string words = text.substr(i, a == std::string::npos ? a : a - i);
-        bool writes = stack.size() > 1 && stack.back().size > 0 && !hidden && x > -1e8f;
-        if(writes && words.find_first_not_of(" \n\t\r") != std::string::npos)
-        {
-            words = plain_words(words);
-            const State& st = stack.back();
-            Font f;
-            f.base = st.mono ? MONO + st.bold : st.serif ? SERIF + st.bold : SANS + st.bold;
-            f.bold = st.bold;
-            f.size = st.size * sqrtf(fabsf(st.m.a * st.m.d - st.m.b * st.m.c));
-            lh::web_color c;
-            unsigned r, g, b;
-            float wide = text_width(words.c_str(), f), px_x, px_y;
-            st.m.move(x, y, px_x, px_y);
-            if(st.anchor) px_x -= st.anchor == 1 ? wide / 2 : wide;
-            if(st.middle) px_y += f.size * 0.35f;
-            if(st.fill != "none" && f.size >= 1 && f.size < 400 && read_color(st.fill, c))
-            {
-                r = c.red, g = c.green, b = c.blue;
-                draw_letters(out, words.c_str(), f, px_x, px_y, f.size, 1, px(r, g, b, unsigned(float(c.alpha) * min(1.f, st.opacity))), Clip{0, 0, out.w, out.h, {}});
-            }
-            x += wide / max(k, 1e-3f);
-        }
-        if(a == std::string::npos) break;
-        size_t e = text.find('>', a);
-        if(e == std::string::npos) break;
-        std::string tag = text.substr(a, e - a + 1);
-        i = e + 1;
-        const bool closes = tag[1] == '/', alone = tag[tag.size() - 2] == '/';
-        size_t name_end = tag.find_first_of(" \t\r\n/>", closes ? 2 : 1);
-        std::string name = tag.substr(closes ? 2 : 1, name_end - (closes ? 2 : 1));
-        if(name == "defs" || name == "title" || name == "desc" || name == "style" || name == "symbol" || name == "clipPath" || name == "mask")
-        {
-            if(!alone) hidden += closes ? -1 : 1;
-            continue;
-        }
-        const bool line = name == "text" || name == "tspan";
-        if(name != "g" && !line) { if(!closes && !line) continue; }
-        if(closes) { if((name == "g" || line) && stack.size() > 1) stack.pop_back(); if(name == "text") x = -1e9f; continue; }
-        if(alone) continue;
-        State st = stack.back();
-        read(tag, st);
-        if(line)
-        {
-            if(name == "text") x = y = 0;
-            std::string v;
-            const float em = st.size;
-            auto length = [em](const std::string& t) { return float(atof(t.c_str())) * (t.find("em") != std::string::npos ? em : 1.f); };
-            if(!(v = attribute(tag, "x")).empty()) x = length(v);
-            if(!(v = attribute(tag, "y")).empty()) y = length(v);
-            if(!(v = attribute(tag, "dx")).empty()) x += length(v);
-            if(!(v = attribute(tag, "dy")).empty()) y += length(v);
-        }
-        else if(stack.size() == 1) x = -1e9f;
-        stack.push_back(st);
-        if(stack.size() > 200) return;
-    }
+    svg::Outside needs = drawing_needs;
+    if(p.id) needs.file = nullptr, needs.variable = nullptr;     // a file may not look into the page, or fetch others
+    svg::Drawing d(needs);
+    d.styles_of_page = p.styles;
+    d.given_w = p.shown_w; d.given_h = p.shown_h;
+    d.draw(p.svg, out, color, fill);
+    p.lacks = d.lacks;
 }
 
 // ---------------------------------------------------------------- the page
@@ -1117,6 +956,8 @@ class Container : public lh::document_container
         float em = ff && ff->units_per_EM ? f->size / float(ff->units_per_EM) : f->size / 1000;
         f->ascent = ff ? float(ff->ascender) * em : f->size * 0.9f;
         f->descent = ff ? float(-ff->descender) * em : f->size * 0.22f;
+        f->apart = d.letter_spacing;
+        f->word_apart = d.word_spacing;
         f->lines = d.decoration_line;
         f->line_style = d.decoration_style;
         f->line_color = d.decoration_color;
@@ -1128,7 +969,7 @@ class Container : public lh::document_container
             fm->descent = f->descent;
             fm->height = f->ascent + f->descent;
             fm->x_height = f->size * 0.52f;
-            fm->ch_width = text_width("0", *f);
+            fm->ch_width = text_width("0", *f) - f->apart;
             fm->sub_shift = f->size / 5;
             fm->super_shift = f->size / 3;
             fm->draw_spaces = d.decoration_line != lh::text_decoration_line_none;
@@ -1245,7 +1086,48 @@ class Container : public lh::document_container
         drawings.emplace_back(new Picture);
         drawings.back()->svg = code;
         svg_dimensions(*drawings.back());
+        ask_for_parts(drawings.back()->svg);
         return lh::uint_ptr(drawings.size());
+    }
+    /** Icons are often one line that names a part of a file: ask for the file now, not when it is painted. */
+    void ask_for_parts(const std::string& code)
+    {
+        for(size_t at = code.find("href="); at != std::string::npos; at = code.find("href=", at + 5))
+        {
+            const size_t open = code.rfind('<', at);
+            if(open == std::string::npos || (code.compare(open, 4, "<use") && code.compare(open, 6, "<image"))) continue;
+            const char quote = at + 5 < code.size() ? code[at + 5] : 0;
+            const size_t from = at + (quote == '"' || quote == '\'' ? 6 : 5);
+            const size_t to = from > at + 5 ? code.find(quote, from) : code.find_first_of(" >", from);
+            if(to == std::string::npos) return;
+            std::string src = svg::entities(code.substr(from, to - from));
+            if(code[open + 1] == 'u') src.resize(min(src.find('#'), src.size()));
+            if(!src.empty()) load_image(src, "", false);
+        }
+    }
+    void svg_style(lh::uint_ptr id, std::vector<std::string> styles) override
+    {
+        if(id < 1 || size_t(id) > drawings.size() || drawings[size_t(id) - 1]->styles == styles) return;
+        drawings[size_t(id) - 1]->styles = std::move(styles);
+        drawings[size_t(id) - 1]->scaled.reset();
+    }
+    /** What drawings refer to: pictures, and parts of other files or of other drawings on the page. */
+    void help_drawings()
+    {
+        drawing_needs.picture = [this](const std::string& src) -> Picture* {
+            Picture* p = pictures[size_t(load_image(src, "", false)) - 1].get();
+            return p->bytes() || !p->svg.empty() ? p : nullptr;
+        };
+        drawing_needs.file = [this](const std::string& file, const std::string& id) -> const std::string* {
+            if(!file.empty())
+            {
+                const Picture& p = *pictures[size_t(load_image(file, "", false)) - 1];
+                return p.svg.empty() ? nullptr : &p.svg;
+            }
+            for(const std::string& what : {"id=\"" + id + "\"", "id='" + id + "'", "id=" + id})
+                for(auto& d : drawings) if(d->svg.find(what) != std::string::npos) return &d->svg;
+            return nullptr;
+        };
     }
     lh::size svg_size(lh::uint_ptr id) override
     {
@@ -1262,7 +1144,9 @@ class Container : public lh::document_container
         l.repeat = lh::background_repeat_no_repeat;
         std::string f = paint.type == lh::svg_paint::paint_none ? "none"
                       : paint.type == lh::svg_paint::paint_color ? hex(paint.color.is_current_color ? color : paint.color) : "";
-        paint_picture(l, *drawings[size_t(id) - 1], clip_of(clip), hex(color), f);
+        Picture& p = *drawings[size_t(id) - 1];
+        if(p.shown_w != pos.width.value() || p.shown_h != pos.height.value()) p.scaled.reset(), p.shown_w = pos.width.value(), p.shown_h = pos.height.value();
+        paint_picture(l, p, clip_of(clip), hex(color), f);
     }
 
     // -------------------------------------------------------- boxes
@@ -2440,6 +2324,7 @@ static bool take_picture(const std::string& body)
     if(id < 1 || id > box.pictures.size()) return false;
     bool moves = flows.count(int(id));
     Picture& p = *box.pictures[id - 1];
+    for(auto* all : {&box.pictures, &box.drawings}) for(auto& d : *all) if(d->lacks) d->scaled.reset(), d->lacks = false;
     if(kind == 1)
     {
         p.svg = r.rest();
@@ -2828,6 +2713,7 @@ int main(int argc, char** argv)
         if(faces.size() == before) open_face(cjk);
     if(!faces[0]->ft) return 2;
 
+    box.help_drawings();
     tell = getenv("PAGEHOST_TELL") != nullptr;
     int locked = lock_down(2, 700);
     if(locked < 0) return 4;
@@ -2836,6 +2722,7 @@ int main(int argc, char** argv)
     // The last ones are what every browser does, but litehtml leaves to its users.
     const std::string master = std::string(lh::master_css) +
         "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden],[popover]:not([data-popover-open]){display:none}"
+        "main,search,address{display:block}address{font-style:italic}"
         "[popover]{position:fixed;inset:0;margin:auto;width:fit-content;height:fit-content;padding:.25em;border:solid;overflow:auto;color:#000;background:#fff}"
         "progress,meter{display:inline-block;width:160px;height:8px;border-radius:4px;vertical-align:middle;overflow:hidden;font-size:0}"
         "input[type=range]{width:130px;height:16px;border:0;padding:0;margin:2px;color:transparent;vertical-align:middle}"

@@ -370,6 +370,12 @@ export function addModern(G, window, document, { parseHTML, declared, later, wid
       set('parent', G); set('top', G); set('postMessage', () => {}); set('closed', false); set('focus', () => {}); set('length', 0);
       for (const k of ['window', 'self', 'frames']) set(k, view);
       if (own) {
+        // Going somewhere is what the frame does, not the page.
+        const go = u => { frames.delete(el); el.setAttribute('src', new URL(String(u), document.baseURI).href); };
+        const where = { href: 'about:blank', origin: 'null', protocol: 'about:', host: '', hostname: '', port: '', pathname: 'blank', search: '', hash: '', assign: go, replace: go, reload: () => {}, toString() { return this.href; } };
+        Object.defineProperty(where, 'href', { get: () => 'about:blank', set: go });
+        Object.defineProperty(view, 'location', { configurable: true, get: () => where, set: go });
+        set('history', { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} });
         set('document', doc); set('frameElement', el); set('addEventListener', () => {}); set('removeEventListener', () => {});
         for (const [k, value] of [['open', () => doc], ['close', () => {}], ['write', (...s) => { doc.body.innerHTML += s.join(''); }], ['defaultView', view]]) try { Object.defineProperty(doc, k, { configurable: true, value }); } catch {}
       }
