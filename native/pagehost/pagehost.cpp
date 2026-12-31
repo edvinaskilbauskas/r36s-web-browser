@@ -1958,10 +1958,30 @@ struct Tops
         return so;
     }
 };
-/** Finds the parts that stay in sight: headers, bars at the bottom, menus at the side. Nothing large: the screen is small. */
+/** Does something after it slide over it? "position: relative" on the rest of the page does that to a sticky picture. */
+static bool goes_under(const lh::element::ptr& el, const lh::position& at)
+{
+    const auto parent = el->parent();
+    if(!parent) return false;
+    const int own = el->css().get_z_index();
+    if(own < 0) return true;
+    bool after = false;
+    for(auto& c : parent->children())
+    {
+        if(c == el) { after = true; continue; }
+        if(c->is_text() || c->css().get_display() == lh::display_none) continue;
+        const auto where = c->css().get_position();
+        const int z = c->css().get_z_index();
+        if(where == lh::element_position_static || where == lh::element_position_sticky || c->css().was_fixed() || z < own || (z == own && !after)) continue;
+        const lh::position p = c->get_placement();
+        if(p.bottom().value() > at.bottom().value() + 1 && p.x.value() < at.right().value() && p.right().value() > at.x.value()) return true;
+    }
+    return false;
+}
+/** Finds the parts that stay in sight: headers, bars at the bottom, menus at the side, and larger parts with room for them. */
 static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
 {
-    if(depth > 500 || el->is_text() || bars.size() >= 5) return;
+    if(depth > 500 || el->is_text() || bars.size() >= 8) return;
     const auto& css = el->css();
     if(css.get_display() == lh::display_none || css.get_opacity() < 0.5f) return;
     const bool fixed = css.was_fixed(), sticky = css.get_position() == lh::element_position_sticky && !inside;
@@ -1977,7 +1997,8 @@ static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
                 Bar b{r, l[0], -1, page_h};
                 const auto far = [&](const lh::css_length& from) { return doc->to_pixels(from, css.get_font_metrics(), box.view_h).value(); };
                 const bool wide = w >= page_w * 0.5f;
-                b.side = !wide;
+                const bool large = wide && !below && h > box.view_h * 0.25f;
+                b.side = !wide || large;
                 if(below) b.foot = fixed ? page_h - b.box.bottom().value() : far(css.get_offsets().bottom);
                 else b.top = fixed ? b.box.y.value() : far(css.get_offsets().top);
                 if(sticky)
@@ -1992,10 +2013,13 @@ static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
                 int same = 0;
                 for(auto& other : bars) same += other.side == b.side && (other.foot >= 0) == below;
                 bool stays;
-                if(!wide)       // a menu beside the text, if all of it fits and nothing lies on it
+                if(b.side)      // a menu beside the text, or a large part: if there is room, and nothing lies on it
                 {
-                    stays = !below && same < 2 && w >= 40 && h >= 60 && b.top > -1 && b.top + h <= box.view_h && page_h > box.view_h * 1.1f &&
-                            css.get_display() != lh::display_table_cell && css.get_transform().empty();
+                    // Of a long menu, the end stays: that way all of it can be reached.
+                    if(!wide && b.top + h > box.view_h) b.top = box.view_h - h;
+                    stays = !below && same < 4 && w >= 40 && h >= 60 && b.top + h <= box.view_h + 1 && h <= box.view_h * 2.4f &&
+                            page_h > max(box.view_h, h) * 1.1f && (!large || sticky || h <= box.view_h * 0.4f) &&
+                            css.get_display() != lh::display_table_cell && css.get_transform().empty() && !goes_under(el, b.box);
                     const Tops tops;
                     for(float at : {.1f, .5f, .9f})
                         for(float down : {.1f, .5f, .9f})
@@ -2011,7 +2035,7 @@ static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
                 }
                 // Without scripts a notice can not be closed, so then only what is really small stays.
                 else if(below) stays = same < 1 && b.foot > -1 && b.foot + h <= box.view_h * (scripts_ask ? 0.35f : 0.15f) && page_h > box.view_h;
-                else stays = same < 2 && b.top > -1 && b.top + h <= box.view_h * 0.25f;
+                else stays = same < 3 && b.top + h >= 8 && b.top + h <= box.view_h * 0.3f;
                 if(b.foot < 0 && below) b.foot = 0;
                 if(stays)
                 {
