@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.28.1
+
+- The project page on GitHub is rewritten: all features in one place, answers to common questions, new screenshots, and how
+  often the browser was downloaded. The browser itself works as in 0.28.0
+
 ## 0.28.0
 
 - The window "This page is very busy" is gone: scripts always go on. To switch them off for a site, use Start > Scripts on ...
