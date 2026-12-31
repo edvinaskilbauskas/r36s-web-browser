@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Pointing at a bookmark with the mouse pointer, opening it, scrolling, zooming, and the menu" width="480">
+  <img src="docs/images/demo.gif" alt="Pointing at a website on the start page with the mouse pointer, opening it, scrolling, zooming, and the menu" width="480">
 </p>
 
 EddieKBrowser is a real web browser for a pocket-sized retro console. It shows websites with their own layout, fonts and
@@ -82,7 +82,7 @@ and it is built for 1 GB of memory.
 
 | | |
 | :---: | :---: |
-| <img src="docs/images/wikipedia.png" alt="Wikipedia article about the Game Boy" width="400"><br>Wikipedia | <img src="docs/images/github.png" alt="A GitHub project page" width="400"><br>GitHub |
+| <img src="docs/images/homebrew-hub.png" alt="Homebrew Hub, a website with free Game Boy games, in EddieKBrowser on the R36S screen size" width="400"><br>Homebrew Hub | <img src="docs/images/react.png" alt="The website of React, which is itself made with JavaScript" width="400"><br>React |
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
 | <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, and pictures of recently visited sites" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, history, downloads, zoom, settings and updates" width="400"><br>Menu |
 
