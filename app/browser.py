@@ -101,7 +101,8 @@ LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 214, 130), (240, 130, 10)
 DARK_BG, DARK_LINK, DARK_FOCUS_BG = (20, 22, 27), (130, 175, 255), (92, 62, 20)      # simple pages, and before a page is drawn
 DARK_COLORS = {"text": (222, 224, 230), "head": (160, 195, 255), "dim": (150, 154, 164), "accent": (240, 170, 120)}
 BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
-PANEL, PANEL_HI, KEY = (32, 38, 51), (56, 182, 255), (50, 58, 76)
+PANEL, PANEL_HI, KEY = (30, 36, 50), (56, 182, 255), (50, 58, 76)
+PICK, EDGE = (36, 82, 128), (48, 57, 77)      # the chosen row; fine lines
 TOP, BOTTOM = 36, 26
 ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
@@ -194,6 +195,9 @@ class Browser:
         self.awaited = 0
         self.opened = self.paneled = 0          # when a dialog opened, and was drawn last
         self.deep = False           # it came right after another one
+        self.knobs = {}             # where the switches in it stand
+        self.flow = 0.0             # how fast the right stick scrolls now, in pixels a second
+        self.placed_at, self.rolled = 0, 0             # where the page was when it was painted last, and when that changed
         self.mark, self.marked_at = None, 0     # where the chosen row of a dialog is lit
         self.glows, self.glowed = {}, 0         # part of the bar -> how much it is lit
         self.went = 0               # when the last page was still loading
@@ -312,7 +316,13 @@ class Browser:
     def panel(self, title, height, hint):
         self.inp.pointing = False               # in here the stick steps through the choices
         s = self.scr
-        self.draw_page()
+        now = time.time()
+        if self.behind[1] != self.opened or self.behind[2] or now - self.behind[3] > (0.1 if self.moving() else 0.5):
+            self.behind = [self.behind[0] + 1, self.opened, False, now]
+        else:
+            self.unsettled = False
+        self.paneled = 0                        # so that the page is drawn as it is
+        s.kept("behind", self.behind[0], (0, 0, s.w, s.h), self.draw_behind)
         here = ease((time.time() - self.opened) / 0.16) if self.data["lively"] else 1.0
         self.unsettled, self.paneled = self.unsettled or here < 1, time.time()
         s.fill(0, 0, s.w, s.h, (8, 10, 16), 165 if self.deep else int(165 * here))
@@ -323,6 +333,12 @@ class Browser:
         s.text(x + 18, y + 12, self.fit(title, 19, w - 36, True), 19, BAR_FG, True)
         self.hints(hint, x + 16, y + h - 27, w - 32)
         return x + 18, y + 46, w - 36, h - 78
+
+    behind = [0, 0, False, 0]   # the page under a dialog: how often drawn, for which dialog, does it move, when
+
+    def draw_behind(self):
+        self.draw_page()
+        self.behind[2] = self.unsettled
 
     def pointed_at(self, spots):
         """Which of [(x, y, w, h, value)] the pointer is on: its value, or None."""
@@ -338,7 +354,7 @@ class Browser:
         self.inp.pointing = steered
         x, y = self.inp.left if steered else (0, 0)
         began = time.time()
-        keys = self.events(16 if x or y or self.unsettled else 60)
+        keys = self.events(self.scr.pace() if x or y or self.unsettled else 60)
         push = min(1.0, (x * x + y * y) ** 0.5)
         if any(key in ("up", "down", "left", "right") for key in keys):
             self.pointed = 0
@@ -383,8 +399,8 @@ class Browser:
             width -= end + 16 - x
             x = end + 16
 
-    def menu(self, title, options, note="", start=0):
-        """Returns the index chosen, or None. options: list of strings."""
+    def menu(self, title, options, note="", start=0, signs=()):
+        """Returns the index chosen, or None. options: list of strings. signs: one for each, to go before them."""
         pos = min(start, max(0, len(options) - 1))
         lines = self.wrap(note, 16, min(self.scr.w - 24, 600) - 28)[:9] if note else []
         note_h = len(lines) * 20 + (8 if lines else 0)
@@ -400,12 +416,15 @@ class Browser:
                 first = min(max(0, pos - rows // 2), last)
             spots = []
             if options:
-                self.scr.round(x - 8, y + note_h + self.lit((pos - first) * 30), w + 16, 28, 8, PANEL_HI)
+                self.draw_pick(x - 12, y + note_h + self.lit((pos - first) * 30), w + 22, 28)
+            indent = 30 if signs else 0
             for i in range(first, min(first + rows, len(options))):
                 top = y + note_h + (i - first) * 30
                 spots.append((x - 8, top, w + 16, 30, i))
-                self.scr.text(x, top + 3, self.fit(options[i], 17, w), 17,
-                              (20, 20, 20) if i == pos else BAR_FG, i == pos)
+                if signs:
+                    wide = self.scr.measure(signs[i], 17)[0]
+                    self.scr.text(x + 10 - wide / 2.0, top + 3, signs[i], 17, PANEL_HI if i == pos else BAR_DIM)
+                self.scr.text(x + indent, top + 3, self.fit(options[i], 17, w - indent), 17, (255, 255, 255) if i == pos else BAR_FG)
             if len(options) > rows:
                 self.scr.round(x + w + 11, y + note_h + (rows * 30 - 24) * pos // max(1, len(options) - 1),
                                4, 24, 2, BAR_DIM)
@@ -453,17 +472,20 @@ class Browser:
             if not steered:
                 first = min(max(0, pos - fits // 2), max(0, len(lines) - fits))
             spots = []
-            self.scr.round(x - 8, y + self.lit((pos - first) * 34), w + 16, 32, 8, PANEL_HI)
+            self.draw_pick(x - 12, y + self.lit((pos - first) * 34), w + 24, 32)
             for i in range(first, min(first + fits, len(lines))):
                 spots.append((x - 8, y + (i - first) * 34, w + 16, 34, i))
                 name, values, chosen, _ = lines[i]
                 top, here = y + (i - first) * 34, i == pos
-                ink, soft = ((20, 20, 20), (90, 50, 5)) if here else (BAR_FG, BAR_DIM)
-                self.scr.text(x, top + 5, name, 17, ink, here)
+                ink, soft = ((255, 255, 255), (190, 210, 232)) if here else (BAR_FG, BAR_DIM)
+                self.scr.text(x, top + 5, name, 17, ink)
+                if values == ("off", "on"):
+                    self.draw_switch(name, x + w - 40, top + 6, bool(chosen))
+                    continue
                 value = values if chosen is None else values[chosen]
-                size = self.scr.measure(value, 16, here)[0]
+                size = self.scr.measure(value, 16)[0]
                 right = x + w - (0 if chosen is None else 20)
-                self.scr.text(right - size, top + 6, value, 16, ink if here else soft, here)
+                self.scr.text(right - size, top + 6, value, 16, ink if here else soft)
                 if chosen is not None:
                     self.scr.text(right + 9, top + 4, "\u203a", 19, soft, True)
                     self.scr.text(right - size - 17, top + 4, "\u2039", 19, soft, True)
@@ -496,6 +518,26 @@ class Browser:
                 else:
                     continue
                 break                           # what is on the screen has changed
+
+    def draw_pick(self, x, y, w, h):
+        """The light on the chosen row."""
+        self.scr.round(x, y, w, h, 8, PICK)
+        self.scr.round(x + 2, y + 6, 3, h - 12, 1, PANEL_HI)
+
+    def draw_switch(self, name, x, y, on):
+        """Off or on, 40 x 20, with a knob that slides over."""
+        now, goal = time.time(), 1.0 if on else 0.0
+        at, when = self.knobs.get(name, (goal, now))
+        if when < self.opened or not self.data["lively"]:
+            at = goal
+        elif at != goal:
+            step = min(0.05, now - when) / 0.12
+            at = min(goal, at + step) if goal > at else max(goal, at - step)
+            self.unsettled = self.unsettled or at != goal
+        self.knobs[name] = (at, now)
+        far = ease(at)
+        self.scr.round(x, y, 40, 20, 10, tuple(int(a + (b - a) * far) for a, b in zip((78, 88, 110), PANEL_HI)))
+        self.scr.round(x + 3 + 20 * far, y + 3, 14, 14, 7, (255, 255, 255))
 
     def message(self, title, text):
         self.menu(title, ["OK"], text)
@@ -530,7 +572,8 @@ class Browser:
             row = max(row, -len(offers))        # the offers are rows -1 and up, nearest the keys first
             x, y, w, h = self.panel(title, 330 + (96 if suggest else 0), "X delete   Y space   L1 shift   R1 !? ąé   L2/R2 move   Start done")
             s = self.scr
-            s.round(x, y, w, 34, 8, (255, 255, 255))
+            s.round(x, y, w, 34, 9, (74, 92, 124))
+            s.round(x + 1, y + 1, w - 2, 32, 8, (19, 24, 35))
             shown = "*" * len(value) if secret else value
             first = 0
             while first < at and s.measure(shown[first:at], 18)[0] > w - 26:
@@ -541,17 +584,17 @@ class Browser:
                 shown = shown[:-max(1, len(shown) // 40)]
             spots = [(x, y, w, 34, "text")]
             if whole and value:
-                s.fill(x + 5, y + 5, s.measure(shown, 18)[0] + 2, 24, (170, 215, 255))
-            s.text(x + 6, y + 6, shown, 18, FG)
-            s.fill(x + 6 + before, y + 6, 2, 22, FOCUS)
+                s.fill(x + 5, y + 5, s.measure(shown, 18)[0] + 2, 24, (40, 92, 142))
+            s.text(x + 6, y + 6, shown, 18, BAR_FG)
+            s.fill(x + 6 + before, y + 6, 2, 22, PANEL_HI)
             if suggest:
                 for n, (words, note, _) in enumerate(offers):
                     top, here = y + 42 + (3 - len(offers) + n) * 30, row == n - len(offers)
                     spots.append((x, top, w, 30, (n - len(offers), col)))
-                    s.round(x, top, w, 27, 8, PANEL_HI if here else (40, 47, 63))
+                    s.round(x, top, w, 27, 8, PICK if here else (40, 47, 63))
                     side = s.measure(note, 13)[0]
                     s.text(x + w - side - 12, top + 6, note, 13, (10, 50, 80) if here else BAR_DIM)
-                    s.text(x + 12, top + 4, self.fit(words, 15, w - side - 40), 15, (20, 20, 20) if here else BAR_FG)
+                    s.text(x + 12, top + 4, self.fit(words, 15, w - side - 40), 15, (255, 255, 255) if here else BAR_FG)
                 if not offers:
                     s.text(x + 12, y + 74, "Words you search for show up here", 13, BAR_DIM)
                 y += 96
@@ -688,24 +731,24 @@ class Browser:
 
     # ------------------------------------------------------------ pages
     OWN_CSS = """<style>
-body{margin:0;padding:20px 22px 26px;box-sizing:border-box;min-height:99vh;font-family:sans-serif;background:linear-gradient(#16283a,#0d1119 380px) no-repeat #0d1119;color:#eef1f7}html{background:#0d1119}
+body{margin:0;padding:20px 22px 26px;box-sizing:border-box;min-height:99vh;font-family:sans-serif;background:linear-gradient(#173049,#101826 210px,#0d1119 420px) no-repeat #0d1119;color:#eef1f7}html{background:#0d1119}
 h1{margin:0 0 14px;font-size:27px;letter-spacing:-1px}h1 span{color:#38b6ff;background:linear-gradient(#5cc6ff,#0f7fd6);-webkit-background-clip:text;-webkit-text-fill-color:transparent}h1 small{margin-left:9px;font-size:13px;letter-spacing:0;color:#8f9ab0}
-h4{margin:22px 0 9px;font-size:13px;color:#8f9ab0;text-transform:uppercase;letter-spacing:1px}
-a{color:#eef1f7;text-decoration:none}small{color:#8f9ab0;font-weight:normal;font-size:13px}
-form{display:flex;gap:8px;margin:0}input[type=search]{flex:1;padding:11px 16px;border:1px solid #46516a;border-radius:22px;font-size:16px;background:#fff;color:#1e2430}
+h4{margin:24px 0 10px;font-size:15px;color:#b9c3d6}
+a{color:#eef1f7;text-decoration:none}a.card:hover,.tiles a:hover,a.tile:hover{background:#2a3954;border-color:#4d7fae}.more a:hover{background:#3a4a6b}input[type=submit]:hover{background:#6fcbff}small{color:#8f9ab0;font-weight:normal;font-size:13px}
+form{display:flex;gap:8px;margin:0}input[type=search]{flex:1;padding:11px 16px;border:1px solid #3d5672;border-radius:22px;font-size:16px;background:#1a2536;color:#eef1f7}input::placeholder{color:#8f9ab0}
 input[type=submit]{padding:11px 20px;border:0;border-radius:22px;background:#38b6ff;color:#06202f;font-weight:bold;font-size:15px}
 ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
-.card{display:flex;gap:12px;align-items:center;padding:10px 13px;background:#232a3b;border:1px solid #303950;border-radius:12px}
+.card{display:flex;gap:12px;align-items:center;padding:10px 13px;background:#1d2536;border:1px solid #2b3650;border-radius:14px}
 .card b{font-size:15px}.words{flex:1;min-width:0;line-height:1.35}
 .icon{width:36px;height:36px;line-height:36px;border-radius:10px;text-align:center;font-weight:bold;font-size:17px;color:#fff}
 .real{background:#fff}.real img{display:block;margin:0 auto;padding-top:6px}.big .real img{padding-top:7px;width:32px;height:32px}
 .top{display:flex;justify-content:space-between;align-items:baseline}.top small{font-size:16px;font-weight:bold}
-.big{background:#2b3349;border-color:#4a587a}.big b{font-size:16px}.big .icon{width:46px;height:46px;line-height:46px;font-size:22px}
+.big{background:#222d42;border-color:#3a4a6b}.big b{font-size:16px}.big .icon{width:46px;height:46px;line-height:46px;font-size:22px}
 .bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#38b6ff}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:14px}
-.tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:12px 6px;background:#232a3b;border:1px solid #303950;border-radius:12px;text-align:center;font-size:14px;line-height:1.3}
+.tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:13px 6px;background:#1d2536;border:1px solid #2b3650;border-radius:14px;text-align:center;font-size:14px;line-height:1.3}
 .pin{margin-top:12px;border-color:#38b6ff}.tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#12344a;border-color:#2b7fae}
-.row{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px}.tile{display:block;background:#232a3b;border:1px solid #303950;border-radius:12px;overflow:hidden}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px}.tile{display:block;background:#1d2536;border:1px solid #2b3650;border-radius:14px;overflow:hidden}
 .shot{height:82px;overflow:hidden;background:#fff;text-align:center;font-weight:bold;font-size:34px;line-height:82px;color:#fff}.shot img{display:block;width:100%}
 .name{padding:7px 9px 8px;font-size:13px;line-height:1.3}.name b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}.name small{font-size:12px}
 .wide .shot{width:150px;height:98px;line-height:98px;border-radius:8px}
@@ -1719,6 +1762,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if not away:
             self.drift = 0.0
             self.paint_page(note)
+            veil = 1 - (time.time() - self.paneled) / 0.13 if self.data["lively"] and self.view else 0
+            if veil > 0:                        # a dialog was here just now: the light comes back
+                self.unsettled = True
+                self.scr.fill(0, 0, self.scr.w, self.scr.h, (8, 10, 16), int(165 * min(1.0, veil)))
             return
         self.unsettled, real = True, view.scroll
         view.scroll = max(0, min(real + away, self.layout.height - self.body))
@@ -1801,9 +1848,22 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if self.layout.height > self.body:
                 bar = max(16, self.body * self.body // self.layout.height)
                 pos = (self.body - bar) * view.scroll // max(1, self.layout.height - self.body)
-                s.round(s.w - 6, TOP + pos + 2, 4, bar - 4, 2, (130, 138, 152), 190)
-        s.fill(0, 0, s.w, TOP, BAR)
-        s.fill(0, s.h - BOTTOM, s.w, BOTTOM, BAR)
+                if view.scroll != self.placed_at:
+                    self.placed_at, self.rolled = view.scroll, time.time()
+                rest = ease((time.time() - self.rolled - 0.8) / 0.35) if self.data["lively"] else 0.0
+                s.round(s.w - 6, TOP + pos + 2, 4, bar - 4, 2, (130, 138, 152), int(200 - 120 * rest))
+            for n, alpha in enumerate((52, 30, 16, 7)):     # the bar lies above the page
+                s.fill(0, TOP + n, s.w, 1, (0, 0, 0), alpha)
+        if view:
+            over = self.over
+            self.draw_bar(note, over)
+            going = self.meanwhile()
+            key = (note, over and self.explain(over), (focus.url or "Press A") if isinstance(focus, Link) else None, going,
+                   self.finding and self.finding[1] and (self.finding[2], len(self.finding[1])))
+            s.kept("foot", key, (0, s.h - BOTTOM, s.w, BOTTOM), lambda: self.draw_foot(note, over, focus))
+        else:
+            s.fill(0, 0, s.w, TOP, BAR)
+            s.fill(0, s.h - BOTTOM, s.w, BOTTOM, BAR)
         if view and (note or self.loading()):       # how far it is, as far as anyone can tell
             began = self.times.get("began", 0) if not note else self.asked_at
             share = 1 - 1 / (1 + max(0.0, time.time() - began) / 2.5)
@@ -1812,21 +1872,6 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif view and self.data["lively"] and time.time() - self.went < 0.35:       # there: it fills up and fades
             self.unsettled = True
             s.fill(0, TOP - 3, s.w, 3, PANEL_HI, int(255 * (1 - (time.time() - self.went) / 0.35)))
-        if view:
-            over = self.over
-            self.draw_bar(note, over)
-            room = s.w - self.draw_downloads()
-            if note:
-                self.hints("B cancel", 8, s.h - BOTTOM + 4, room)
-                s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, room - 110), 13, BAR_DIM)
-            elif self.finding and self.finding[1]:
-                self.hints("A next   X previous   B done   %d of %d" % (self.finding[2] + 1, len(self.finding[1])), 8, s.h - BOTTOM + 4, room)
-            elif over:
-                s.text(10, s.h - BOTTOM + 5, self.fit(self.explain(over), 13, room - 20), 13, BAR_DIM)
-            elif focus is not None and isinstance(focus, Link):
-                s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
-            else:
-                self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
         now = time.time()
         if now < self.toast[1]:
             if self.noticed[0] is not self.toast:       # one that takes the place of another does not come in again
@@ -1839,6 +1884,24 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             s.text((s.w - tw) // 2, y + 9, text, 18, BAR_FG, True, int(255 * here))
         if self.steering():
             s.pointer(self.pointer[0], self.pointer[1], self.pointer_kind())
+
+    def draw_foot(self, note, over, focus):
+        """The line at the bottom: what is going on, where a link leads, or the buttons."""
+        s = self.scr
+        s.fill(0, s.h - BOTTOM, s.w, BOTTOM, BAR)
+        s.fill(0, s.h - BOTTOM, s.w, 1, EDGE)
+        room = s.w - self.draw_downloads()
+        if note:
+            self.hints("B cancel", 8, s.h - BOTTOM + 4, room)
+            s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, room - 110), 13, BAR_DIM)
+        elif self.finding and self.finding[1]:
+            self.hints("A next   X previous   B done   %d of %d" % (self.finding[2] + 1, len(self.finding[1])), 8, s.h - BOTTOM + 4, room)
+        elif over:
+            s.text(10, s.h - BOTTOM + 5, self.fit(self.explain(over), 13, room - 20), 13, BAR_DIM)
+        elif focus is not None and isinstance(focus, Link):
+            s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
+        else:
+            self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
 
     # ------------------------------------------------------------ the bar at the top
     def tools(self):
@@ -1877,7 +1940,20 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 "address": title or "Search or type an address", "pages": "Open pages: %d" % (len(self.others) + 1), "menu": "Menu"}[tool]
 
     def draw_bar(self, note, over):
+        """Drawn anew only when something in it changed."""
+        s, view, web = self.scr, self.view, self.view.url.startswith("http")
+        turning = bool(note or self.loading()) and not (over == "reload" and self.stoppable())
+        still = all(self.glows.get(t[4], 0.0) == (1.0 if t[4] == over and self.can(t[4]) else 0.0) for t in self.tools())
+        key = (over, view.url, view.page.title if view.page and not web else "", len(self.others), self.can("back"), self.can("forward"), turning,
+               over == "reload" and self.stoppable(), any(b[1] == view.url for b in self.data["bookmarks"])) if still else None
+        s.kept("bar", key, (0, 0, s.w, TOP), lambda: self.paint_bar(turning, over))
+        if turning:
+            x, y = next(t[:2] for t in self.tools() if t[4] == "reload")
+            s.spinner(x + 7, y + 6, 18, PANEL_HI, time.time())
+
+    def paint_bar(self, turning, over):
         s, view = self.scr, self.view
+        s.fill(0, 0, s.w, TOP, BAR)
         web = view.url.startswith("http")
         now = time.time()
         passed, self.glowed = min(0.1, now - self.glowed), now
@@ -1917,8 +1993,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if name == "reload" and hot and self.stoppable():
                 for n in (-1, 1):
                     s.line(x + w / 2 - 6, y + h / 2 - 6 * n, x + w / 2 + 6, y + h / 2 + 6 * n, 3, color)
-            elif name == "reload" and (note or self.loading()):
-                s.spinner(x + 7, y + 6, 18, PANEL_HI, time.time())
+            elif name == "reload" and turning:
+                pass                            # draw_bar() has something that turns there
             elif name == "pages":
                 s.outline(x + 6, y + 5, 20, 20, color)
                 text = str(len(self.others) + 1)
@@ -2002,7 +2078,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def moving(self):
         """Does the screen change by itself?"""
         return bool(self.loading() or self.zoom_at or time.time() < self.toast[1] + 0.1 or
-                    self.pointed and 5 <= time.time() - self.pointed < 5.2)
+                    self.pointed and 5 <= time.time() - self.pointed < 5.2 or 0.8 <= time.time() - self.rolled < 1.2)
 
     def draw_styled(self, off):
         s, view = self.scr, self.view
@@ -2307,8 +2383,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """Move the pointer and the page as far as the sticks say. True if anything moved."""
         x, y = self.inp.left if self.data["pointer"] else (0, 0)
         turn, before = self.inp.stick, self.view.scroll
-        if turn:
-            self.view_y += (300 * abs(turn) + 1300 * turn * turn) * seconds * (1 if turn > 0 else -1)
+        goal = (300 * abs(turn) + 1300 * turn * turn) * (1 if turn > 0 else -1) if turn else 0.0
+        if self.data["lively"]:                 # it gets going softly, and rolls to a stop
+            self.flow += (goal - self.flow) * (1 - 0.5 ** (seconds / 0.045))
+            if not turn and abs(self.flow) < 25:
+                self.flow = 0.0
+        else:
+            self.flow = goal
+        self.view_y += self.flow * seconds
         if self.inp.side and abs(self.inp.side) > abs(turn) and self.painter and not self.plain:
             self.side_x += (200 * abs(self.inp.side) + 900 * self.inp.side ** 2) * seconds * (1 if self.inp.side > 0 else -1)
             n = self.side_here() if not self.painter.sliding and abs(self.side_x) >= 4 else None
@@ -2587,6 +2669,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.save_data()
         self.go(view.url, view.data, view.referer, replace=True)
 
+    SIGNS = (("Type", "\u270e"), ("Start", "\u2302"), ("Reload", "\u21bb"), ("Remove", "\u2605"), ("Bookmark", "\u2606"), ("Unpin", "\u25c6"),
+             ("Pin", "\u25c7"), ("Open the", "\u2197"), ("Open pages", "\u2750"), ("Find", "\u26b2"), ("Back", "\u25a4"), ("Reading", "\u00b6"),
+             ("Send", "\u260e"), ("History", "\u25f7"), ("Downloads", "\u21e9"), ("Games", "\u265f"), ("Zoom", "\u2295"), ("Scripts", "\u26a1"),
+             ("Settings", "\u2699"), ("Buttons", "\u2328"), ("Update", "\u21e7"), ("Exit", "\u2715"))
+
+    def sign(self, words):
+        return next((sign for start, sign in self.SIGNS if words.startswith(start)), "")
+
     def main_menu(self):
         view = self.view
         marked = [b for b in self.data["bookmarks"] if b[1] == view.url]
@@ -2621,7 +2711,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",
                      self.update),
                     ("Exit browser", self.leave)]
-        pick = self.menu("Menu", [o[0] for o in options])
+        pick = self.menu("Menu", [o[0] for o in options], signs=[self.sign(o[0]) for o in options])
         if pick is not None:
             options[pick][1]()
 
@@ -3495,6 +3585,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     # ------------------------------------------------------------ main loop
     def handle(self, key):
         if key in ("up", "down", "left", "right", "x", "select", "l1", "r1", "r3") or self.finding:
+            self.flow = 0.0
             self.smoothly(lambda: self.act(key))
         else:
             self.act(key)
@@ -3677,8 +3768,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         while True:
             self.inp.pointing = self.data["pointer"]
             steered = self.inp.stick or self.inp.side or any(self.inp.left)
-            spent = int((time.time() - last) * 1000)
-            keys = self.events(max(1, 16 - spent) if steered or self.unsettled else
+            keys = self.events(self.scr.pace() if steered or self.flow or self.unsettled else
                                20 if self.painter and self.painter.playing() else 45 if self.moving() else 60)
             for key in keys:
                 self.handle(key)
@@ -3694,6 +3784,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.draw_page()
                 self.scr.show()
                 dirty = False
+            else:
+                self.scr.warm()
 
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""

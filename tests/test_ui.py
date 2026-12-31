@@ -658,7 +658,7 @@ def placing(app, base, play, check, script):
     script.extend(["down", "down", "a", "down", "a"])
     check("and takes all discs", app.manage_game(ROMS + "/psx/Quest.m3u", False) and there("psx") == [], there("psx"))
     menus, real = [], app.menu
-    app.menu = lambda title, options, note="", start=0: menus.append((title, options, note))
+    app.menu = lambda title, options, note="", start=0, signs=(): menus.append((title, options, note))
     app.browse_games()
     del app.menu
     check("the folders with games are listed", menus[0][1][0].startswith("downloads   (") and "gba   (1)" in menus[0][1]

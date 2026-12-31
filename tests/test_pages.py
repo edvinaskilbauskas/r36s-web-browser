@@ -81,7 +81,7 @@ def make(styled):
     app.data.update(styled=styled, updates=False)
     app.answers, app.questions = [], []
 
-    def menu(title, options, note="", start=0):
+    def menu(title, options, note="", start=0, signs=()):
         app.questions.append((title, options))
         if not app.answers:
             return None
@@ -695,6 +695,53 @@ def motion(app, base):
     app.toast = ("Hello", time.time() + 0.6)
     app.draw_page()
     check("motion: a note comes and goes", app.unsettled and pause(lambda: time.time() > app.toast[1]) and pause(lambda: not app.unsettled))
+
+    # the bars are drawn once, and again when they change
+    drawn, paint_bar, foot = [], app.paint_bar, app.draw_foot
+    app.paint_bar = lambda *a: drawn.append("bar") or paint_bar(*a)
+    app.draw_foot = lambda *a: drawn.append("foot") or foot(*a)
+    app.pointed = 0
+    pause(lambda: not app.unsettled and not app.loading())
+    app.draw_page()
+    before = app.scr.pixels()
+    del drawn[:]
+    for y in (100, 200, 300, app.view.scroll):
+        app.scroll_to(y)
+        app.draw_page()
+    check("motion: scrolling leaves the bars alone", drawn == [], drawn)
+    row = app.scr.w * 3
+    top, low = browser.TOP * row, (app.scr.h - browser.BOTTOM) * row
+    app.scr.keeps.clear()
+    app.draw_page()
+    check("motion: kept bars look like new ones", drawn == ["bar", "foot"] and app.scr.pixels()[:top] == before[:top] and app.scr.pixels()[low:] == before[low:], drawn)
+    app.toggle_bookmark()
+    app.draw_page()
+    check("motion: a change is seen", drawn == ["bar", "foot", "bar"] and app.scr.pixels()[:top] != before[:top], drawn)
+    app.toggle_bookmark()
+    app.scr.keeps.update(bar=False, foot=False)
+    app.draw_page()
+    check("motion: a screen that cannot keep them draws them each time", app.scr.pixels()[:top] == before[:top] and app.scr.pixels()[low:] == before[low:])
+    app.scr.keeps.clear()
+    del app.paint_bar, app.draw_foot
+
+    # the right stick
+    app.scroll_to(600)
+    app.inp.stick = 1.0
+    way = []
+    for _ in range(12):
+        at = app.view.scroll
+        app.glide(0.016)
+        way.append(app.view.scroll - at)
+    app.inp.stick = 0.0
+    at = app.view.scroll
+    for _ in range(60):
+        app.glide(0.016)
+    check("motion: scrolling starts softly and rolls to a stop", way[0] < way[-1] and 0 < app.view.scroll - at < 160 and app.flow == 0, (way, app.view.scroll - at))
+
+    # a dialog closes
+    app.panel("Hello", 200, "B back")
+    app.draw_page()
+    check("motion: the page lights up again after a dialog", app.unsettled and pause(lambda: not app.unsettled, 1))
 
     # stop
     app.go(base + "/keep")

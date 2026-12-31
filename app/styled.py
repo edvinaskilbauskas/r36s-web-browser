@@ -147,6 +147,7 @@ class Painter:
         self.full = set()                   # numbers of those shown in several sizes
         self.where = None                   # number -> y, once there is a layout
         self.scroll = self.fetched = 0
+        self.upwards = False        # the way it scrolled last
         self.told = None
         self.again = set()                  # strips that look different since something is pointed at
         self.hovering = False
@@ -279,7 +280,10 @@ class Painter:
                 self.drop_bar(n)
                 self.bars[n], fresh = (self.scr.strip(w, h, pixels), w, h, epoch), True
         self.ask_frames()
+        taken = 0
         while True:
+            if taken >= 3:                      # a screenful; the rest with the next picture, or this one is late
+                return True
             try:
                 epoch, y, w, h, pixels = self.painted.get_nowait()
             except queue.Empty:
@@ -293,11 +297,15 @@ class Painter:
                 continue
             if epoch < self.ghost_epoch:        # painted before the zoom
                 continue
-            n, fresh = y // STRIP, True
+            n, fresh, taken = y // STRIP, True, taken + 1
             old = self.strips.pop(n, None)
-            if old:
-                sdl.DestroyTexture(old[0])
-            tex = self.scr.strip(w, h, pixels)
+            if old and old[1] == h and w == self.scr.w:
+                tex = old[0]
+                sdl.UpdateTexture(tex, None, pixels, w * 4)
+            else:
+                if old:
+                    sdl.DestroyTexture(old[0])
+                tex = self.scr.strip(w, h, pixels)
             if tex:
                 self.strips[n] = (tex, h, epoch)
             while len(self.strips) > MAX_STRIPS:
@@ -399,6 +407,7 @@ class Painter:
     def draw(self, top, scroll, height, bars=()):
         """Draw what is painted, ask for what is not, then for what comes next."""
         if scroll != self.scroll:
+            self.upwards = scroll < self.scroll
             with self.turn:
                 self.scroll = scroll
                 self.turn.notify_all()
@@ -411,7 +420,7 @@ class Painter:
         if first != self.told:      # so that it paints what is on the screen first
             self.told = first
             self.send(b"Y", struct.pack("<ii", first * STRIP, (last - first + 1) * STRIP))
-        for n in list(range(first, last + 1)) + [last + 1, first - 1, last + 2]:
+        for n in list(range(first, last + 1)) + ([first - 1, first - 2, last + 1] if self.upwards else [last + 1, last + 2, first - 1]):
             if n < 0 or n * STRIP >= max(height, self.body):
                 continue
             strip = self.strips.get(n)

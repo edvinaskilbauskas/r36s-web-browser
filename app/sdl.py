@@ -7,6 +7,7 @@ import ctypes as C
 import ctypes.util
 import math
 import os
+import time
 from collections import OrderedDict
 
 P, I, U32, U8 = C.c_void_p, C.c_int, C.c_uint32, C.c_uint8
@@ -14,6 +15,10 @@ P, I, U32, U8 = C.c_void_p, C.c_int, C.c_uint32, C.c_uint8
 
 class Rect(C.Structure):
     _fields_ = [("x", I), ("y", I), ("w", I), ("h", I)]
+
+
+class Mode(C.Structure):
+    _fields_ = [("format", U32), ("w", I), ("h", I), ("refresh", I), ("data", P)]
 
 
 class Color(C.Structure):
@@ -78,6 +83,7 @@ TextureBlend = _sig(sdl, "SDL_SetTextureBlendMode", I, P, I)
 Present = _sig(sdl, "SDL_RenderPresent", None, P)
 ReadPixels = _sig(sdl, "SDL_RenderReadPixels", I, P, C.POINTER(Rect), U32, P, I)
 TextureFromSurface = _sig(sdl, "SDL_CreateTextureFromSurface", P, P, C.POINTER(Surface))
+DisplayMode = _sig(sdl, "SDL_GetCurrentDisplayMode", I, I, C.POINTER(Mode))
 SetTarget = _sig(sdl, "SDL_SetRenderTarget", I, P, P)
 CreateTexture = _sig(sdl, "SDL_CreateTexture", P, P, U32, I, I, I)
 UpdateTexture = _sig(sdl, "SDL_UpdateTexture", I, P, P, C.c_char_p, I)
@@ -283,6 +289,10 @@ class Screen:
         self.sizes = {}
         self.textures = OrderedDict()
         self.shapes = {}
+        self.keeps, self.target, self.shown = {}, None, 0.0
+        mode = Mode()
+        rate = mode.refresh if DisplayMode(0, C.byref(mode)) == 0 else 0
+        self.period = 1000.0 / (rate if 30 <= rate <= 240 else 60)      # of the screen, in ms
         self.pads = {}
         for i in range(NumJoysticks()):
             self.add_pad(i)
@@ -441,6 +451,42 @@ class Screen:
 
     def show(self):
         Present(self.ren)
+        self.shown = time.time()
+
+    def pace(self):
+        """How long to wait for buttons (ms) while something moves, so that the next picture is there when the screen takes it."""
+        return max(1, int(self.period - 4 - (time.time() - self.shown) * 1000))
+
+    def kept(self, name, key, area, draw):
+        """draw() paints this area, and all of it. Done again only when the key is another; None: every time."""
+        old = self.keeps.get(name)
+        if key is None or old is False:
+            draw()
+            return
+        if not old or old[0] != key:
+            tex, before = old[1] if old else CreateTexture(self.ren, ARGB8888, 2, self.w, self.h), self.target
+            if not tex or SetTarget(self.ren, tex) != 0:
+                self.keeps[name] = False                    # this screen cannot do that
+                if tex:
+                    DestroyTexture(tex)
+                SetTarget(self.ren, before)
+                draw()
+                return
+            TextureBlend(tex, 0)
+            self.target = tex
+            try:
+                draw()
+            finally:
+                self.target = before
+                SetTarget(self.ren, before)
+            self.keeps[name] = old = (key, tex)
+        rect = C.byref(Rect(*area))
+        Copy(self.ren, old[1], rect, rect)
+
+    def warm(self):
+        """Make one of the small drawings before it is needed. False: all are there."""
+        name = next((n for n in SHAPES if n not in self.shapes), None)
+        return name is not None and bool(self.shape(name) or True)
 
     def image(self, raw):
         """bytes -> (texture, natural w, natural h) or None. Shrinks big pictures."""

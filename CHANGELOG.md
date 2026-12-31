@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.23.0
+
+- Smoother: the bars, and the page behind a dialog, are drawn once and kept, so a picture takes less than half the work while scrolling and a
+  quarter in dialogs. New pictures follow the screen's own rhythm, and what comes next in the direction you scroll is painted first
+- The right stick starts to scroll softly and rolls to a stop. The page lights up again when a dialog closes
+- A calmer look: signs in the menu, switches in the settings that slide over, a softer light on the chosen row, a dark address field on the
+  keyboard, a new start page, a soft shadow under the bar, and a scroll bar that steps back when you do not scroll
+
 ## 0.22.0
 
 - The mouse pointer changes as on a computer: a hand on links and buttons, a beam where you can type. Links no longer get a box around

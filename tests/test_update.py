@@ -266,7 +266,7 @@ def main():
 
     asked, answers = [], []
 
-    def menu(title, options, note="", start=0):
+    def menu(title, options, note="", start=0, signs=()):
         asked.append((title, options, note))
         return answers.pop(0) if answers else None
     app.menu = menu
