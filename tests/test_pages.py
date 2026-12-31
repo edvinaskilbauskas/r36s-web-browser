@@ -490,6 +490,16 @@ def stumble(app, base):
     except AttributeError:
         again = True
     check("a mistake that keeps coming still ends it", again)
+
+    def leave():
+        raise browser.Quit()
+    app.collect, app.stumbled = leave, 0
+    try:
+        app.browse()
+        ended = False
+    except browser.Quit:
+        ended = True
+    check("closing is no mistake: once is enough", ended and not app.stumbled)
     app.collect, app.downloads.all, app.stumbled = real, [], 0
 
 
@@ -549,6 +559,30 @@ def bar(app, base):
     check("bar: home", app.view.url == "about:home" and not any(t[4] == "mark" for t in app.tools()))
     app.pointed = 0
     check("bar: the directions leave it", app.over is None)
+
+    # B: back, then the start page, and only there out of the browser
+    asked, app.confirm = [], lambda title, *more: asked.append(title) or True
+    app.history, app.ahead, app.others = [], [], []
+    app.go(base + "/words")
+    app.history = []                        # like a page that was there from the start
+    app.go(base + "/story")
+    settle(app)
+    app.handle("b")
+    check("B: back", app.view.url.endswith("/words") and not asked, app.view.url)
+    app.handle("b")
+    settle(app)
+    check("B: then the start page, without a question", app.view.url == "about:home" and not asked and app.can("forward"), (app.view.url, asked))
+    app.forward()
+    settle(app)
+    check("B: the way back is still there", app.view.url.endswith("/words"), app.view.url)
+    app.go("about:home")
+    try:
+        app.handle("b")
+        closed = False
+    except browser.Quit:
+        closed = True
+    check("B: closes the browser on the start page", closed and asked == ["Exit"], asked)
+    del app.confirm
 
     # menus and the keyboard: the stick is pushed until the pointer is there
     del app.menu, app.keyboard
@@ -627,6 +661,75 @@ def bar(app, base):
         app.inp.left = [0.0, 0.0]
 
 
+def motion(app, base):
+    """What glides: it must end where it belongs, and in time."""
+    def pause(until, seconds=2):
+        end, frames = time.time() + seconds * SLOW, 0
+        while time.time() < end and (not frames or not until()):
+            app.events(5)
+            app.collect()
+            app.draw_page()
+            app.scr.show()
+            frames += 1
+        return until()
+    app.go(base + "/long")
+    settle(app, lambda: app.layout.whole)
+    check("motion: a page that came is all there", pause(lambda: not app.unsettled) and app.appeared == 0, app.appeared)
+    seen, paint = [], app.painter.draw
+    app.painter.draw = lambda top, scroll, *more: seen.append(scroll) or paint(top, scroll, *more)
+    app.handle("r1")
+    goal = app.view.scroll
+    check("motion: the page is there at once", goal > 300, goal)
+    settled = pause(lambda: not app.unsettled)
+    check("motion: and seems to glide there", settled and seen == sorted(seen) and seen[0] < goal and len(set(seen)) > 2 and app.view.scroll == goal, seen[:20])
+    app.draw_page()
+    check("motion: to the very place", seen[-1] == goal and app.drift == 0, (seen[-1], goal))
+    app.handle("r3")
+    app.draw_page()
+    check("motion: far jumps do not take longer", 0 < seen[-1] <= app.body and pause(lambda: not app.unsettled, 1), seen[-1])
+    app.data["lively"] = False
+    app.handle("r1")
+    app.draw_page()
+    check("motion: can be turned off", seen[-1] == app.view.scroll == goal and not app.unsettled, (seen[-1], goal))
+    app.data["lively"] = True
+    app.toast = ("Hello", time.time() + 0.6)
+    app.draw_page()
+    check("motion: a note comes and goes", app.unsettled and pause(lambda: time.time() > app.toast[1]) and pause(lambda: not app.unsettled))
+
+    # stop
+    app.go(base + "/keep")
+    app.pointer, app.pointed = [86.0, 18.0], time.time()
+    if app.engine:
+        app.engine.loading = True
+        app.engine.started = time.time()
+    check("bar: a page that loads can be stopped", app.over == "reload" and app.stoppable() and "Stop" in app.explain("reload"), app.over)
+    view = app.view
+    app.handle("a")
+    check("bar: it stays as it is", app.engine is None and app.view is view and "again" in app.explain("reload"))
+
+    # the logo at the start
+    def show():
+        logo = app.first_picture()
+        app.go("about:home")
+        began = time.time()
+        app.show_logo(logo)
+        return time.time() - began, logo
+    took, logo = show()
+    check("logo: it ends in the start page", 1.2 < took < 3 * SLOW and app.view.url == "about:home" and app.layout.ready and not logo.letters, took)
+    real = app.events
+    app.events = lambda wait=0: ["a"]
+    took, logo = show()
+    check("logo: a button skips it, and does nothing else", took < 0.8 * SLOW and app.view.url == "about:home", took)
+    del app.events
+    draw, browser.splash.Splash.draw = browser.splash.Splash.draw, None
+    took, logo = show()
+    browser.splash.Splash.draw = draw
+    check("logo: if it goes wrong the browser starts all the same", took < 1 * SLOW and app.view.url == "about:home" and app.events == real, took)
+    app.data["lively"] = False
+    check("logo: can be turned off", app.first_picture() is None)
+    app.data["lively"] = True
+
+
 def articles():
     check("no article in a list of links", reader.article("<ul>" + "<li><a href=/x>A long name for a link in a list</a></li>" * 50 + "</ul>") is None)
     check("no article in nothing", reader.article("") is None)
@@ -660,6 +763,7 @@ def main():
             endless(app, base)
             stumble(app, base)
             bar(app, base)
+            motion(app, base)
         app.stop_engine()
         app.stop_painter()
     print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall checks passed")

@@ -42,8 +42,10 @@ import net
 import phone
 import reader
 import sdl
+import splash
 import styled
 import video
+from splash import ease
 from page import Field, Layout, Link, Page, clean_url, film_in, form_request
 
 def spare_memory():
@@ -70,6 +72,7 @@ DEFAULTS = {
     "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
     "motion": True,             # GIF pictures move
+    "lively": True,             # the browser's own menus and pages glide
     "fonts": True,              # letters and icons that a website brings along
     "javascript": True,
     "scriptless": [],           # websites whose scripts stay off, by name
@@ -107,8 +110,18 @@ MAX_OPEN = 6                    # pages open next to each other
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
 
+class Later(net.Cancelled):
+    """What was begun goes on in the background."""
+
+
 class Quit(Exception):
     pass
+
+
+# The buttons as they are on the console: (badge, letter). The others are grey.
+BUTTON_COLORS = {"A": ((204, 46, 54), (255, 255, 255)), "B": ((246, 196, 40), (30, 24, 6)),
+                 "X": ((44, 104, 220), (255, 255, 255)), "Y": ((30, 130, 70), (255, 255, 255))}
+BUTTON = "\x01"           # in a text of our own: the next word is a button
 
 
 class Visit:
@@ -171,6 +184,16 @@ class Browser:
         self.pointer = [self.scr.w / 2.0, self.scr.h / 2.0]
         self.pointed = 0            # when it last moved; 0: the directions are used instead
         self.toast = ("", 0)        # a short note, and until when to show it
+        self.noticed = (self.toast, 0)      # the one on the screen, and since when
+        self.unsettled = False      # the picture was drawn in the middle of a movement
+        self.drift, self.drifted = 0.0, 0       # how far the page still seems to be from where it is, and since when
+        self.appeared = 0           # when the new page came; -1: it is still being painted
+        self.awaited = 0
+        self.opened = self.paneled = 0          # when a dialog opened, and was drawn last
+        self.deep = False           # it came right after another one
+        self.mark, self.marked_at = None, 0     # where the chosen row of a dialog is lit
+        self.glows, self.glowed = {}, 0         # part of the bar -> how much it is lit
+        self.went = 0               # when the last page was still loading
         self.zoom_at = 0            # when the zoom was changed, until the page follows
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
@@ -181,6 +204,9 @@ class Browser:
         except ValueError:          # not the main thread
             pass
         self.downloads = downloads.Downloads(os.path.join(os.path.dirname(DATA_FILE), "downloads.json"))
+        self.unpackings = []        # packed files on their way into their folders
+        self.clashes = []           # those of them that found older files there
+        self.corner = ""            # what the corner says about them
         self.unasked = []           # packed files that came in the background, to ask about
         self.shown_downloads = ""   # what the bar at the top says about them
         for _ in range(2):
@@ -261,13 +287,34 @@ class Browser:
         return out
 
     # ------------------------------------------------------------ dialogs
+    def opens(self):
+        """A dialog begins."""
+        now = time.time()
+        self.deep, self.opened, self.mark = now - self.paneled < 0.3, now, None
+
+    def lit(self, goal):
+        """Where the light on the chosen row is, on its way to goal."""
+        now = time.time()
+        if self.mark is None or not self.data["lively"]:
+            self.mark = float(goal)
+        else:
+            self.mark += (goal - self.mark) * (1 - 0.5 ** (min(0.1, now - self.marked_at) / 0.025))
+            if abs(goal - self.mark) < 0.7:
+                self.mark = float(goal)
+            else:
+                self.unsettled = True
+        self.marked_at = now
+        return self.mark
+
     def panel(self, title, height, hint):
         self.inp.pointing = False               # in here the stick steps through the choices
         s = self.scr
         self.draw_page()
-        s.fill(0, 0, s.w, s.h, (8, 10, 16), 165)
+        here = ease((time.time() - self.opened) / 0.16) if self.data["lively"] else 1.0
+        self.unsettled, self.paneled = self.unsettled or here < 1, time.time()
+        s.fill(0, 0, s.w, s.h, (8, 10, 16), 165 if self.deep else int(165 * here))
         w, h = min(s.w - 24, 600), min(height, s.h - 16)
-        x, y = (s.w - w) // 2, (s.h - h) // 2
+        x, y = (s.w - w) // 2, (s.h - h) // 2 + int((1 - here) * (8 if self.deep else 22))
         s.round(x - 1, y - 1, w + 2, h + 2, 17, (66, 76, 98))
         s.round(x, y, w, h, 16, PANEL)
         s.text(x + 18, y + 12, self.fit(title, 19, w - 36, True), 19, BAR_FG, True)
@@ -288,7 +335,7 @@ class Browser:
         self.inp.pointing = steered
         x, y = self.inp.left if steered else (0, 0)
         began = time.time()
-        keys = self.events(16 if x or y else 60)
+        keys = self.events(16 if x or y or self.unsettled else 60)
         push = min(1.0, (x * x + y * y) ** 0.5)
         if any(key in ("up", "down", "left", "right") for key in keys):
             self.pointed = 0
@@ -297,6 +344,27 @@ class Browser:
             self.pointer = [max(2, min(self.scr.w - 4, self.pointer[0] + x * step)), max(2, min(self.scr.h - 4, self.pointer[1] + y * step))]
             self.pointed = time.time()
         return keys, bool(push and self.pointed)
+
+    def badge(self, name, x, y):
+        """The name of a button, on its color. Returns how wide it is."""
+        back, front = BUTTON_COLORS.get(name, ((74, 84, 106), BAR_FG))
+        letters = self.scr.measure(name, 12, True)[0]
+        width = max(18, letters + 10)
+        self.scr.round(x, y, width, 18, 9, back)
+        self.scr.text(x + (width - letters) // 2, y + 2, name, 12, front, True)
+        return width
+
+    def note_line(self, line, x, y):
+        """A line in a dialog, where words after BUTTON are badges."""
+        if BUTTON not in line:
+            self.scr.text(x, y, line, 16, BAR_FG)
+            return
+        for part in re.split("(" + BUTTON + r"\S+)", line):
+            if part.startswith(BUTTON):
+                x += self.badge(part[1:], x, y + 1)
+            elif part:
+                self.scr.text(x, y, part, 16, BAR_FG)
+                x += self.scr.measure(part, 16)[0]
 
     def hints(self, hint, x, y, width):
         """Button names on small badges: "A open   L1/R1 page"."""
@@ -307,8 +375,7 @@ class Browser:
             end = x + badge + 6 + s.measure(what, 13)[0]
             if end > self.scr.w or width and end > x + width:
                 return
-            s.round(x, y, badge, 18, 9, (74, 84, 106))
-            s.text(x + (badge - s.measure(name, 12, True)[0]) // 2, y + 2, name, 12, BAR_FG, True)
+            self.badge(name, x, y)
             s.text(x + badge + 6, y + 1, what, 13, BAR_DIM)
             width -= end + 16 - x
             x = end + 16
@@ -319,20 +386,21 @@ class Browser:
         lines = self.wrap(note, 16, min(self.scr.w - 24, 600) - 28)[:9] if note else []
         note_h = len(lines) * 20 + (8 if lines else 0)
         first, steered, turned = -1, False, 0.0
+        self.opens()
         while True:
             x, y, w, h = self.panel(title, 80 + note_h + 30 * len(options), "A choose   B back")
             for i, line in enumerate(lines):
-                self.scr.text(x, y + i * 20, line, 16, BAR_FG)
+                self.note_line(line, x, y + i * 20)
             rows = max(1, (h - note_h) // 30)
             last = max(0, len(options) - rows)
             if not steered or first < 0:
                 first = min(max(0, pos - rows // 2), last)
             spots = []
+            if options:
+                self.scr.round(x - 8, y + note_h + self.lit((pos - first) * 30), w + 16, 28, 8, PANEL_HI)
             for i in range(first, min(first + rows, len(options))):
                 top = y + note_h + (i - first) * 30
                 spots.append((x - 8, top, w + 16, 30, i))
-                if i == pos:
-                    self.scr.round(x - 8, top, w + 16, 28, 8, PANEL_HI)
                 self.scr.text(x, top + 3, self.fit(options[i], 17, w), 17,
                               (20, 20, 20) if i == pos else BAR_FG, i == pos)
             if len(options) > rows:
@@ -374,6 +442,7 @@ class Browser:
         rows: (name, values, chosen number, set(number)), or (name, text, None, open()).
         """
         pos, first, steered = 0, 0, False
+        self.opens()
         while True:
             lines = rows()
             x, y, w, h = self.panel(title, 80 + 34 * len(lines), "Left/Right change   A next   B done")
@@ -381,12 +450,11 @@ class Browser:
             if not steered:
                 first = min(max(0, pos - fits // 2), max(0, len(lines) - fits))
             spots = []
+            self.scr.round(x - 8, y + self.lit((pos - first) * 34), w + 16, 32, 8, PANEL_HI)
             for i in range(first, min(first + fits, len(lines))):
                 spots.append((x - 8, y + (i - first) * 34, w + 16, 34, i))
                 name, values, chosen, _ = lines[i]
                 top, here = y + (i - first) * 34, i == pos
-                if here:
-                    self.scr.round(x - 8, top, w + 16, 32, 8, PANEL_HI)
                 ink, soft = ((20, 20, 20), (90, 50, 5)) if here else (BAR_FG, BAR_DIM)
                 self.scr.text(x, top + 5, name, 17, ink, here)
                 value = values if chosen is None else values[chosen]
@@ -445,6 +513,7 @@ class Browser:
         ends, end, ended = self.past.endings(), 0, False        # ended: one was just typed, the next takes its place
         mode, row, col, at = 0, 1, 0, len(value)                # at: where the next letter goes
         offers, asked, steered = [], None, False
+        self.opens()
 
         def put(text):
             nonlocal value, at, whole
@@ -766,9 +835,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 bar = '<div class="bar"><div style="width:%d%%"></div></div>' % ((job.share() or 0) * 100)
             rows.append('<li><a class="card%s" href="about:download?%d"><div class="words"><b>%s</b><br><small>%s</small>%s</div></a></li>' % (
                 " big" if job.active else "", job.number, html.escape(job.name), html.escape(words), bar))
+        for job in reversed(self.unpackings):
+            rows.append('<li><a class="card big" href="about:unpacking?%d"><div class="words"><b>%s</b><br><small>Unpacking in %s: %s</small>'
+                        '<div class="bar"><div style="width:%d%%"></div></div></div></a></li>' % (
+                            job.number, html.escape(job.name), html.escape(os.path.basename(job.folder)), html.escape(job.words()), (job.share() or 0) * 100))
         saved = self.data["downloads"]
         for n in range(len(saved) - 1, -1, -1):
             path, there = saved[n], os.path.exists(saved[n])
+            if self.being_unpacked(path):
+                continue
             words = '<div class="words"><b>%s</b><br><small>%s</small></div>' % (
                 html.escape(os.path.basename(path)),
                 html.escape(os.path.dirname(path) + ("" if there else "  (moved or deleted)")))
@@ -803,10 +878,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if url in ("about:sort", "about:games"):
             self.sort_downloads() if url == "about:sort" else self.browse_games()
             return
-        if url.startswith(("about:download?", "about:unpack?")):
+        if url.startswith(("about:download?", "about:unpack?", "about:unpacking?")):
             what, _, n = url.partition("?")
             if n.isdigit():
-                (self.manage_download if what == "about:download" else self.unpack_later)(int(n))
+                {"about:download": self.manage_download, "about:unpack": self.unpack_later, "about:unpacking": self.manage_unpacking}[what](int(n))
             return
         self.note_place()                       # before the start page lists it
         visit = Visit(url, data, referer)
@@ -975,7 +1050,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 sdl.DestroyTexture(item[0])
         self.images.clear()
         self.asked.clear()
-        self.view = visit
+        self.view, self.drift, self.appeared = visit, 0.0, 0
         if getattr(visit, "raw", None):
             self.images[visit.page.items[0][1]] = self.scr.image(visit.raw) or False
         if self.data["styled"] and styled.command() and not getattr(visit, "raw", None):
@@ -1051,6 +1126,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         share = view.scroll / float(max(1, old.height))
         if not was_plain and old.ready and old.zoom != new.zoom:
             p.zoomed(view.scroll, new.zoom / float(old.zoom))
+        if not was_plain and not old.ready:
+            self.appeared, self.awaited = -1, time.time()
         view.page, view.focus = new.page, None
         self.layout, self.plain = new, False
         if focus is not None:
@@ -1558,6 +1635,18 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def body(self):
         return self.scr.h - TOP - BOTTOM
 
+    def smoothly(self, act):
+        """Do something that scrolls. The page is there at once, for everything but the eye."""
+        view, before = self.view, self.view.scroll + self.drifting()
+        act()
+        if self.view is view and self.data["lively"] and not self.plain and abs(before - view.scroll) > 3:
+            self.drift, self.drifted = max(-self.body, min(self.body, before - view.scroll)), time.time()
+        else:
+            self.drift = 0.0
+
+    def drifting(self):
+        return self.drift * (1 - ease((time.time() - self.drifted) / 0.24)) if self.drift else 0.0
+
     def scroll_to(self, y):
         self.view.scroll = int(max(0, min(y, self.layout.height - self.body)))
 
@@ -1600,6 +1689,30 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             i += 1
 
     def draw_page(self, note=""):
+        """Paint all of it. unsettled says afterwards whether something is still moving."""
+        self.unsettled = False
+        view, away = self.view, int(self.drifting())
+        if not away:
+            self.drift = 0.0
+            self.paint_page(note)
+            return
+        self.unsettled, real = True, view.scroll
+        view.scroll = max(0, min(real + away, self.layout.height - self.body))
+        try:
+            self.paint_page(note)
+        finally:
+            view.scroll = real
+
+    def fading(self):
+        """How much a page that just came is still covered, 0 to 1."""
+        if self.appeared < 0:
+            if not self.painter or self.plain or self.painter.complete(self.view.scroll) or time.time() - self.awaited > 0.15:
+                self.appeared = time.time()
+            else:
+                return 1.0
+        return 1 - ease((time.time() - self.appeared) / 0.22) if self.appeared else 0.0
+
+    def paint_page(self, note=""):
         s, view = self.scr, self.view
         dark = self.data["dark"]
         s.clear((13, 17, 25) if view and view.url.startswith("about:") and not self.plain else DARK_BG if dark else BG)
@@ -1640,6 +1753,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                         self.draw_field(b, y, hot)
             if self.finding and self.finding[1]:
                 self.draw_found(off)
+            veil = self.fading() if self.data["lively"] else 0.0
+            if veil > 0.01:
+                self.unsettled = True
+                s.fill(0, TOP, s.w, self.body, (13, 17, 25) if view.url.startswith("about:") else DARK_BG if dark else BG, int(255 * veil))
+            else:
+                self.appeared = 0
             s.clip()
             if self.layout.height > self.body:
                 bar = max(16, self.body * self.body // self.layout.height)
@@ -1651,6 +1770,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             began = self.times.get("began", 0) if not note else self.asked_at
             share = 1 - 1 / (1 + max(0.0, time.time() - began) / 2.5)
             s.fill(0, TOP - 3, int(s.w * (share * 0.4 if note else 0.4 + share * 0.55)), 3, PANEL_HI)
+            self.went = time.time()
+        elif view and self.data["lively"] and time.time() - self.went < 0.35:       # there: it fills up and fades
+            self.unsettled = True
+            s.fill(0, TOP - 3, s.w, 3, PANEL_HI, int(255 * (1 - (time.time() - self.went) / 0.35)))
         if view:
             over = self.over
             self.draw_bar(note, over)
@@ -1666,11 +1789,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
             else:
                 self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
-        if time.time() < self.toast[1]:
+        now = time.time()
+        if now < self.toast[1]:
+            if self.noticed[0] is not self.toast:       # one that takes the place of another does not come in again
+                self.noticed = (self.toast, 0 if now < self.noticed[0][1] else now)
+            here = min(ease((now - self.noticed[1]) / 0.16), max(0.0, min(1.0, (self.toast[1] - now) / 0.18))) if self.data["lively"] else 1.0
+            self.unsettled = self.unsettled or here < 1
             text = self.fit(self.toast[0], 18, s.w - 80, True)
-            tw = s.measure(text, 18, True)[0]
-            s.round((s.w - tw) // 2 - 20, s.h - BOTTOM - 58, tw + 40, 40, 20, BAR, 235)
-            s.text((s.w - tw) // 2, s.h - BOTTOM - 49, text, 18, BAR_FG, True)
+            tw, y = s.measure(text, 18, True)[0], s.h - BOTTOM - 58 + int((1 - here) * 12)
+            s.round((s.w - tw) // 2 - 20, y, tw + 40, 40, 20, BAR, int(235 * here))
+            s.text((s.w - tw) // 2, y + 9, text, 18, BAR_FG, True, int(255 * here))
         if view and self.pointed and self.inp.pointing and time.time() - self.pointed < 5:
             s.pointer(*self.pointer)
 
@@ -1698,21 +1826,36 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def can(self, tool):
         return bool(self.history or self.engine and self.engine.depth > 0) if tool == "back" else bool(self.ahead) if tool == "forward" else True
 
+    def stoppable(self):
+        """Are its scripts still loading?"""
+        return bool(self.engine and self.engine.loading and self.loading())
+
     def explain(self, tool):
         view = self.view
         title = view.page.title if view.page else ""
         marked = any(b[1] == view.url for b in self.data["bookmarks"])
         return {"back": "Back" if self.can("back") else "Back: nothing before this page", "forward": "Forward" if self.can("forward") else "Forward: nothing after this page",
-                "reload": "Load this page again", "home": "Start page", "mark": "Remove bookmark" if marked else "Bookmark this page",
+                "reload": "Stop: keep the page as it is now" if self.stoppable() else "Load this page again", "home": "Start page", "mark": "Remove bookmark" if marked else "Bookmark this page",
                 "address": title or "Search or type an address", "pages": "Open pages: %d" % (len(self.others) + 1), "menu": "Menu"}[tool]
 
     def draw_bar(self, note, over):
         s, view = self.scr, self.view
         web = view.url.startswith("http")
+        now = time.time()
+        passed, self.glowed = min(0.1, now - self.glowed), now
         for x, y, w, h, name in reversed(self.tools()):         # the star lies on the field
             hot = name == over and self.can(name)
+            lit, goal = self.glows.get(name, 0.0), 1.0 if hot else 0.0
+            if self.data["lively"] and lit != goal:
+                lit = min(goal, lit + passed / 0.09) if lit < goal else max(goal, lit - passed / 0.16)
+                self.unsettled = self.unsettled or lit != goal
+            else:
+                lit = goal
+            self.glows[name] = lit
             if name == "address":
-                s.round(x, y, w, h, h // 2, (62, 72, 94) if hot else (42, 49, 65))
+                s.round(x, y, w, h, h // 2, (42, 49, 65))
+                if lit:
+                    s.round(x, y, w, h, h // 2, (62, 72, 94), int(255 * lit))
                 room, at = w - 24 - (32 if web else 0), x + 13
                 if not web:
                     text = "" if view.url == "about:home" else view.page.title if view.page else ""
@@ -1730,10 +1873,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 if path and room - size > 30:
                     s.text(at + size, y + 6, self.fit(slash + path, 15, room - size), 15, BAR_DIM)
                 continue
-            if hot:
-                s.round(x, y, w, h, 8, (90, 102, 130) if name == "mark" else (62, 72, 94))
+            if lit:
+                s.round(x, y, w, h, 8, (90, 102, 130) if name == "mark" else (62, 72, 94), int(255 * lit))
             color = BAR_FG if self.can(name) else (84, 92, 110)
-            if name == "reload" and (note or self.loading()):
+            if name == "reload" and hot and self.stoppable():
+                for n in (-1, 1):
+                    s.line(x + w / 2 - 6, y + h / 2 - 6 * n, x + w / 2 + 6, y + h / 2 + 6 * n, 3, color)
+            elif name == "reload" and (note or self.loading()):
                 s.spinner(x + 7, y + 6, 18, PANEL_HI, time.time())
             elif name == "pages":
                 s.outline(x + 6, y + 5, 20, 20, color)
@@ -1755,6 +1901,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.back()
         elif tool == "forward":
             self.forward()
+        elif tool == "reload" and self.stoppable():
+            self.stop_engine()
+            self.queued = None
+            self.toast = ("Stopped", time.time() + 1.5)
         elif tool == "reload":
             self.go(view.url, view.data, view.referer, replace=True)
         elif tool == "home":
@@ -1771,23 +1921,35 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.main_menu()
 
     def draw_downloads(self):
-        """What comes in meanwhile: name and progress in the bottom right corner. Returns the width it takes."""
-        jobs, s = self.downloads.active(), self.scr
-        if not jobs:
+        """What goes on meanwhile: name and progress in the bottom right corner. Returns the width it takes."""
+        s, name, far, share = (self.scr,) + self.meanwhile()
+        if not name:
             return 0
         w, h = 194, BOTTOM - 4
         x, y = s.w - w - 2, s.h - BOTTOM + 2
         s.round(x, y, w, h, 5, PANEL_HI)
-        far = self.downloads.summary().rpartition(": ")[2]
-        fw = s.measure(far, 13, True)[0]
+        fw = s.measure(far, 13, True)[0] if far else 0
         s.text(x + w - fw - 7, y + 1, far, 13, BAR, True)
-        name = jobs[0].name if len(jobs) == 1 else "%d downloads" % len(jobs)
-        s.text(x + 7, y + 1, self.fit("\u2193 " + name, 13, w - fw - 24, True), 13, BAR, True)
-        total = sum(d.total for d in jobs)
-        if total and all(d.total for d in jobs):
-            s.fill(x + 6, y + h - 4, w - 12, 2, (190, 110, 20))
-            s.fill(x + 6, y + h - 4, max(2, (w - 12) * min(1.0, sum(d.got for d in jobs) / float(total))), 2, BAR)
+        s.text(x + 7, y + 1, self.fit(name, 13, w - fw - 24, True), 13, BAR, True)
+        if share is not None:
+            s.fill(x + 6, y + h - 4, w - 12, 2, (22, 104, 158))
+            s.fill(x + 6, y + h - 4, max(2, (w - 12) * min(1.0, share)), 2, BAR)
         return w + 4
+
+    def meanwhile(self):
+        """(what, how far in words, share or None) of downloads and unpacking in the background."""
+        loads, packs = self.downloads.active(), [job for job in self.unpackings if job.active]
+        at = next((job for job in packs if job.state == "running"), packs[0] if packs else None)
+        done = "%d%%" % (100 * (at.share() or 0)) if at else ""
+        if loads and packs:
+            return "\u2193 %s   Unpacking %s" % (self.downloads.summary().rpartition(": ")[2], done), "", None
+        if packs:
+            return "Unpacking " + (at.name if len(packs) == 1 else "%d files" % len(packs)), done, at.share() or 0.0
+        if not loads:
+            return "", "", None
+        total = sum(d.total for d in loads)
+        return "\u2193 " + (loads[0].name if len(loads) == 1 else "%d downloads" % len(loads)), self.downloads.summary().rpartition(": ")[2], \
+            sum(d.got for d in loads) / float(total) if total and all(d.total for d in loads) else None
 
     def calm(self):
         """The page is there, and nobody presses anything: what still changes may take its time."""
@@ -2385,7 +2547,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
                     ("Website logins", "kept on the card" if d["stay"] else "until you close the browser", None, self.login_settings),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
-                    ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files)]
+                    ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files),
+                    switch("Animations", "lively", "off", "on")]
         try:
             self.switches("Settings", rows)
         finally:
@@ -2502,10 +2665,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def help(self):
         self.message("Buttons",
                      "Left stick: mouse pointer, also for the bar at the top and in menus\nPush it against the edge, or use the right stick: scroll\n"
-                     "D-pad: jump between links\nA or left stick click: open     B: back\n"
-                     "L1 / R1: page up / down     L2 / R2: zoom out / in\n"
-                     "Right stick click: top or end of the page\nX: next link     Y: address or search\n"
-                     "Select: skip past the site's menus     Start: menu\nStart + Select: exit")
+                     "D-pad: jump between links\n\x01A or left stick click: open     \x01B back\n"
+                     "\x01L1 \x01R1 page up / down     \x01L2 \x01R2 zoom out / in\n"
+                     "Right stick click: top or end of the page\n\x01X next link     \x01Y address or search\n"
+                     "\x01Select skip past the site's menus     \x01Start menu\n\x01Start + \x01Select exit")
 
     # ------------------------------------------------------------ speed
     def report_speed(self):
@@ -2697,15 +2860,21 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def unplaced(self, path):
         """A game or packed file that nobody has said yet where to put."""
-        return (archive.is_one(path) or games.known(path)) and os.path.dirname(path) == self.inbox()
+        return (archive.is_one(path) or games.known(path)) and os.path.dirname(path) == self.inbox() and not self.being_unpacked(path)
+
+    def being_unpacked(self, path):
+        return any(job.path == path for job in self.unpackings)
 
     def watch_download(self, job):
+        return self.watch_job(job, "Downloading " + job.name, lambda: self.downloads.cancel(job))
+
+    def watch_job(self, job, title, cancel):
         """Show how far it is. True when it ended, False when the reader went on browsing."""
         began, self.working = time.time(), True
         try:
             while not job.over.is_set():
                 if time.time() - began > 0.25:
-                    x, y, w, h = self.panel("Downloading " + job.name, 140, "A keep browsing   B " + (
+                    x, y, w, h = self.panel(title, 140, "A keep browsing   B " + (
                         "stopping..." if job.stopped.is_set() else "cancel"))
                     share = job.share()
                     self.scr.text(x, y, self.fit(job.words(), 16, w - 40), 16, BAR_FG)
@@ -2716,7 +2885,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     self.scr.show()
                 keys = self.events(40)
                 if "b" in keys:
-                    self.downloads.cancel(job)
+                    cancel()
                 elif "a" in keys and not job.stopped.is_set() and time.time() - began > 0.25:
                     self.toast = ("Goes on in the corner below", time.time() + 2.5)
                     return False
@@ -2738,7 +2907,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         path = job.path
         if job.unsorted:
             path = self.settle(path)
-        self.saved(path)
+        if not self.being_unpacked(path):       # else it says so itself, once it is done
+            self.saved(path)
 
     def keep_download(self, job):
         """Note a finished file in the list, and forget how it got there."""
@@ -2759,6 +2929,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         else:
             self.message("Saved", "%s\n\nin %s%s" % (os.path.basename(path), os.path.dirname(path), self.extras))
 
+    quiet = False               # unpack without showing how far it is
     extras = ""                 # what was made for the last game, to tell with it
 
     def settle(self, path):
@@ -2795,14 +2966,71 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             else:
                 continue
             self.toast = (text, time.time() + 4)
-        now = self.downloads.summary()
-        changed = bool(ended) or now != self.shown_downloads
-        self.shown_downloads = now
+        ended += self.collect_unpackings()
+        now, corner = self.downloads.summary(), self.meanwhile()[:2]
+        changed = bool(ended) or now != self.shown_downloads or corner != self.corner
+        self.shown_downloads, self.corner = now, corner
         if ended and self.view.url == "about:home":
             self.list_downloads()
         if changed and self.view.url == "about:downloads" and (ended or time.time() - self.listed > 2):
             self.list_downloads()
         return changed
+
+    def collect_unpackings(self):
+        """Those that ended while nobody was watching."""
+        ended = [job for job in self.unpackings if not job.active and not job.watched]
+        for job in ended:
+            self.unpacked(job)
+        return ended
+
+    def unpacked(self, job):
+        """One ended: note where the game is now, or say what went wrong."""
+        self.unpackings.remove(job)
+        if job.error is None:
+            new = self.complete(job.written, job.written[0])
+            self.moved(job.path, new)
+            self.new_games = True
+            self.toast = ("%s is in %s" % (os.path.basename(new), os.path.basename(job.folder)), time.time() + 4)
+        elif isinstance(job.error, archive.Clash):
+            self.clashes.append(job)            # to be asked about, see ask_unpack
+        elif not isinstance(job.error, net.Cancelled):
+            print("unpacking failed:", type(job.error).__name__, job.error)
+            self.toast = ("Not unpacked: %s %s" % (job.name, net.explain(job.error)), time.time() + 6)
+
+    def start_unpacking(self, path, folder, replace, quiet):
+        """Returns the files when the reader waited for them. Otherwise raises Later, and it goes on by itself."""
+        job = downloads.Unpacking(path, folder, replace)
+        self.unpackings.append(job)
+        if quiet:
+            self.toast = ("Unpacking in the corner below", time.time() + 2.5)
+            raise Later()
+        return self.watch_unpacking(job)
+
+    def watch_unpacking(self, job):
+        job.watched = True
+        try:
+            if not self.watch_job(job, "Unpacking " + job.name, job.cancel):
+                raise Later()
+        finally:
+            job.watched = False
+        self.unpackings.remove(job)
+        if job.error is not None:
+            raise job.error
+        return job.written
+
+    def manage_unpacking(self, number):
+        """One from the list: how far it is, and to cancel it."""
+        job = next((job for job in self.unpackings if job.number == number), None)
+        if job:
+            job.watched = True
+            try:
+                ended = self.watch_job(job, "Unpacking " + job.name, job.cancel)
+            finally:
+                job.watched = False
+            if ended:
+                self.unpacked(job)
+        if self.view.url == "about:downloads":
+            self.list_downloads()
 
     listed = 0                  # when the list of downloads was last drawn up
 
@@ -2838,20 +3066,36 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def ask_unpack(self):
         """A packed file came in the background: ask where its games go, but never under a button being pressed."""
-        if not self.unasked or time.time() - self.acted < 1.5:
+        if not (self.unasked or self.clashes) or time.time() - self.acted < 1.5:
             return False
+        if self.clashes:
+            job = self.clashes.pop(0)
+            if os.path.exists(job.path) and self.may_replace(job.error, job.folder):
+                try:
+                    self.start_unpacking(job.path, job.folder, True, True)
+                except Later:
+                    pass
+            return True
         path = self.unasked.pop(0)
         saved = self.data["downloads"]
         if path in saved and self.unplaced(path) and os.path.exists(path):
-            self.unpack_later(saved.index(path))
+            self.unpack_later(saved.index(path), quiet=True)
         return True
 
-    def unpack_later(self, n):
-        """A packed file or disc that came while the reader was elsewhere."""
+    def may_replace(self, clash, folder):
+        return self.menu("Already there", ["Replace the old files", "Cancel"], "%s%s in %s." % (
+            clash.names[0], " and %d more are" % (len(clash.names) - 1) if len(clash.names) > 1 else " is", folder)) == 0
+
+    def unpack_later(self, n, quiet=False):
+        """A packed file or disc that came while the reader was elsewhere. quiet: do not hold them up."""
         saved = self.data["downloads"]
         if n < len(saved) and self.unplaced(saved[n]) and os.path.exists(saved[n]):
             old = saved[n]
-            new = self.settle(old)
+            self.quiet = quiet
+            try:
+                new = self.settle(old)
+            finally:
+                self.quiet = False
             if new != old:
                 self.saved(new)
             if self.view.url == "about:downloads":
@@ -2859,7 +3103,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def may_leave(self):
         """Closing the browser interrupts the downloads. False if they should go on."""
-        jobs = self.downloads.active()
+        jobs, packs = self.downloads.active(), [job for job in self.unpackings if job.active]
+        if packs and not self.told_to_end and self.menu("Still unpacking", ["Keep going", "Close, and unpack again another time"],
+                                                        "%s is not done yet. The packed file stays until then." % packs[0].name) != 1:
+            return False
         if not jobs or self.told_to_end:
             return True
         what = jobs[0].name if len(jobs) == 1 else "%d files" % len(jobs)
@@ -2944,27 +3191,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return target
             new = self.carry(path, folder)
             return self.complete([new], new)
-        state = [0, 0]
-
-        def progress(got, total):
-            state[0], state[1] = got, total
-
-        def report():
-            got, total = state
-            return min(1.0, got / float(total)) if total else None, "%s%s" % (
-                net.human(got), " of " + net.human(total) if total else "")
-
-        def work(replace):
-            return self.busy("Unpacking " + os.path.basename(path), lambda cancelled: archive.unpack(
-                path, folder, replace, progress, cancelled), report)
+        if self.being_unpacked(path):
+            raise Later()
+        quiet = self.quiet or not ask
         try:
-            written = work(False)
+            written = self.start_unpacking(path, folder, False, quiet)
         except archive.Clash as exc:
-            if not ask or self.menu("Already there", ["Replace the old files", "Cancel"], "%s%s in %s." % (
-                    exc.names[0], " and %d more are" % (len(exc.names) - 1) if len(exc.names) > 1 else " is", folder)) != 0:
+            if not self.may_replace(exc, folder):
                 return path
-            written = work(True)
-        os.remove(path)
+            written = self.start_unpacking(path, folder, True, quiet)
         return self.complete(written, written[0])
 
     def complete(self, written, main):
@@ -3000,12 +3235,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if not files:
             self.message("Sort downloads", "There are no games waiting in %s." % self.inbox())
             return
-        done, left = [], []
+        done, left, going = [], [], 0
         for path in files:
             if not os.path.exists(path):        # went along with another one
                 continue
             try:
                 new = self.place(path, ask=False)
+            except Later:
+                going += 1
+                continue
             except net.Cancelled:
                 break
             except Exception as exc:
@@ -3021,6 +3259,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             folder = os.path.basename(os.path.dirname(path))
             where[folder] = where.get(folder, 0) + 1
         note = "Placed: " + (", ".join("%d in %s" % (n, f) for f, n in sorted(where.items())) or "none") + "."
+        if going:
+            note = (note + "\n" if done else "") + "%s being unpacked. You can go on browsing meanwhile." % ("One is" if going == 1 else "%d are" % going)
         if left:
             if self.menu("Sort downloads", ["Ask me about the rest", "Leave them"], note + "\nNot certain about %d: %s" % (
                     len(left), ", ".join(os.path.basename(p) for p in left[:3]) + (" ..." if len(left) > 3 else ""))) == 0:
@@ -3089,6 +3329,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.downloads.writing(path):
             self.message(name, "It is still being downloaded.")
             return False
+        if self.being_unpacked(path):
+            self.message(name, "It is being unpacked.")
+            return False
         actions = [("Move to its folder" if self.unplaced(path) else "Move to another folder...", "move"), ("Rename...", "rename"),
                    ("Delete...", "delete")]
         if is_folder:
@@ -3143,6 +3386,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     # ------------------------------------------------------------ main loop
     def handle(self, key):
+        if key in ("up", "down", "left", "right", "x", "select", "l1", "r1", "r3") or self.finding:
+            self.smoothly(lambda: self.act(key))
+        else:
+            self.act(key)
+
+    def act(self, key):
         view = self.view
         if key in ("a", "l3") and self.over:
             self.pointed = time.time()
@@ -3164,10 +3413,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.settle_aim()
             self.activate()
         elif key == "b":
-            if self.back():
+            home = view.url == "about:home"         # where everything starts, and the only place to close the browser from
+            if not home and self.back():
                 return
             if self.others:
                 self.switch_to(len(self.others) - 1, close=True)
+            elif not home:
+                self.go("about:home", replace=True)
+                if self.view is not view:
+                    self.ahead = [view]
             elif self.confirm("Exit", "Close the browser?"):
                 raise Quit()
         elif key == "y":
@@ -3187,11 +3441,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.scroll_to(0 if view.scroll else self.layout.height)
 
     def run(self, url):
+        logo = self.first_picture()
         self.go("about:home")
         self.draw_page()
-        self.scr.show()
+        if not logo:
+            self.scr.show()
         update.proven()             # if this is a new version, it got this far
         renamed = update.settle_name()
+        if logo:
+            self.show_logo(logo)
         updated = os.environ.pop("BROWSER_UPDATE", None)
         try:
             if updated == "updated":
@@ -3214,7 +3472,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.browse()
             except Quit:
                 pass
+        for job in self.unpackings:
+            job.cancel()
         self.downloads.stop()
+        for job in self.unpackings:
+            job.over.wait(3)                    # it takes away what is half done
         self.report_speed()
         self.note_place()
         self.past.save()
@@ -3223,6 +3485,54 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.stop_engine()
         self.goodbye()
         self.stop_painter()
+
+    def first_picture(self):
+        """Something to look at, before anything takes time. None if it is not wanted, or does not work."""
+        if not self.data["lively"]:
+            return None
+        try:
+            logo = splash.Splash(self.scr, os.path.join(APP_DIR, "fonts"))
+            self.scr.clear(splash.BACK)
+            self.scr.show()
+            return logo
+        except Exception:               # it is only for show
+            traceback.print_exc()
+            return None
+
+    def show_logo(self, logo):
+        """The logo builds up while the start page loads, and then flies to its place there. Any button skips it."""
+        s, began, leaves = self.scr, time.time(), None
+        big = self.size() / float(OWN_ZOOM)             # of the heading there
+        try:
+            while True:
+                keys = self.events(1)
+                self.collect()
+                now = time.time() - began
+                ready = self.plain or self.layout.ready and self.painter and self.painter.complete(0)
+                if leaves is None and (keys or now > splash.LONG and ready or now > splash.LATEST):
+                    leaves = now
+                gone = 0.0 if leaves is None else (now - leaves) / splash.LEAVE
+                if gone >= 1 or keys and leaves != now:
+                    break
+                if leaves is None:
+                    if self.layout.ready and not ready:
+                        self.draw_page()        # behind it: that asks for what is to be seen first
+                    s.clear(splash.BACK)
+                else:
+                    self.appeared = 0
+                    self.draw_page()
+                    s.fill(0, 0, s.w, s.h, splash.BACK, int(255 * (1 - ease((gone - 0.35) / 0.65))))
+                logo.draw(now, gone, (18 * big, TOP + 29 * big, 163 * big))
+                s.show()
+        except Quit:
+            raise
+        except Exception:
+            traceback.print_exc()
+        finally:
+            logo.close()
+            self.appeared = 0
+        self.draw_page()
+        s.show()
 
     def sure(self):
         """Asked to close the browser. False if downloads should end first."""
@@ -3239,6 +3549,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         while True:
             try:
                 self.main_loop()
+            except Quit:
+                raise
             except Exception as exc:
                 traceback.print_exc()
                 if self.view is None or time.time() - self.stumbled < 10:      # it does not get better
@@ -3258,12 +3570,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.inp.pointing = self.data["pointer"]
             steered = self.inp.stick or self.inp.side or any(self.inp.left)
             spent = int((time.time() - last) * 1000)
-            keys = self.events(max(1, 16 - spent) if steered else
+            keys = self.events(max(1, 16 - spent) if steered or self.unsettled else
                                20 if self.painter and self.painter.playing() else 45 if self.moving() else 60)
             for key in keys:
                 self.handle(key)
             now = time.time()
-            dirty = self.glide(max(0.0, min(0.05, now - last))) or self.moving() or dirty
+            dirty = self.glide(max(0.0, min(0.05, now - last))) or self.moving() or self.unsettled or dirty
             last = now
             if now - self.noted > 15:           # these consoles are often just switched off
                 self.note_place()

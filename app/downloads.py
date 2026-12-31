@@ -77,6 +77,57 @@ class Download:
             self.over.set()
 
 
+class Unpacking:
+    """A packed file on its way into a games folder, in a thread of its own. The card is slow, so there is one at a time."""
+
+    count, turn = 0, threading.Lock()
+
+    def __init__(self, path, folder, replace=False):
+        Unpacking.count += 1
+        self.number, self.path, self.folder, self.replace = Unpacking.count, path, folder, replace
+        self.name, self.state, self.got, self.total, self.began = os.path.basename(path), "waiting", 0, 0, time.time()
+        self.watched = False            # somebody looks at it, and will see to what is left to do
+        self.written, self.error = [], None
+        self.stopped, self.over = threading.Event(), threading.Event()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    active = property(lambda self: not self.over.is_set())
+
+    def share(self):
+        return min(1.0, self.got / float(self.total)) if self.total else None
+
+    def words(self):
+        if self.state == "waiting":
+            return "Waiting for another one"
+        return net.human(self.got) + (" of " + net.human(self.total) if self.total else "")
+
+    def progress(self, got, total):
+        self.got, self.total = got, total
+
+    def run(self):
+        try:
+            try:                        # the pages come first; what this starts inherits it
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+            except (AttributeError, OSError):       # an older Python
+                pass
+            while not Unpacking.turn.acquire(timeout=0.2):
+                if self.stopped.is_set():
+                    raise net.Cancelled()
+            try:
+                self.state = "running"
+                self.written = archive.unpack(self.path, self.folder, self.replace, self.progress, self.stopped.is_set)
+                os.remove(self.path)
+            finally:
+                Unpacking.turn.release()
+        except BaseException as exc:    # damaged, card full, already there, cancelled...
+            self.error = exc
+        finally:
+            self.over.set()
+
+    def cancel(self):
+        self.stopped.set()
+
+
 class Downloads:
     def __init__(self, path=None):
         self.file = path            # where unfinished ones are written down

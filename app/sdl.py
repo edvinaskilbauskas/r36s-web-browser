@@ -217,7 +217,17 @@ def _arrow(x, y):
     return int(255 - 225 * dark), depth + 1.8
 
 
-SHAPES = {"disc": (64, 64, _disc), "ring": (16, 16, _ring), "spinner": (64, 64, _spinner), "arrow": (20, 28, _arrow)}
+def _stroke(x, y):
+    """Across a line: solid, with soft edges. 4 x 16."""
+    return 255, min(y, 16 - y) / 2.5
+
+
+def _glow(x, y):
+    """Light that fades outwards. 32 x 32."""
+    return 255, max(0.0, 1 - math.hypot(x - 16, y - 16) / 16) ** 2
+
+
+SHAPES = {"stroke": (4, 16, _stroke), "glow": (32, 32, _glow), "disc": (64, 64, _disc), "ring": (16, 16, _ring), "spinner": (64, 64, _spinner), "arrow": (20, 28, _arrow)}
 
 
 class Screen:
@@ -282,7 +292,7 @@ class Screen:
             size = self.sizes[key] = (w.value, h.value)
         return size
 
-    def text(self, x, y, text, px, color, bold=False):
+    def text(self, x, y, text, px, color, bold=False, alpha=255):
         if not text.strip():
             return
         key = (text, px, bold)
@@ -300,7 +310,11 @@ class Screen:
             self.textures.move_to_end(key)
         if hit[0]:
             TextureColor(hit[0], *color)
+            if alpha < 255:
+                TextureAlpha(hit[0], int(alpha))
             Copy(self.ren, hit[0], None, C.byref(Rect(int(x), int(y), hit[1], hit[2])))
+            if alpha < 255:
+                TextureAlpha(hit[0], 255)
 
     def fill(self, x, y, w, h, color, alpha=255):
         SetDrawColor(self.ren, color[0], color[1], color[2], alpha)
@@ -364,6 +378,23 @@ class Screen:
         if tex:
             TextureColor(tex, *color)
             CopyEx(self.ren, tex, None, C.byref(Rect(int(x), int(y), size, size)), seconds * 400 % 360, None, 0)
+
+    def line(self, x1, y1, x2, y2, thick, color, alpha=1.0):
+        """A stroke from one point to another, at any angle."""
+        tex, size = self.shape("stroke"), math.hypot(x2 - x1, y2 - y1)
+        if tex and size >= 0.5 and alpha > 0:
+            TextureColor(tex, *color)
+            TextureAlpha(tex, int(255 * min(1.0, alpha)))
+            w, h = max(1, int(round(size))), max(2, int(round(thick)))
+            CopyEx(self.ren, tex, None, C.byref(Rect(int(round((x1 + x2 - w) / 2)), int(round((y1 + y2 - h) / 2)), w, h)),
+                   math.degrees(math.atan2(y2 - y1, x2 - x1)), None, 0)
+
+    def glow(self, x, y, size, color, alpha):
+        tex = self.shape("glow")
+        if tex and alpha > 0:
+            TextureColor(tex, *color)
+            TextureAlpha(tex, int(255 * min(1.0, alpha)))
+            Copy(self.ren, tex, None, C.byref(Rect(int(x - size / 2), int(y - size / 2), int(size), int(size))))
 
     def pointer(self, x, y):
         tex = self.shape("arrow")

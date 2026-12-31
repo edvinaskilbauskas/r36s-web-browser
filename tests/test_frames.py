@@ -130,6 +130,7 @@ def main():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     here = "http://127.0.0.1:%d" % httpd.server_address[1]
     app = browser.Browser(True)
+    app.data["lively"] = False         # single pixels are looked at, not on their way
     app.data["zoom"] = 16
     app.message = lambda title, text: check("no message", False, (title, text))
 

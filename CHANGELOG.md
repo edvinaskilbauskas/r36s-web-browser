@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.19.0
+
+- A moving logo while the browser starts. Any button skips it
+- Small animations: pages scroll smoothly, dialogs slide in, the light in menus glides, buttons and messages fade.
+  They can be turned off: Settings, Animations
+- Packed files are unpacked in the background, one at a time, while you go on browsing. The bottom corner shows how far it is, and
+  Downloads lists them, where they can be cancelled. Older files with the same name are only replaced if you say so
+- B goes back through the pages, then to another open page, then to the start page. Only there it asks whether to close the browser
+- A, B, X and Y have their own colors wherever the buttons are named: red, yellow, blue and green
+- While a website's scripts are still loading, the reload button stops them
+- Fixed: closing the browser could take two presses, with the simple view in between. Versions 0.17.1 and 0.18.0 have this mistake
+
 ## 0.18.0
 
 - The bar at the top works with the mouse pointer: back, forward, reload, start page, bookmark, open pages and the menu

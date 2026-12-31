@@ -436,9 +436,10 @@ def background(app, base, play, check, script):
           and os.listdir(ROMS + "/downloads") == ["slow.zip"], os.listdir(ROMS + "/downloads"))
     play()
     app.unasked.append(ROMS + "/downloads/slow.zip")
-    script.extend(["a", "a"])                   # Unpack in nes, OK
+    script.append("a")                          # Unpack in nes
     app.acted = 0
     app.ask_unpack()
+    until(lambda: not app.unpackings)
     check("and does", os.listdir(ROMS + "/nes") == ["homebrew.nes"] and os.listdir(ROMS + "/downloads") == [],
           (os.listdir(ROMS + "/nes"), os.listdir(ROMS + "/downloads")))
     play()                                      # the list is drawn up again
@@ -487,7 +488,118 @@ def placing(app, base, play, check, script):
     app.data["placing"] = False
     os.remove(ROMS + "/gba/" + game)
 
+    # in the background
     inbox = ROMS + "/downloads/"
+    os.rename(inbox + "demo.7z", ROMS + "/demo.7z")
+    real, gate, begun = browser.archive.unpack, threading.Event(), []
+
+    def slowly(path, folder, replace=False, progress=lambda got, total: None, cancelled=lambda: False):
+        begun.append(os.path.basename(path))
+        progress(30, 100)
+        while not gate.wait(0.02):
+            if cancelled():
+                raise net.Cancelled()
+        return real(path, folder, replace, progress, cancelled)
+
+    def wait(ready):
+        end = time.time() + 10 * SLOW
+        while not ready() and time.time() < end:
+            app.collect()
+            app.draw_page()
+            time.sleep(0.01)
+        return ready()
+
+    def pressed(key, act):
+        """Do something that shows how far it is, and press a key there."""
+        poll, since, keys = app.events, [time.time()], [key]
+
+        def events(wait=30):
+            out = poll(wait)
+            if not app.working:                 # it only listens after a moment
+                since[0] = time.time()
+            return out + [keys.pop()] if keys and time.time() - since[0] > 0.5 else out
+        app.events = events
+        try:
+            act()
+        finally:
+            del app.events
+        return not keys
+
+    def came(name, data=test_games.GBA):
+        path = test_games.zipped(inbox + name, [(name[:-4] + ".gba", data)])
+        app.data["downloads"].append(path)
+        return path
+    browser.archive.unpack = slowly
+    try:
+        first, second = came("One.zip"), came("Two.zip")
+        took = 0
+        for path in (first, second):
+            play()
+            app.unasked.append(path)
+            app.acted = 0
+            script.append("a")                  # Unpack in gba
+            began = time.time()
+            app.ask_unpack()
+            took += time.time() - began
+        check("unpacking does not hold up the reader", len(app.unpackings) == 2 and took < 3 * SLOW and there("gba") == [], (took, there("gba")))
+        wait(lambda: begun)
+        time.sleep(0.3)
+        check("one at a time", begun == ["One.zip"] and [j.state for j in app.unpackings] == ["running", "waiting"], begun)
+        check("the corner tells", app.meanwhile()[0] == "Unpacking 2 files" and app.meanwhile()[1] == "30%", app.meanwhile())
+        app.go("about:downloads")
+        text = app.downloads_html()
+        check("and so does the list", text.count("about:unpacking?") == 2 and "about:unpack?" not in text and not app.waiting_files(), text[-900:])
+        play()
+        script.append("a")                      # OK
+        check("nobody else touches it meanwhile", not app.manage_game(first, False) and os.path.exists(first))
+        script.append("a")                      # Keep going
+        check("closing asks first", not app.may_leave() and not script)
+        check("one can be cancelled from the list", pressed("b", lambda: app.go("about:unpacking?%d" % app.unpackings[1].number)) and wait(lambda: len(app.unpackings) == 1) and os.path.exists(second), app.unpackings)
+        gate.set()
+        check("it ends by itself", wait(lambda: not app.unpackings) and there("gba") == ["One.gba"] and not os.path.exists(first)
+              and ROMS + "/gba/One.gba" in app.data["downloads"] and "is in gba" in app.toast[0], (there("gba"), app.toast))
+        gate.clear()
+        play()                                  # a key waits for the list to be laid out
+        script.append("a")                      # Unpack in gba; then keep browsing
+        went = pressed("a", lambda: app.unpack_later(app.data["downloads"].index(second)))
+        check("one that is watched can go on by itself", went and len(app.unpackings) == 1 and not script)
+        gate.set()
+        check("and does", wait(lambda: not app.unpackings) and there("gba") == ["One.gba", "Two.gba"], there("gba"))
+        again = came("One.zip", test_games.GBA + b"new")
+        play()
+        app.unasked.append(again)
+        script.append("a")
+        app.acted = 0
+        app.ask_unpack()
+        wait(lambda: not app.unpackings)
+        check("an older file is not replaced without a question", os.path.exists(again) and len(app.clashes) == 1 and
+              os.path.getsize(ROMS + "/gba/One.gba") == len(test_games.GBA))
+        app.acted = 0
+        script.append("a")                      # Replace
+        app.ask_unpack()
+        check("but with one", wait(lambda: not app.unpackings) and os.path.getsize(ROMS + "/gba/One.gba") == len(test_games.GBA) + 3 and not os.path.exists(again))
+        bad = came("Bad.zip")
+        with open(bad, "r+b") as fh:
+            fh.seek(60)
+            fh.write(b"\xff" * 40)
+        try:
+            app.start_unpacking(bad, ROMS + "/gba", False, True)
+        except browser.Later:
+            pass
+        check("a damaged one stays, and it is said", wait(lambda: not app.unpackings) and os.path.exists(bad) and "Not unpacked" in app.toast[0]
+              and there("gba") == ["One.gba", "Two.gba"], (app.toast, there("gba")))
+        os.remove(bad)
+        came("Three.zip")
+        play()
+        script.append("a")                      # OK
+        app.go("about:sort")
+        check("sorting unpacks in the background too", wait(lambda: not app.unpackings) and "Three.gba" in there("gba") and not script, there("gba"))
+    finally:
+        browser.archive.unpack = real
+    for name in there("gba"):
+        os.remove(ROMS + "/gba/" + name)
+    os.rename(ROMS + "/demo.7z", inbox + "demo.7z")
+
     disc = test_games.disc(b"PLAYSTATION")
     for name, data in (("Quest (Disc 1).bin", disc), ("Quest (Disc 2).bin", disc), ("odd.bin", bytes(3000)), ("notes.pdf", b"x")):
         test_games.write(inbox + name, data)
@@ -496,6 +608,7 @@ def placing(app, base, play, check, script):
     play()
     script.extend(["down", "a"])                # Leave the rest
     app.go("about:sort")
+    wait(lambda: not app.unpackings)
     check("everything that is certain is sorted at once", there("gba") == [game] and there("psx") == [
         "Quest (Disc 1).bin", "Quest (Disc 1).cue", "Quest (Disc 2).bin", "Quest (Disc 2).cue", "Quest.m3u"], there("psx"))
     check("and the rest stays", there("downloads") == ["notes.pdf", "odd.bin", "tiles.zip"], there("downloads"))
@@ -583,14 +696,15 @@ def main(styled):
     app = browser.Browser(True)
     fails = []
     script = []
-    real_get, stuck = app.inp.get, [time.time()]
+    real_get, stuck, polled = app.inp.get, [time.time()], [0]
 
     def get(wait=0):
         """One scripted press per poll, but only once nothing is loading.
 
         On a slow computer a layout may come while a dialog is open, which leaves it waiting: not for ever, then."""
-        if not busy():
+        if not busy() or time.time() - polled[0] > 1:        # nobody asked for keys meanwhile
             stuck[0] = time.time()
+        polled[0] = time.time()
         if script and (not busy() or time.time() - stuck[0] > 5 * SLOW):
             key = script.pop(0)
             if isinstance(key, tuple):

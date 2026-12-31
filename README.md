@@ -32,7 +32,7 @@
 
 - **Pages look like pages.** Colors, columns, flexbox, grid and icons, through a real CSS engine.
 - **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery. Charts drawn on a canvas show too.
-- **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked, and
+- **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked while you go on browsing, and
   discs are looked into to find their console. Several discs get a playlist. **Games on this card** moves, renames and
   deletes games together with their saves. Unfinished downloads go on after a restart
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
@@ -117,7 +117,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | L1 / R1 | page up / down |
 | L2 / R2 | zoom out / in |
 | Right stick click | top or end of the page |
-| B | back, cancel |
+| B | back, cancel; on the start page: close the browser |
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
