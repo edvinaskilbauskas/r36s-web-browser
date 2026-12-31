@@ -436,7 +436,7 @@ def background(app, base, play, check, script):
     app.go("about:downloads")
     play()
     check("the list shows them", "slow.gb" in words() and "Waiting for another download" in words(), words())
-    script.append("a")
+    script.append("b")
     check("leaving asks first", not app.may_leave() and len(app.downloads.active()) == 3)
     pick("about:download?%d" % app.downloads.all[2].number)
     done = later(["b"])
@@ -586,7 +586,7 @@ def placing(app, base, play, check, script):
         play()
         script.append("a")                      # OK
         check("nobody else touches it meanwhile", not app.manage_game(first, False) and os.path.exists(first))
-        script.append("a")                      # Keep going
+        script.append("b")                      # Stay here
         check("closing asks first", not app.may_leave() and not script)
         check("one can be cancelled from the list", pressed("b", lambda: app.go("about:unpacking?%d" % app.unpackings[1].number)) and wait(lambda: len(app.unpackings) == 1) and os.path.exists(second), app.unpackings)
         gate.set()

@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.32.0
+
+- Downloads go on while you play: close the browser during a download and choose "Close, and go on in the background". Open it again to see
+  how far it is under Start > Downloads. During a game downloads take at most 1 MB a second, and nothing is unpacked until the game ends.
+  Wi-Fi has to stay on; while the console sleeps they pause. New games are listed once the game list is read again
+- Files that came just before the browser closed or the power went are no longer missing in the list of downloads
+
 ## 0.31.0
 
 - Music plays in websites, such as on eddiekmusic.lt, and goes on while you scroll and move around in the site. It needs `ffmpeg` like videos do,

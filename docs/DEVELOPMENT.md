@@ -34,6 +34,8 @@ flowchart LR
     B["browser.py<br>screens, menus, downloads"] --> N["net.py<br>requests, cookies, zips"]
     B --> L["downloads.py<br>downloads in the background"]
     L --> N
+    B -.->|when it closes| Q["background.py<br>downloads while games run"]
+    Q --> L
     N --- C["cache.py<br>files kept on the card"]
     B --> G["homebrew.py<br>free games"]
     B --> E["engine.py<br>rules for scripts"]
@@ -85,6 +87,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_kept.py` | pages kept on the card and opened without a network, connections made before a link is pressed |
 | `test_ports.py` | ports recognised in archives and as single files, installed, replaced, listed and deleted |
 | `test_homebrew.py` | the page "Free games": its list, installing with one press, files that are not what was promised |
+| `test_background.py` | downloads that go on while the browser is closed: handed over, slowed down by a made-up game, taken back |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
 | `test_follow.py` | the list of links and fields after a script's change: reading on from the middle must give what reading everything gives |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |

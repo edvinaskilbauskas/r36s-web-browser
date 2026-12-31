@@ -291,6 +291,11 @@ OPENER = _opener(urllib.request.HTTPCookieProcessor(COOKIES))
 ANONYMOUS = _opener()
 
 
+def opener_with(jar):
+    """Asks with these cookies, instead of those of the pages."""
+    return _opener(urllib.request.HTTPCookieProcessor(jar))
+
+
 def page_cookies(url):
     """What document.cookie shows: everything for this address but HttpOnly."""
     COOKIES._cookies_lock.acquire()
@@ -337,7 +342,7 @@ def explain(exc):
     return text or exc.__class__.__name__
 
 
-def request(url, data=None, headers=None, referer=None, timeout=25, cookies=True, method=None):
+def request(url, data=None, headers=None, referer=None, timeout=25, cookies=True, method=None, opener=None):
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise FetchError("Only http and https addresses are supported.")
     head = {"User-Agent": USER_AGENT, "Accept-Language": "en,*;q=0.5",
@@ -351,7 +356,7 @@ def request(url, data=None, headers=None, referer=None, timeout=25, cookies=True
             same = src.netloc == dst.netloc
             head["Referer"] = (clean_url(referer).split("#")[0] if same
                                else "%s://%s/" % (src.scheme, src.hostname))
-    return (OPENER if cookies else ANONYMOUS).open(
+    return (opener or (OPENER if cookies else ANONYMOUS)).open(
         urllib.request.Request(url, data=data, headers=head, method=method), timeout=timeout)
 
 
@@ -441,6 +446,7 @@ class Result:
         self.__dict__.update(more)
 
     sum = ""                        # of a file: its SHA-256, if that is known beforehand
+    opener = None                   # of a file: who asks for it again, if that has cookies of its own
     reply = None                    # of a file: the open answer, for download() to go on with
 
     def take(self):
@@ -530,7 +536,7 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
         """What is written so far has reached the card."""
         out.flush()
         os.fsync(out.fileno())
-        mark.update(got=0 if gzipped else got, total=total, same=etag, type=kind)
+        mark.update(got=0 if gzipped else got, total=total or mark.get("total") or 0, same=etag, type=kind)
         return mark["got"] > 0
     kind = mark.get("type", "")
     try:
@@ -549,7 +555,7 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
                         headers["If-Range"] = etag
                 before = got
                 try:
-                    with res.take() or request(res.source, res.data, headers, res.referer) as resp:
+                    with res.take() or request(res.source, res.data, headers, res.referer, opener=res.opener) as resp:
                         res.current = resp
                         now = (resp.headers.get("Content-Type") or "").partition(";")[0].strip().lower()
                         if resumed and "html" in now and "html" not in kind:

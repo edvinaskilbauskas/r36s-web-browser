@@ -35,6 +35,9 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   are hardly readable on them. The addresses of the pages that are open are in `open.json`, to open them again after a restart. **Start > Settings > History** deletes all of these or turns them off.
 - Unfinished downloads are listed in `ports/webbrowser/downloads.json`, with their addresses and, if a form started them, what
   was sent with it, so that they can go on after a restart. An entry goes when its download is finished or deleted.
+- Downloads that go on after the browser closed run in a program of their own (`background.py`), only until they are done. It gets the
+  cookies of the open websites, since some downloads need them. They stay in memory, also when the browser opens again, and are then
+  used for these downloads only. Only programs of the same user can talk to it.
 - Embedded pages that show in place are fetched when the page opens, up to three. They get no cookies of other sites, their
   scripts never run, and those that forbid it or ask for a password are not shown in place.
 - **Send from phone** opens a small web page on the console, in your home network only, while the code is on the screen.

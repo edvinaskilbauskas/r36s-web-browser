@@ -19,4 +19,5 @@
 | **"The file was kept"** | It could not be unpacked, and the message says why. Files with a password, or in several parts (`.part1.rar`, `.7z.001`), have to be unpacked on a computer. |
 | **The phone cannot open the code's page** | Phone and console have to be in the same Wi-Fi, not a guest network, and the code has to stay on the screen. Mobile data on the phone can get in the way: turn it off for a moment. |
 | **The games menu lists the browser twice** | It has a new name since version 0.13.0. Open **EddieKBrowser**, and the old entry is gone after the next restart of the console. |
+| **A download in the background does not move on** | It needs Wi-Fi, and pauses while the console sleeps. Open the browser to see it under **Start > Downloads**. `log-downloads.txt`, next to `log.txt`, has the details. Websites that cannot send the rest of a file start it over when the browser closes or opens. |
 | **A downloaded game is not listed** | Let the browser restart the game list when you leave, or restart the console. |

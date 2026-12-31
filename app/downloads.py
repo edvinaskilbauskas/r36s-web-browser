@@ -2,21 +2,26 @@
 
 Each runs in a thread of its own and touches neither the screen nor the settings:
 the main loop looks at them now and then (collect), and does the rest.
-What is not complete when the browser closes, or the battery is empty, goes on next time.
+What is not complete when the browser closes goes on without it, see background.py,
+or next time, as after an empty battery.
 """
 
 import base64
+import errno
 import hashlib
+import http.client
 import json
 import os
 import threading
 import time
+import urllib.error
 
 import archive
 import games
 import net
 
 AT_ONCE = 2                         # the rest wait: the card and the wifi are slow
+CARD = (errno.EFBIG, errno.ENOSPC, errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOENT, errno.EIO)      # trouble that does not pass
 
 
 class Download:
@@ -26,12 +31,14 @@ class Download:
         self.unsorted = archive.is_one(res.name) or games.ext(res.name) in games.DISCS    # look at it before it gets a place
         self.mark = {"keep": False}     # what is safe on the card, see net.download
         self.retries = 4
+        self.pace = None                # called with (bytes, stopped) after each piece, to slow it down
         self.again()
 
     def again(self):
         self.state = "waiting"      # then running, and at last done, failed or cancelled
         self.got, self.total, self.began, self.error = self.mark.get("got") or 0, self.mark.get("total") or self.res.size, time.time(), ""
         self.first = self.got           # before this time
+        self.passing = False            # it failed, but may work a little later
         self.mark["keep"] = False
         self.stopped = threading.Event()
         self.over = threading.Event()
@@ -54,8 +61,10 @@ class Download:
                                 net.human(speed))
 
     def progress(self, got, total):
-        self.got, self.total = got, total
+        came, self.got, self.total = got - self.got, got, total
         self.first = min(self.first, got)
+        if self.pace and came > 0:
+            self.pace(came, self.stopped)
 
     kept = property(lambda self: not self.active and self.state != "done" and bool(self.mark.get("got")))
 
@@ -85,6 +94,8 @@ class Download:
             self.state = "cancelled"
         except Exception as exc:                # network, card full, read-only card...
             print("download failed:", type(exc).__name__, exc)
+            self.passing = isinstance(exc, (OSError, http.client.HTTPException)) and (
+                exc.code >= 500 or exc.code == 429 if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "errno", None) not in CARD)
             self.error, self.state = net.explain(exc), "failed"
         finally:
             self.over.set()
@@ -94,6 +105,7 @@ class Unpacking:
     """A packed file on its way into a games folder, in a thread of its own. The card is slow, so there is one at a time."""
 
     count, turn = 0, threading.Lock()
+    hold = staticmethod(lambda: False)          # True while it should rest
 
     def __init__(self, path, folder, replace=False, how="games"):
         self.how = how                  # see archive.unpack
@@ -118,6 +130,12 @@ class Unpacking:
     def progress(self, got, total):
         self.got, self.total = got, total
 
+    def asked(self):
+        """Should it end? Rests here meanwhile, if it should."""
+        while self.hold() and not self.stopped.is_set():
+            self.stopped.wait(0.5)
+        return self.stopped.is_set()
+
     def run(self):
         try:
             try:                        # the pages come first; what this starts inherits it
@@ -128,8 +146,10 @@ class Unpacking:
                 if self.stopped.is_set():
                     raise net.Cancelled()
             try:
+                if self.asked():
+                    raise net.Cancelled()
                 self.state = "running"
-                self.written = archive.unpack(self.path, self.folder, self.replace, self.progress, self.stopped.is_set,
+                self.written = archive.unpack(self.path, self.folder, self.replace, self.progress, self.asked,
                                               **({} if self.how == "games" else {"how": self.how}))
                 os.remove(self.path)
             finally:
@@ -143,9 +163,26 @@ class Unpacking:
         self.stopped.set()
 
 
+def arrived(job):
+    return {"note": "arrived", "file": job.path, "unsorted": job.unsorted}
+
+
+def sound(note):
+    """Is this a note that can be used? The card may be damaged."""
+    kinds = {"arrived": {"file": str, "unsorted": bool}, "unpack": {"file": str, "folder": str, "replace": bool, "how": str}}
+    kinds["unpacked"] = dict(kinds["unpack"], written=list, error=str, clash=list)
+    try:
+        return all(type(note[k]) is kind for k, kind in kinds[note["note"]].items()) and all(type(p) is str for k in ("written", "clash") for p in note.get(k, ()))
+    except (KeyError, TypeError):
+        return False
+
+
 class Downloads:
-    def __init__(self, path=None):
+    def __init__(self, path=None, alone=False):
         self.file = path            # where unfinished ones are written down
+        self.alone = alone          # without a browser: also write down how each one ended, for the next browser
+        self.notes = []             # what else is written down, see restore_notes
+        self.opener = self.pace = None      # for those that restore() finds: who asks for them, and how fast they may be
         self.noted, self.written = 0.0, ""
         self.all = []               # oldest first
         self.told = set()           # numbers whose end the main loop has heard of
@@ -163,6 +200,10 @@ class Downloads:
         """Write down what is not complete, if that changed."""
         self.noted = time.time()
         jobs = [d.saved() for d in self.all if d.active or d.kept or d.state == "cancelled" and d.mark["keep"]]
+        if self.alone:
+            # Without an error the next browser tries it again.
+            jobs += [dict(d.saved(), **({} if d.passing else {"error": d.error})) for d in self.all if d.state == "failed" and not d.kept]
+        jobs += self.notes + [arrived(d) for d in self.all if self.alone and d.state == "done"]
         text = json.dumps(jobs) if jobs else ""
         if not self.file or text == self.written:
             return
@@ -187,7 +228,9 @@ class Downloads:
         except (OSError, TypeError, ValueError):
             return 0
         found = 0
-        for one in saved[:20] if isinstance(saved, list) else ():
+        saved = saved if isinstance(saved, list) else []
+        self.notes += [one for one in saved if sound(one)][:200]
+        for one in [one for one in saved if not (isinstance(one, dict) and "note" in one)][:20]:
             try:
                 path, mark = str(one["path"]), dict(one["mark"])
                 if not str(one["url"]).startswith(("http://", "https://")) or not os.path.isdir(os.path.dirname(path)) or os.path.basename(path) != net.safe_name(path):
@@ -199,20 +242,35 @@ class Downloads:
             except (KeyError, TypeError, ValueError):
                 continue
             part = os.path.exists(path + ".part")
-            if self.writing(path) or not part and os.path.exists(path) and os.path.getsize(path) in (total, res.size) and total + res.size:
-                continue                        # the second: it was done just before the end
+            if self.writing(path):
+                continue
             self.count += 1
             job = Download(self.count, res, path, None)
+            if not part and os.path.exists(path) and os.path.getsize(path) in (total, res.size) and total + res.size:
+                self.notes.append(arrived(job))         # it was done just before the end
+                continue
             job.reserved = lambda job=job: sum(d.missing() for d in list(self.all) if d is not job)
             job.mark.update(got=got if 0 < got and part else 0, total=total,
                             same=str(mark["same"]) if mark.get("same") else None, type=str(mark.get("type") or ""))
             job.retries = 10                    # the wifi may still be on its way
+            job.pace, res.opener = self.pace, self.opener
             job.again()
             self.all.append(job)
+            if one.get("error"):                # without a browser. Trying again would not help
+                job.state, job.error = "failed", str(one["error"])
+                continue
             found += 1
         self.start()
         self.save()
         return found
+
+    def restore_notes(self):
+        """The same, but returns the notes about the time without a browser. They stay written down until they are taken out of notes.
+
+        "arrived": a download that was completed. "unpack": something to unpack. "unpacked": how that went.
+        """
+        self.restore()
+        return list(self.notes)
 
     def start(self):
         """Begin what was waiting, if there is room."""

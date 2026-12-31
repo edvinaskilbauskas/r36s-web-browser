@@ -11,6 +11,7 @@
 /app/data.json.tmp
 /app/log.txt
 /app/log-before.txt
+/app/log-downloads.txt
 /app/compiled.bin
 /app/compiled.bin.tmp
 /app/cache/

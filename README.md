@@ -51,6 +51,7 @@ and it is built for 1 GB of memory.
   press. Their makers allow everybody to pass them on
 - **The right folder for each game:** a `.gbc` file offers `/roms/gbc`, and disc images are looked into to find their console
 - **Zip, 7z, rar and tar files are unpacked** in the background while you go on browsing. Games on several discs get a playlist
+- **Downloads go on while you play:** close the browser and start a game. They slow down for it, and unpacking waits until it ends
 - **Unfinished downloads go on** after a restart, from where they stopped if the website allows it
 - **Games on this card** moves, renames and deletes games together with their saves
 - **Ports install too,** into the `ports` folder with everything they bring. The browser says when one needs PortMaster or files

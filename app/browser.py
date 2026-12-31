@@ -19,6 +19,7 @@ import bisect
 import ctypes
 import functools
 import html
+import http.cookiejar
 import json
 import os
 import queue
@@ -30,9 +31,11 @@ import sys
 import threading
 import time
 import traceback
+import types
 import urllib.parse
 
 import archive
+import background
 import cache
 import downloads
 import engine
@@ -218,6 +221,8 @@ class Browser:
         except ValueError:          # not the main thread
             pass
         self.downloads = downloads.Downloads(os.path.join(os.path.dirname(DATA_FILE), "downloads.json"))
+        self.borrowed = http.cookiejar.CookieJar()      # cookies that only downloads from the background go on with
+        self.aside = False          # downloads go on without the browser, once it is closed
         self.unpackings = []        # packed files on their way into their folders
         self.clashes = []           # those of them that found older files there
         self.corner = ""            # what the corner says about them
@@ -3293,6 +3298,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.save_data()
         elif pick == 1:
             self.logins.sign_out()
+            self.borrowed.clear()
             self.data["google"] = ""
             self.save_data()
             self.message("Website logins", "You are signed out everywhere. Open pages may need a reload to show it.")
@@ -3655,7 +3661,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def unpacked(self, job):
         """One ended: note where the game is now, or say what went wrong."""
-        self.unpackings.remove(job)
+        if job in self.unpackings:
+            self.unpackings.remove(job)
         if job.error is None:
             new = self.complete(job.written, job.written[0], job.how)
             if job.how == "port" and self.extras:
@@ -3779,20 +3786,83 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.list_downloads()
 
     def may_leave(self):
-        """Closing the browser interrupts the downloads. False if they should go on."""
+        """Asks what happens to the downloads when the browser closes. False if it should stay."""
         jobs, packs = self.downloads.active(), [job for job in self.unpackings if job.active]
-        if packs and not self.told_to_end and self.menu("Still unpacking", ["Keep going", "Close, and unpack again another time"],
-                                                        "%s is not done yet. The packed file stays until then." % packs[0].name) != 1:
-            return False
-        if not jobs or self.told_to_end:
+        self.aside = False
+        if not jobs and not packs or self.told_to_end:
             return True
-        what = jobs[0].name if len(jobs) == 1 else "%d files" % len(jobs)
-        one = len(jobs) == 1
-        pick = self.menu("Still downloading", ["Keep downloading", "Close, and go on next time", "Close, and delete " + ("it" if one else "them")],
-                         "%s %s not complete yet. The rest can come when the browser is open again." % (what, "is" if one else "are"))
-        if pick == 2:
+        names = [job.name for job in jobs + packs]
+        one = len(names) == 1
+        options = ["Close, and go on in the background", "Stay here", "Close, and go on next time"]
+        if jobs:
+            options.append("Close, and delete " + ("it" if len(jobs) == 1 else "them"))
+        text = "%s %s not complete yet. In the background %s while you play: slowly during a game, and nothing is unpacked until it ends." % (
+            names[0] if one else "%d files" % len(names), "is" if one else "are", "it goes on" if one else "they go on")
+        pick = self.menu("Still downloading" if jobs else "Still unpacking", options, text)
+        self.aside = pick == 0
+        if pick == 3:
             self.downloads.stop(keep=False)
-        return pick in (1, 2)
+        return pick in (0, 2, 3)
+
+    def hand_over(self):
+        """The browser closes: end what it does itself, and let another program go on with it if that is wanted."""
+        packs = [job for job in self.unpackings if job.active]
+        for job in packs:
+            job.cancel()
+        self.downloads.stop()
+        for job in packs:
+            job.over.wait(3)                    # it takes away what is half done
+        try:
+            self.collect_downloads()            # some may have ended just now
+            if self.aside:
+                self.draw_page("Closing")
+                self.scr.show()
+        except Exception:                       # nothing here may keep the rest from being saved
+            traceback.print_exc()
+        if not self.aside or self.told_to_end:
+            return
+        self.downloads.notes += [{"note": "unpack", "file": job.path, "folder": job.folder, "replace": bool(job.replace), "how": job.how}
+                                 for job in packs if isinstance(job.error, net.Cancelled)]
+        self.downloads.save()
+        if self.downloads.written and not self.restart and not background.start(self.downloads.file, background.packed(self.borrowed, net.COOKIES)):
+            print("the downloads wait for the next start")
+
+    def take_back(self):
+        """The browser is open again: go on with the downloads, and see to what happened without it."""
+        cookies = background.take(self.downloads.file)
+        if cookies:
+            background.unpacked(cookies, self.borrowed)
+            self.downloads.opener = net.opener_with(self.borrowed)
+        more, came = self.downloads.restore(), []
+        for note in self.downloads.notes:
+            path, name = note["file"], os.path.basename(note["file"])
+            try:
+                if note["note"] == "arrived" and os.path.exists(path):
+                    self.data["downloads"] = ([p for p in self.data["downloads"] if p != path] + [path])[-50:]
+                    self.note_game(path)
+                    came.append(name + " is here")
+                    if note["unsorted"] and self.unplaced(path):
+                        self.unasked.append(path)
+                elif note["note"] == "unpack" and os.path.exists(path) and os.path.isdir(note["folder"]):
+                    self.unpackings.append(downloads.Unpacking(path, note["folder"], note["replace"], note["how"]))
+                elif note["note"] == "unpacked":
+                    written = [p for p in note["written"] if os.path.exists(p)]
+                    error = archive.Clash(note["clash"]) if note["clash"] else net.FetchError(note["error"]) if note["error"] else None
+                    if written or error:
+                        self.unpacked(types.SimpleNamespace(path=path, name=name, folder=note["folder"], how=note["how"], written=written, error=error))
+                        came.append(self.toast[0] if not note["clash"] else name + " waits for an answer")
+            except Exception as exc:                # one of them must not keep the browser from starting
+                print("what came in the background:", type(exc).__name__, exc)
+        if self.downloads.notes:
+            self.save_data()
+            self.downloads.notes = []
+            self.downloads.save()
+        if came:
+            self.toast = (came[0] if len(came) == 1 else "%d files came in the background" % len(came), time.time() + 6)
+        elif more:
+            self.toast = ("A download goes on" if more == 1 else "%d downloads go on" % more, time.time() + 4)
+        if self.view.url == "about:home" and (came or more):
+            self.list_downloads()
 
     def look_at(self, path):
         """(names inside or None, the main game's name, folders for it, whether that is certain)."""
@@ -4207,9 +4277,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             elif updated:
                 self.message("Update undone", "The new version did not start, so version %s is back."
                              % update.current())
-            more = self.downloads.restore()
-            if more:
-                self.toast = ("A download goes on" if more == 1 else "%d downloads go on" % more, time.time() + 4)
+            self.take_back()
             self.look_for_update()
             if url:
                 self.go(url)
@@ -4221,11 +4289,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.browse()
             except Quit:
                 pass
-        for job in self.unpackings:
-            job.cancel()
-        self.downloads.stop()
-        for job in self.unpackings:
-            job.over.wait(3)                    # it takes away what is half done
+        self.hand_over()
         self.report_speed()
         self.note_place()
         self.past.save()
@@ -4289,6 +4353,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if self.may_leave():
                 return True
         except Quit:                            # asked twice
+            self.aside = True
             return True
         self.restart = False                    # an update that is ready waits for the next start
         return False
