@@ -24,6 +24,7 @@ Keys: arrows, Enter (A), Esc (B), F1 (Start), F2 (Y), F3 (X), F4 (Select), Page 
 | `make test` | all tests, on an invisible screen (`make -j5 test` runs them side by side) |
 | `make package` | the release zip, in `dist/` |
 | `make run` | start the browser in a window |
+| `scripts/check_catalog.py` | downloads every free game and compares it with its sum, before a release |
 | `scripts/screenshot.py URL 8 out.png` | a screenshot at the console's resolution |
 
 ## How it fits together
@@ -34,6 +35,7 @@ flowchart LR
     B --> L["downloads.py<br>downloads in the background"]
     L --> N
     N --- C["cache.py<br>files kept on the card"]
+    B --> G["homebrew.py<br>free games"]
     B --> E["engine.py<br>rules for scripts"]
     B --> S["styled.py<br>CSS pages"]
     B --> P["page.py<br>simple text pages"]
@@ -80,6 +82,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop, the top of a long page first |
 | `test_kept.py` | pages kept on the card and opened without a network, connections made before a link is pressed |
 | `test_ports.py` | ports recognised in archives and as single files, installed, replaced, listed and deleted |
+| `test_homebrew.py` | the page "Free games": its list, installing with one press, files that are not what was promised |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
 | `test_follow.py` | the list of links and fields after a script's change: reading on from the middle must give what reading everything gives |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
@@ -90,12 +93,12 @@ They use local servers only, never the internet.
 ## Releasing
 
 1. Set the number in `VERSION` and describe the changes in `CHANGELOG.md`.
-2. Commit, push, wait for the tests on GitHub, and run `scripts/release.sh`.
+2. Commit and push to `main`. Once all tests passed there, GitHub publishes the new version by itself.
 
 **Every new version gets a GitHub release.** A version that is only pushed never reaches the consoles.
 
-It publishes from your computer at once, and does not wait for the tests on GitHub. So run
-`make test` first when you can. The installers and the browser's own updates always take the
+`scripts/release.sh` publishes from your computer instead, at once and without waiting for the tests on
+GitHub, so run `make test` first. The installers and the browser's own updates always take the
 latest release, so installed copies offer it within a day. The first lines of the changelog
 entry are shown to users there.
 

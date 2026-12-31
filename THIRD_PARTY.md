@@ -18,6 +18,10 @@ these projects, under their own terms:
 | [Font Awesome Free](https://fontawesome.com), a selection | icons in the bar and the menu | [OFL 1.1](app/fonts/LICENSE-FontAwesome.txt) |
 | DejaVu and Liberation fonts | text | [DejaVu](app/fonts/LICENSE-DejaVu.txt), [OFL 1.1](app/fonts/LICENSE-Liberation.txt) |
 
+The page "Free games" lists games that others made. The games are not included: the browser downloads one when you ask for it, from the
+databases of [Homebrew Hub](https://hh.gbdev.io). Included are small pictures of them, in `app/covers.zip`, each under the license of
+its game. [app/homebrew.py](app/homebrew.py) names the maker, the license and the website of every game.
+
 Full license texts: [app/js/LICENSES.txt](app/js/LICENSES.txt),
 [app/render/LICENSES.txt](app/render/LICENSES.txt), [app/unpack/LICENSES.txt](app/unpack/LICENSES.txt) and [app/fonts](app/fonts). They
 are part of every release.

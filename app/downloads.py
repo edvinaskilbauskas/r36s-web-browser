@@ -6,6 +6,7 @@ What is not complete when the browser closes, or the battery is empty, goes on n
 """
 
 import base64
+import hashlib
 import json
 import os
 import threading
@@ -62,11 +63,23 @@ class Download:
         """What to write down of it."""
         res = self.res
         return {"url": res.source, "at": res.url, "data": None if res.data is None else base64.b64encode(res.data).decode("ascii"), "referer": res.referer or "",
-                "name": res.name, "size": res.size, "path": self.path, "mark": {k: self.mark.get(k) for k in ("got", "total", "same", "type")}}
+                "name": res.name, "size": res.size, "sum": res.sum, "path": self.path, "mark": {k: self.mark.get(k) for k in ("got", "total", "same", "type")}}
+
+    def verify(self):
+        """Throw it away if it is not the file that was promised."""
+        if self.res.sum:
+            total = hashlib.sha256()
+            with open(self.path, "rb") as fh:
+                for block in iter(lambda: fh.read(net.CHUNK), b""):
+                    total.update(block)
+            if total.hexdigest() != self.res.sum:
+                os.remove(self.path)
+                raise net.FetchError("This is not the file that was expected. It was deleted.")
 
     def run(self):
         try:
             net.download(self.res, self.path, self.progress, self.stopped.is_set, self.retries, self.reserved, self.mark)
+            self.verify()
             self.state = "done"
         except net.Cancelled:
             self.state = "cancelled"
@@ -180,7 +193,8 @@ class Downloads:
                 if not str(one["url"]).startswith(("http://", "https://")) or not os.path.isdir(os.path.dirname(path)) or os.path.basename(path) != net.safe_name(path):
                     continue
                 res = net.Result("file", str(one["at"]), source=str(one["url"]), data=None if one["data"] is None else base64.b64decode(one["data"], validate=True),
-                                 referer=str(one["referer"]), name=net.safe_name(str(one["name"])), size=max(0, int(one["size"])))
+                                 referer=str(one["referer"]), name=net.safe_name(str(one["name"])), size=max(0, int(one["size"])),
+                                 sum=str(one.get("sum") or ""))
                 got, total = int(mark.get("got") or 0), int(mark.get("total") or 0)
             except (KeyError, TypeError, ValueError):
                 continue

@@ -14,6 +14,7 @@ import update
 if __name__ == "__main__":
     update.finish()         # before anything else is loaded: it may replace all of it
 
+import base64
 import bisect
 import ctypes
 import functools
@@ -38,6 +39,7 @@ import engine
 import frames
 import games
 import history
+import homebrew
 import icons
 import kept
 import logins
@@ -769,12 +771,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 .shot{height:82px;overflow:hidden;background:#fff;text-align:center;font-weight:bold;font-size:34px;line-height:82px;color:#fff}.shot img{display:block;width:100%}
 .name{padding:7px 9px 8px;font-size:13px;line-height:1.3}.name b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}.name small{font-size:12px}
 .wide .shot{width:150px;height:98px;line-height:98px;border-radius:8px}
+.game{margin:0 0 9px;align-items:flex-start}.cover{width:120px;min-height:80px;border-radius:8px;overflow:hidden}.cover img{display:block}.game p{margin:5px 0 0;font-size:14px;line-height:1.35}.there{color:#7fd6a0}
 .more{margin-top:20px;text-align:center}.more a{padding:8px 16px;margin:0 4px;border-radius:18px;background:#2b3349;font-size:14px}
 </style>"""
     TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
 
     def own_page(self, url):
-        make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html}.get(url, self.home_html)
+        make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html, "about:homebrew": self.homebrew_html}.get(url, self.home_html)
         return Page(url, make())
 
     @staticmethod
@@ -865,6 +868,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     recent.append(v)
         if recent:
             out.append('<h4>Recently visited</h4><div class="row">%s</div>' % "".join(self.tile(v["title"], v["url"]) for v in recent))
+        out.append('<a class="card" style="margin-top:14px" href="about:homebrew"><div class="icon" style="background:#2f8f5b">%d</div><div class="words"><b>Free games</b><br>'
+                   "<small>Homebrew for Game Boy, GBA and NES, on the card with one press</small></div></a>" % len(homebrew.GAMES))
         if self.data["bookmarks"]:
             out.append('<h4>Bookmarks</h4><div class="tiles">%s</div>' % "".join(
                 '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
@@ -881,6 +886,84 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return "<title>Kept pages</title>" + self.OWN_CSS + "<h1>Kept pages</h1><ul>%s</ul>%s" % ("".join(rows) or
             '<li class="card"><div class="words">Nothing yet. Open a website, press Start and choose "Keep this page offline".</div></li>',
             '<div class="more"><small>These open without Wi-Fi. X on one of them: delete it.</small></div>' if rows else "")
+
+    # ------------------------------------------------------------ free games
+    covers = None               # their pictures, once the page was opened
+
+    def homebrew_html(self):
+        if self.covers is None:
+            self.covers = {name: "data:image/png;base64," + base64.b64encode(raw).decode("ascii") for name, raw in homebrew.covers().items()}
+        out = ["<title>Free games</title>", self.OWN_CSS, "<h1>Free games</h1><p style=\"margin:0 0 12px\"><small>Made by hobbyists, who allow everybody to pass them on. "
+               'A installs one, X tells more. The files come from <a href="https://hh.gbdev.io/"><u>Homebrew Hub</u></a>.</small></p><div class="more" style="margin:0">',
+               " ".join('<a href="#%s">%s</a>' % (c, name.partition(" and ")[0]) for c, name in homebrew.CONSOLES), "</div>"]
+        there = self.homebrew_there()
+        for console, name in homebrew.CONSOLES:
+            out.append('<h4 id="%s">%s</h4>' % (console, name))
+            for g in homebrew.GAMES:
+                if g.source == console:
+                    picture = self.covers.get(g.name)
+                    state = '<b class="there">On this card</b>' if g.name in there else "On its way" if self.homebrew_job(g) else net.human(g.size)
+                    out.append('<a class="card game" href="about:homebrew?%s">%s<div class="words"><b>%s</b><br><small>%s, by %s</small><p>%s</p><small>%s \u00b7 %s</small></div></a>' % (
+                        g.name, '<div class="cover"><img src="%s" width="120" alt=""></div>' % picture if picture else "", html.escape(g.title),
+                        html.escape(g.kind), html.escape(g.author), html.escape(g.words), state, html.escape(g.license)))
+        return "".join(out)
+
+    def homebrew_folders(self, game):
+        return games.folders(games.recognize(game.file), self.roots, games.ext(game.file))
+
+    def homebrew_there(self):
+        """name -> path of those that are on the card."""
+        folders, out = {}, {}
+        for g in homebrew.GAMES:
+            kind = games.ext(g.file)
+            if kind not in folders:
+                folders[kind] = [(f, set(os.listdir(f))) for f in self.homebrew_folders(g)]
+            for folder, names in folders[kind]:
+                if g.file in names:
+                    out.setdefault(g.name, os.path.join(folder, g.file))
+        return out
+
+    def install(self, name):
+        """Bring one of the free games to its folder. No questions, unless it is there already or has no folder."""
+        game = homebrew.find(name)
+        if not game:
+            return
+        job, path = self.homebrew_job(game), self.homebrew_there().get(name)
+        if not job and path:
+            if self.menu(game.title, ["Keep it", "Move, rename or delete it..."], "It is in %s. Start it from the game list of the console." % os.path.dirname(path)) == 1:
+                self.manage_game(path, False)
+        else:
+            if not job:
+                folders = self.homebrew_folders(game)
+                folder = folders[0] if folders else self.pick_folder(game.file)
+                if not folder:
+                    return
+                path = self.free_path(folder, game.file)
+                if not path:
+                    return
+                job = self.downloads.add(net.Result("file", game.url, source=game.url, data=None, referer="", name=game.file, size=game.size, sum=game.sum), path)
+            if self.watch_download(job):
+                self.finish_download(job, quiet=True)
+        if self.view.url == "about:homebrew":
+            self.list_downloads()
+
+    def about_game(self, name):
+        """What X says about one of the free games."""
+        game = homebrew.find(name)
+        if not game:
+            return
+        there = name in self.homebrew_there()
+        options = [("On this card..." if there else "Download to this card", lambda: self.install(name))]
+        if game.website:
+            options.append(("Open its website", lambda: self.go(game.website)))
+        pick = self.menu(game.title, [o[0] for o in options], "%s, by %s\n%s\nLicense: %s" % (game.kind, game.author, game.words, game.license),
+                         signs=("gamepad" if there else "download", "arrow-up-right-from-square"))
+        if pick is not None:
+            options[pick][1]()
+
+    def homebrew_job(self, game):
+        """Its download, if it is under way."""
+        return next((d for d in self.downloads.active() if d.res.source == game.url), None)
 
     # ------------------------------------------------------------ pages kept on the card
     def keep_page(self):
@@ -1003,6 +1086,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if url.startswith("about:kept?"):
             if url[11:].isdigit():
                 self.open_kept(int(url[11:]), replace)
+            return
+        if url.startswith("about:homebrew?"):
+            self.install(url.partition("?")[2])
             return
         if url in ("about:sort", "about:games"):
             self.sort_downloads() if url == "about:sort" else self.browse_games()
@@ -2891,7 +2977,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
              ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
-             ("Reading", "book-open"), ("Send", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"),
+             ("Reading", "book-open"), ("Send", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"),
              ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
              ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Rename", "pen"), ("Move", "arrow-left"))
 
@@ -2916,6 +3002,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         link = self.chosen_link()
         if not link:
             chosen = self.layout.targets[self.view.focus][0] if self.view.focus is not None else None
+            game = (getattr(chosen, "url", "") or "").partition("about:homebrew?")[2]
+            if game:
+                self.about_game(game)
+                return
             number = (getattr(chosen, "url", "") or "").partition("about:kept?")[2]
             if number.isdigit():
                 name = next((p[2] or p[1] for p in self.shelf.all() if p[0] == int(number)), "")
@@ -2991,6 +3081,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     ("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
                      lambda: self.go("about:downloads")),
+                    ("Free games", lambda: self.go("about:homebrew")),
                     ("Games on this card", self.browse_games),
                     ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
         if web and self.data["javascript"] and engine.available():
@@ -3413,8 +3504,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.working = False
         return True
 
-    def finish_download(self, job):
-        """It ended while the reader was watching: say so, and ask what is left to ask."""
+    def finish_download(self, job, quiet=False):
+        """It ended while the reader was watching: say so, and ask what is left to ask. quiet: a short note will do."""
         self.downloads.told.add(job.number)
         self.downloads.start()
         if job.state == "failed":
@@ -3427,7 +3518,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         path = job.path
         if job.unsorted:
             path = self.settle(path)
-        if not self.being_unpacked(path):       # else it says so itself, once it is done
+        if quiet:
+            self.toast = ("%s is in %s now" % (os.path.basename(path), os.path.basename(os.path.dirname(path))), time.time() + 4)
+        elif not self.being_unpacked(path):     # else it says so itself, once it is done
             self.saved(path)
 
     def keep_download(self, job):
@@ -3490,7 +3583,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         now, corner = self.downloads.summary(), self.meanwhile()[:2]
         changed = bool(ended) or now != self.shown_downloads or corner != self.corner
         self.shown_downloads, self.corner = now, corner
-        if ended and self.view.url == "about:home":
+        if ended and self.view.url in ("about:home", "about:homebrew"):
             self.list_downloads()
         if changed and self.view.url == "about:downloads" and (ended or time.time() - self.listed > 2):
             self.list_downloads()

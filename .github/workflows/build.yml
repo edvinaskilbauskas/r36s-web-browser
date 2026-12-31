@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}      # never in the middle of a release
 
 jobs:
   build:
@@ -88,3 +88,27 @@ jobs:
           name: package
           path: dist
       - run: tests/test_install.sh dist/r36s-web-browser.zip ${{ matrix.shell }}
+
+  release:                              # a new number in VERSION on main, once everything passed
+    needs: [build, test, install]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: dist
+      - name: Publish if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(cat VERSION)"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "$tag is published already"
+          else
+            scripts/release.sh --packaged
+          fi

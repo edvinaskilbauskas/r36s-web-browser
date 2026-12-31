@@ -5,3 +5,4 @@
 *.gif binary
 native/jshost/package-lock.json linguist-generated
 *.patch -text
+*.zip binary

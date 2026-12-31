@@ -17,7 +17,7 @@ for launcher in ("ports", "tools"):         # Ports, and Options > Tools
     files[launcher + "/Web Browser.sh"] = "app/EddieKBrowser.sh"
 home = "ports/webbrowser/"
 for path in glob.glob("app/*.py") + glob.glob("app/fonts/*") + [
-        "app/js/dom.bin", "app/js/jshost-aarch64", "app/js/LICENSES.txt",
+        "app/covers.zip", "app/js/dom.bin", "app/js/jshost-aarch64", "app/js/LICENSES.txt",
         "app/render/pagehost-aarch64", "app/render/LICENSES.txt",
         "app/unpack/unpackhost-aarch64", "app/unpack/LICENSES.txt"]:
     files[home + path[4:]] = path

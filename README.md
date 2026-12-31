@@ -47,6 +47,8 @@ and it is built for 1 GB of memory.
 
 **Downloads that sort themselves**
 
+- **Free games built in:** a page with 52 homebrew games for Game Boy, Game Boy Advance and NES, each on the card with one
+  press. Their makers allow everybody to pass them on
 - **The right folder for each game:** a `.gbc` file offers `/roms/gbc`, and disc images are looked into to find their console
 - **Zip, 7z, rar and tar files are unpacked** in the background while you go on browsing. Games on several discs get a playlist
 - **Unfinished downloads go on** after a restart, from where they stopped if the website allows it
@@ -152,9 +154,9 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Right stick click | top or end of the page |
 | B | back, cancel; on the start page: close the browser |
 | Y | type an address or search words |
-| X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove |
+| X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, send from phone, history, downloads, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, send from phone, history, downloads, free games, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on
