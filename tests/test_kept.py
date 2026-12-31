@@ -9,7 +9,7 @@ import threading
 import time
 
 TMP = tempfile.mkdtemp()
-os.environ.update(SDL_VIDEODRIVER="offscreen", BROWSER_ROMS=TMP, BROWSER_DATA=TMP + "/data/data.json")
+os.environ.update(SDL_VIDEODRIVER="dummy", BROWSER_ROMS=TMP, BROWSER_DATA=TMP + "/data/data.json")
 os.makedirs(TMP + "/data")
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))

@@ -13,7 +13,7 @@ import zipfile
 
 TMP = os.path.realpath(tempfile.mkdtemp())
 ROMS, MASTER = TMP + "/roms", TMP + "/PortMaster"
-os.environ.update(SDL_VIDEODRIVER="offscreen", BROWSER_ROMS=ROMS, BROWSER_DATA=TMP + "/data.json", BROWSER_PORTMASTER=MASTER)
+os.environ.update(SDL_VIDEODRIVER="dummy", BROWSER_ROMS=ROMS, BROWSER_DATA=TMP + "/data.json", BROWSER_PORTMASTER=MASTER)
 for name in ("gba", "ports", "downloads"):
     os.makedirs(ROMS + "/" + name)
 os.makedirs(MASTER + "/libs")

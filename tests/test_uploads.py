@@ -12,7 +12,7 @@ import time
 
 TMP = os.path.realpath(tempfile.mkdtemp())
 ROMS = TMP + "/roms"
-os.environ.update(SDL_VIDEODRIVER="offscreen", BROWSER_ROMS=ROMS, BROWSER_DATA=TMP + "/data/data.json")
+os.environ.update(SDL_VIDEODRIVER="dummy", BROWSER_ROMS=ROMS, BROWSER_DATA=TMP + "/data/data.json")
 for name in ("roms/gba", "roms/downloads", "roms/images", "data"):
     os.makedirs(TMP + "/" + name)
 sys.dont_write_bytecode = True
