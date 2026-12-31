@@ -217,6 +217,34 @@ def _arrow(x, y):
     return int(255 - 225 * dark), depth + 1.8
 
 
+def _lines(x, y, lines):
+    """How deep a place is inside of the thickest of these lines with round ends: (x1, y1, x2, y2, half as wide as)."""
+    best = -99.0
+    for x1, y1, x2, y2, r in lines:
+        long = (x2 - x1) ** 2 + (y2 - y1) ** 2
+        along = max(0.0, min(1.0, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / long))
+        best = max(best, r - math.hypot(x - x1 - along * (x2 - x1), y - y1 - along * (y2 - y1)))
+    return best
+
+
+HAND = ((12, 5, 12, 24, 3), (17.5, 14, 17.5, 24, 3), (22.5, 15.5, 22.5, 24, 3), (27, 17.5, 27, 25, 2.8),     # fingers
+        (5, 19, 11, 26, 2.8), (15, 25, 24, 25, 6.5), (16, 29, 23, 29, 5))                                      # thumb and palm
+GAPS = ((14.8, 15.5, 14.8, 22, 0.5), (20, 16.5, 20, 22, 0.5), (24.9, 18, 24.9, 22, 0.5))
+
+
+def _hand(x, y):
+    """The pointer on what can be pressed, in the same colors. 32 x 36, the finger's tip at 12, 2."""
+    depth = _lines(x, y, HAND)
+    dark = max(0.0, min(1.0, depth - 0.3)) * (1 - 0.75 * max(0.0, min(1.0, _lines(x, y, GAPS) + 0.5)))
+    return int(255 - 225 * dark), depth + 1.8
+
+
+def _beam(x, y):
+    """The pointer on what can be typed in. 16 x 32."""
+    depth = _lines(x, y, ((8, 4, 8, 28, 1.4), (4, 3.5, 12, 3.5, 1.3), (4, 28.5, 12, 28.5, 1.3)))
+    return int(255 - 225 * max(0.0, min(1.0, depth + 0.2))), depth + 1.8
+
+
 def _stroke(x, y):
     """Across a line: solid, with soft edges. 4 x 16."""
     return 255, min(y, 16 - y) / 2.5
@@ -227,7 +255,9 @@ def _glow(x, y):
     return 255, max(0.0, 1 - math.hypot(x - 16, y - 16) / 16) ** 2
 
 
-SHAPES = {"stroke": (4, 16, _stroke), "glow": (32, 32, _glow), "disc": (64, 64, _disc), "ring": (16, 16, _ring), "spinner": (64, 64, _spinner), "arrow": (20, 28, _arrow)}
+SHAPES = {"stroke": (4, 16, _stroke), "glow": (32, 32, _glow), "disc": (64, 64, _disc), "ring": (16, 16, _ring), "spinner": (64, 64, _spinner), "arrow": (20, 28, _arrow),
+          "hand": (32, 36, _hand), "beam": (16, 32, _beam)}
+POINTERS = {"arrow": (1, 1, 14, 20), "hand": (8, 2, 22, 25), "beam": (6, 11, 11, 22)}       # where it points, and its size
 
 
 class Screen:
@@ -396,10 +426,11 @@ class Screen:
             TextureAlpha(tex, int(255 * min(1.0, alpha)))
             Copy(self.ren, tex, None, C.byref(Rect(int(x - size / 2), int(y - size / 2), int(size), int(size))))
 
-    def pointer(self, x, y):
-        tex = self.shape("arrow")
+    def pointer(self, x, y, kind="arrow"):
+        tex = self.shape(kind)
         if tex:
-            Copy(self.ren, tex, None, C.byref(Rect(int(x) - 1, int(y) - 1, 14, 20)))
+            left, up, w, h = POINTERS[kind]
+            Copy(self.ren, tex, None, C.byref(Rect(int(x) - left, int(y) - up, w, h)))
 
     def clip(self, x=None, y=0, w=0, h=0):
         SetClip(self.ren, None if x is None else C.byref(Rect(x, y, w, h)))

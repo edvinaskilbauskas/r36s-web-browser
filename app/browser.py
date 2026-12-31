@@ -1180,7 +1180,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 f.sent = True
                 p.set_field(f, new.page)
         self.tell_place(new)
-        if self.pointed and time.time() - self.pointed < 5:
+        if self.steering():
             self.aim()                          # something else may be there now
         return True
 
@@ -1361,6 +1361,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.relayout()
         if focus is not None:
             view.focus = self.find_target(focus)
+        if self.steering():
+            self.aim()                          # something else may be under the pointer now
 
     def script_navigates(self, eng, m):
         """location = ..., form.submit(), or a clicked link the page let through."""
@@ -1734,6 +1736,19 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return 1.0
         return 1 - ease((time.time() - self.appeared) / 0.22) if self.appeared else 0.0
 
+    def steering(self):
+        """Is the pointer to be seen? It goes when it rests, but not from a link: nothing else shows what A opens."""
+        return bool(self.view and self.pointed and self.inp.pointing and
+                    (self.view.focus is not None or self.over or time.time() - self.pointed < 5))
+
+    def pointer_kind(self):
+        """Its shape, as on a computer: a hand on what can be pressed, a beam on what can be typed in."""
+        if self.over or self.view.focus is None:
+            return "beam" if self.over == "address" else "arrow"
+        f = self.layout.targets[self.view.focus][0]
+        press = isinstance(f, Link) or f.kind in ("submit", "button", "image", "select", "checkbox", "radio", "file")
+        return "hand" if press else "beam"
+
     def paint_page(self, note=""):
         s, view = self.scr, self.view
         dark = self.data["dark"]
@@ -1744,6 +1759,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if not self.plain:
                 self.draw_styled(off)
             focus = self.layout.targets[view.focus][0] if view.focus is not None else None
+            steering = self.steering()
             for _, _, boxes in self.visible(self.body) if self.plain else ():
                 for b in boxes:
                     if b.kind == "img" and b.data[0] and b.data[0] not in self.images \
@@ -1753,7 +1769,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     y = b.y + off
                     if y + b.h < TOP or y > s.h - BOTTOM:
                         continue
-                    hot = b.focus is not None and b.focus is focus
+                    hot = b.focus is not None and b.focus is focus and not steering
                     if b.kind == "text":
                         if hot:
                             s.fill(b.x - 2, y - 1, b.w + 4, b.h + 2, DARK_FOCUS_BG if dark else FOCUS_BG)
@@ -1821,8 +1837,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             tw, y = s.measure(text, 18, True)[0], s.h - BOTTOM - 58 + int((1 - here) * 12)
             s.round((s.w - tw) // 2 - 20, y, tw + 40, 40, 20, BAR, int(235 * here))
             s.text((s.w - tw) // 2, y + 9, text, 18, BAR_FG, True, int(255 * here))
-        if view and self.pointed and self.inp.pointing and time.time() - self.pointed < 5:
-            s.pointer(*self.pointer)
+        if self.steering():
+            s.pointer(self.pointer[0], self.pointer[1], self.pointer_kind())
 
     # ------------------------------------------------------------ the bar at the top
     def tools(self):
@@ -2008,7 +2024,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.painter.ghost:
             return
         self.draw_sides()
-        if view.focus is not None:
+        if view.focus is not None and not self.steering():      # the pointer shows it by itself
             for b in self.layout.targets[view.focus][1]:
                 x, y = max(2, b.x - 2), b.y + off - 2 + self.shift(b)
                 w, h = min(b.w + 4, s.w - x - 2), b.h + 4
@@ -3137,6 +3153,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.relayout()
         if focus is not None:
             view.focus = self.find_target(focus)
+        if self.steering():
+            self.aim()                          # something else may be under the pointer now
 
     def manage_download(self, number):
         """One that is under way, or that did not work out."""

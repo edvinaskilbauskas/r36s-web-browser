@@ -165,11 +165,31 @@ def pointer(app, base, play, check, stick, styled):
     middle = box.y + box.h / 2 + browser.TOP - app.view.scroll
     check("a near miss counts, a far one does not", app.target_at(box.x - 9, middle) == link
           and app.target_at(box.x + box.w + 60, middle) is None)
-    app.draw_page()
+    drawn, boxes, pointer, outline = [], [], app.scr.pointer, app.scr.outline
+    app.scr.pointer = lambda x, y, kind="arrow": (drawn.append(kind), pointer(x, y, kind))
+    app.scr.outline = lambda *a: (a[4] == browser.FOCUS and boxes.append(a), outline(*a))
+
+    def look():
+        del drawn[:], boxes[:]
+        app.draw_page()
+        return drawn[:], bool(boxes)
+
+    check("a hand on a link, and no box", look() == (["hand"], False), (drawn, boxes))
     shown = app.scr.pixels()
+    app.pointed = time.time() - 60
+    check("which stays there at rest", look() == (["hand"], False), (drawn, boxes))
     app.pointed = 0
-    app.draw_page()
+    check("the directions have the box instead", look() == ([], styled), (drawn, boxes))
     check("the pointer is drawn", app.scr.pixels() != shown)
+    chosen, app.view.focus, app.pointed = app.view.focus, None, time.time()
+    check("an arrow beside links", look()[0] == ["arrow"], drawn)
+    app.pointed = time.time() - 60
+    check("which goes when it rests", look()[0] == [], drawn)
+    app.view.focus = next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "name", "") == "q")
+    app.pointed = time.time()
+    check("a beam where one can type", look()[0] == ["beam"], drawn)
+    app.view.focus = chosen
+    del app.scr.pointer, app.scr.outline
     app.pointed = time.time()
     move(0, 32767, 90)
     check("pushing against the edge scrolls", app.view.scroll > 200 and app.pointer[1] < app.scr.h - browser.BOTTOM,

@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.22.0
+
+- The mouse pointer changes as on a computer: a hand on links and buttons, a beam where you can type. Links no longer get a box around
+  them under the pointer, so a site's own hover effects show better. The directions still have the box, as they have no pointer
+- The pointer stays in sight while it rests on a link
+
 ## 0.21.0
 
 - When Google turns a search away to check for robots, the browser can use your other search engine from then on without asking:
