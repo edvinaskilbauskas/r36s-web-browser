@@ -70,6 +70,102 @@ PAGES["/bar"] = """<html><head><style>body{margin:0;background:#fff}header{posit
  <section><div id=sub>chapter</div><a href="/one">one</a></section><div id=tall></div><h2 id=there>there</h2><div style="height:3000px"></div></body></html>"""
 
 
+PAGES["/side"] = """<html><head><style>body{margin:0;font:16px/20px sans-serif}.row{display:flex;overflow-x:auto;width:600px;height:60px}.row a{flex:0 0 200px;height:40px}
+ pre{overflow:auto;margin:10px;width:500px;white-space:pre;background:#eee}.tall{height:30px;overflow:auto}#in{overflow-x:scroll;width:300px}#in div{width:2000px;height:50px;background:linear-gradient(90deg,#f00 50%%,#00f 50%%)}</style></head>
+ <body><p><a href=/first>first</a></p><div class=row>%s</div><p><a href=/after>after</a> <b id=n>0</b> <i id=m></i></p><pre>%s</pre><div class=tall><p>a<p>b<p>c <a href=/deep>deep</a></div><div id=in><div></div></div>
+ <div style="overflow:hidden;width:300px"><div style="width:900px">cut</div></div><button id=do onclick="n.textContent='changed'">do</button><button id=more onclick="var s=document.createElement('style');s.textContent='#m{color:red}.row{outline:1px solid red}';document.head.appendChild(s);m.innerHTML='<p>new</p>'">more</button></body></html>""" % ("".join("<a href=/r%d>r%d</a>" % (n, n) for n in range(8)), "long " * 60)
+
+
+PAGES["/over"] = """<html><head><style>body{margin:0;font:16px/20px sans-serif;height:900px}.b{position:absolute;display:block;left:0;width:200px;height:60px;background:#ddd}</style></head><body>
+ <a class=b href=/under style="top:0">under</a><div style="position:absolute;z-index:5;top:0;left:100px;width:300px;height:60px;background:#fff">menu <a href=/menu style="position:absolute;left:60px;top:0;width:60px;height:20px;background:#eee">m</a></div>
+ <a class=b href=/top style="top:100px;z-index:2">top</a><a class=b href=/bottom style="top:100px;width:120px;height:30px">bottom</a>
+ <a class=b href=/seen style="top:200px">seen</a><div style="position:absolute;z-index:9;top:200px;left:0;width:300px;height:60px"></div>
+ <div style="position:absolute;top:300px;left:0;width:300px;height:80px;background:#ddf"><style>.s::after{content:"";position:absolute;top:0;left:0;right:0;bottom:0;z-index:1}</style>
+  <a class=s href=/card>card</a><button style="position:absolute;z-index:2;left:200px;top:40px;width:60px;height:30px">b</button></div>
+ <a class=b href=/through style="top:400px">through</a><div style="position:absolute;z-index:9;top:400px;left:0;width:300px;height:60px;background:rgba(0,0,0,.3);pointer-events:none"></div>
+ <p style="position:absolute;top:500px;left:0;margin:0">some <a href=/near>near</a></p></body></html>"""
+
+
+def on_top(app, base, spin):
+    """The pointer chooses what lies on top, not what is behind it."""
+    app.go(base + "/over")
+    spin(lambda: app.layout.ready and app.painter.complete(0))
+    k = app.size() / 16.0
+
+    def at(x, y):
+        app.scroll_to(max(0, int(y * k) - 100))
+        app.view.focus, app.pointed = None, time.time()
+        app.pointer = [x * k, y * k + browser.TOP - app.view.scroll]
+        app.aim()
+        spin(lambda: not app.painter.asking)
+        t = app.layout.targets[app.view.focus][0] if app.view.focus is not None else None
+        return t and (getattr(t, "url", None) or "button").rpartition("/")[2]
+    for name, place, want in (("a link", (50, 30), "under"), ("a box over it hides it", (150, 45), None), ("what is in that box counts", (180, 10), "menu"), ("and nothing behind its edge", (112, 50), None),
+                              ("the higher z-index, not the smaller box", (50, 110), "top"), ("a box that shows nothing hides nothing", (50, 230), "seen"),
+                              ("a link stretched over its card", (150, 370), "card"), ("but not over a button above it", (230, 355), "button"), ("pointer-events: none", (50, 430), "through"),
+                              ("close by is enough", (45, 528), "near"), ("far away is not", (400, 700), None)):
+        got = at(*place)
+        check("pointer: " + name, got == want, got)
+    at(50, 230)
+    app.pointer = [150 * k, 370 * k + browser.TOP - app.view.scroll]
+    app.aim()
+    app.handle("a")
+    check("A opens what the pointer is on by then", app.view.url.endswith("/card"), app.view.url)
+    app.pointed = 0
+
+
+def sideways(app, base, spin):
+    """Parts of a page that scroll sideways."""
+    app.go(base + "/side")
+    spin(lambda: app.layout.ready)
+    k = app.size() / 16.0
+    sides = lambda: app.layout.sides
+    still = lambda: app.painter and not app.painter.sliding and app.layout.ready and app.painter.layouts.empty()
+    names = lambda: [getattr(t[0], "url", "").rpartition("/")[2] for t in app.layout.targets]
+    on = lambda: names()[app.view.focus] if app.view.focus is not None else None
+    check("parts that scroll sideways", [int(round(b.w / k)) for b, _, _ in sides()] == [600, 500, 300] and abs(sides()[0][2] / k - 1000) < 2 and not any(s[1] for s in sides()),
+          [(b.x, b.y, b.w, b.h, a, m) for b, a, m in sides()])
+    check("what scrolls down is still shown in full", "deep" in names(), names())
+    check("what is out of sight cannot be chosen", "r2" in names() and "r4" not in names(), names())
+    app.view.focus = names().index("r0")
+    way = []
+    for _ in range(9):
+        app.handle("right")
+        spin(still)
+        way.append(on())
+    check("right goes on to what was out of sight", way[:7] == ["r%d" % n for n in range(1, 8)] and way[7] in ("after", "r7"), way)
+    app.view.focus = names().index("r7") if "r7" in names() else None
+    way = []
+    for _ in range(7):
+        app.handle("left")
+        spin(still)
+        way.append(on())
+    check("and left back", way == ["r%d" % n for n in range(6, -1, -1)] and sides()[0][1] < 1, (way, sides()[0][1]))
+    app.view.focus, app.pointed = None, time.time()
+    box = sides()[2][0]
+    app.pointer = [box.x + 100, browser.TOP + box.y - app.view.scroll + 20]
+    color = lambda: tuple(app.scr.pixels()[(int(app.pointer[1]) * app.scr.w + int(app.pointer[0]) + 40) * 3:][:3])
+    settled = lambda: still() and app.painter.complete(app.view.scroll)
+    spin(settled)
+    before = color()
+    app.inp.side, end = 1.0, time.time() + 10 * SLOW
+    while time.time() < end and sides()[2][1] < sides()[2][2] - 1:
+        app.glide(0.05)
+        spin(still)
+    app.inp.side = 0.0
+    app.glide(0.05)
+    spin(settled)
+    check("the right stick moves the one under the pointer", sides()[2][1] >= sides()[2][2] - 1 and not sides()[0][1] and before[0] > 200 > 60 > color()[0] and color()[2] > 200,
+          (sides()[2][1:], before, color()))
+    app.pointed = 0
+    for name in ("do", "more"):
+        was = app.layout
+        app.view.focus = [n for n, t in enumerate(app.layout.targets) if type(t[0]).__name__ == "Field"][("do", "more").index(name)]
+        app.activate()
+        spin(lambda: app.layout is not was and still())
+        check("moved parts stay moved when the page changes: " + name, app.layout is not was and len(sides()) == 3 and sides()[2][1] >= 1690, [s[1:] for s in sides()])
+
+
 def main():
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -110,6 +206,9 @@ def main():
     app.acted, app.auto = time.time(), 0
     check("a click may scroll the page", spin(lambda: app.view.scroll > 2500), app.view.scroll)
     check("new sizes are told", spin(lambda: told().get("a", [0] * 4)[3] == 140 and told().get("resized") == first + 1), (first, told()))
+
+    sideways(app, here, spin)
+    on_top(app, here, spin)
 
     app.go(here + "/feed")
     spin(lambda: app.view.page.title != "-")

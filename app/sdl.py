@@ -136,7 +136,7 @@ def open_audio(rate):
     return device or None
 
 
-def _load_image(raw, max_w, max_h):
+def _load_image(raw, max_w, max_h, cover=None):
     """bytes -> (surface, natural w, natural h) or None. The caller frees the surface."""
     if not img:
         return None
@@ -145,9 +145,11 @@ def _load_image(raw, max_w, max_h):
         return None
     w, h = surf.contents.w, surf.contents.h
     scale = min(1.0, float(max_w) / w, float(max_h) / h)
+    if cover:                       # no more than fills this size
+        scale = min(scale, max(float(cover[0]) / w, float(cover[1]) / h))
     if scale < 1:
         conv = ConvertSurface(surf, ARGB8888, 0)
-        small = CreateSurface(0, max(1, int(w * scale)), max(1, int(h * scale)), 32, ARGB8888)
+        small = CreateSurface(0, max(1, int(w * scale + 0.5)), max(1, int(h * scale + 0.5)), 32, ARGB8888)
         if conv and small:
             SurfaceBlend(conv, 0)
             BlitScaled(conv, None, small, None)
@@ -159,9 +161,9 @@ def _load_image(raw, max_w, max_h):
     return surf, w, h
 
 
-def decode_image(raw, max_w, max_h):
+def decode_image(raw, max_w, max_h, cover=None):
     """bytes -> (natural w, natural h, w, h, BGRA bytes) or None. Works on any thread."""
-    got = _load_image(raw, max_w, max_h)
+    got = _load_image(raw, max_w, max_h, cover)
     if not got:
         return None
     surf, w, h = got
@@ -449,6 +451,7 @@ class Input:
         self.buf = C.create_string_buffer(128)
         self.held = {}
         self.stick = 0.0            # right stick, for smooth scrolling
+        self.side = 0.0             # the same, sideways
         self.left = [0.0, 0.0]      # left stick, for the pointer
         self.pointing = False       # the left stick moves the pointer, and does not press directions
         self.down = set()
@@ -503,6 +506,8 @@ class Input:
     def _axis(self, axis, value, out):
         if axis == 3:
             self.stick = tilt(value)
+        elif axis == 2:
+            self.side = tilt(value)
         elif axis in (0, 1):
             self.left[axis] = tilt(value)
             low, high = ("left", "right") if axis == 0 else ("up", "down")

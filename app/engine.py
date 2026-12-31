@@ -97,6 +97,8 @@ IN_PAGE = re.compile(r"""<(?:script\b[^>]*?\bsrc|link\b(?=[^>]*\bmodulepreload)[
 
 
 class Engine:
+    embedded = None             # see frames.py
+
     def __init__(self, url, html, size=(640, 422), ads=False, dark=False):
         self.url, self.origin = url, origin(url)
         self.events = queue.Queue()     # for the main loop: (type, message)
@@ -261,7 +263,7 @@ class Engine:
         elif kind == "dom":
             # Parsed here, off the main thread; only the newest one gets drawn.
             began = time.time()
-            page = Page(str(m.get("base") or self.url), "", js=True)
+            page = Page(str(m.get("base") or self.url), "", js=True, embedded=self.embedded)
             page.feed(str(m["html"])[:net.MAX_PAGE * 2])
             page.close()
             page.title = str(m.get("title") or "")[:300]

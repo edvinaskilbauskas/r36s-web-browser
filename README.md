@@ -34,7 +34,7 @@
 - **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery. Charts drawn on a canvas show too.
 - **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked, and
   discs are looked into to find their console. Several discs get a playlist. **Games on this card** moves, renames and
-  deletes games together with their saves
+  deletes games together with their saves. Unfinished downloads go on after a restart
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
 - **Less typing.** Scan a code with your phone and paste the address there. Or type on the console, with suggestions, letters such as
@@ -111,7 +111,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Button | Action |
 | --- | --- |
 | Left stick | mouse pointer; push it against the edge to scroll |
-| Right stick | scroll |
+| Right stick | scroll; to the side in wide tables, code and rows of pictures |
 | D-pad | jump between links, scroll |
 | A, left stick click | open, press, type into a field |
 | L1 / R1 | page up / down |

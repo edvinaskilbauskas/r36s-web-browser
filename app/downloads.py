@@ -2,8 +2,11 @@
 
 Each runs in a thread of its own and touches neither the screen nor the settings:
 the main loop looks at them now and then (collect), and does the rest.
+What is not complete when the browser closes, or the battery is empty, goes on next time.
 """
 
+import base64
+import json
 import os
 import threading
 import time
@@ -20,11 +23,15 @@ class Download:
         self.number, self.res, self.path, self.reserved = number, res, path, reserved
         self.name = os.path.basename(path)
         self.unsorted = archive.is_one(res.name) or games.ext(res.name) in games.DISCS    # look at it before it gets a place
+        self.mark = {"keep": False}     # what is safe on the card, see net.download
+        self.retries = 4
         self.again()
 
     def again(self):
         self.state = "waiting"      # then running, and at last done, failed or cancelled
-        self.got, self.total, self.began, self.error = 0, self.res.size, time.time(), ""
+        self.got, self.total, self.began, self.error = self.mark.get("got") or 0, self.mark.get("total") or self.res.size, time.time(), ""
+        self.first = self.got           # before this time
+        self.mark["keep"] = False
         self.stopped = threading.Event()
         self.over = threading.Event()
 
@@ -41,16 +48,25 @@ class Download:
         """How far it is: "1.2 MB of 8.0 MB   300.0 KB/s"."""
         if self.state == "waiting":
             return "Waiting for another download"
-        speed = self.got / max(0.5, time.time() - self.began)
+        speed = max(0, self.got - self.first) / max(0.5, time.time() - self.began)
         return "%s%s   %s/s" % (net.human(self.got), " of " + net.human(self.total) if self.total else "",
                                 net.human(speed))
 
     def progress(self, got, total):
         self.got, self.total = got, total
+        self.first = min(self.first, got)
+
+    kept = property(lambda self: not self.active and self.state != "done" and bool(self.mark.get("got")))
+
+    def saved(self):
+        """What to write down of it."""
+        res = self.res
+        return {"url": res.source, "at": res.url, "data": None if res.data is None else base64.b64encode(res.data).decode("ascii"), "referer": res.referer or "",
+                "name": res.name, "size": res.size, "path": self.path, "mark": {k: self.mark.get(k) for k in ("got", "total", "same", "type")}}
 
     def run(self):
         try:
-            net.download(self.res, self.path, self.progress, self.stopped.is_set, reserved=self.reserved)
+            net.download(self.res, self.path, self.progress, self.stopped.is_set, self.retries, self.reserved, self.mark)
             self.state = "done"
         except net.Cancelled:
             self.state = "cancelled"
@@ -62,7 +78,9 @@ class Download:
 
 
 class Downloads:
-    def __init__(self):
+    def __init__(self, path=None):
+        self.file = path            # where unfinished ones are written down
+        self.noted, self.written = 0.0, ""
         self.all = []               # oldest first
         self.told = set()           # numbers whose end the main loop has heard of
         self.count = 0
@@ -72,7 +90,62 @@ class Downloads:
         job = Download(self.count, res, path, lambda: sum(d.missing() for d in list(self.all) if d is not job))
         self.all.append(job)
         self.start()
+        self.save()
         return job
+
+    def save(self):
+        """Write down what is not complete, if that changed."""
+        self.noted = time.time()
+        jobs = [d.saved() for d in self.all if d.active or d.kept or d.state == "cancelled" and d.mark["keep"]]
+        text = json.dumps(jobs) if jobs else ""
+        if not self.file or text == self.written:
+            return
+        try:
+            if jobs:
+                with open(self.file + ".tmp", "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(self.file + ".tmp", self.file)
+            elif os.path.exists(self.file):
+                os.remove(self.file)
+            self.written = text
+        except OSError as exc:
+            print("cannot save the downloads:", exc)
+
+    def restore(self):
+        """Go on with those of last time. Returns how many."""
+        try:
+            with open(self.file, encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except (OSError, TypeError, ValueError):
+            return 0
+        found = 0
+        for one in saved[:20] if isinstance(saved, list) else ():
+            try:
+                path, mark = str(one["path"]), dict(one["mark"])
+                if not str(one["url"]).startswith(("http://", "https://")) or not os.path.isdir(os.path.dirname(path)) or os.path.basename(path) != net.safe_name(path):
+                    continue
+                res = net.Result("file", str(one["at"]), source=str(one["url"]), data=None if one["data"] is None else base64.b64decode(one["data"], validate=True),
+                                 referer=str(one["referer"]), name=net.safe_name(str(one["name"])), size=max(0, int(one["size"])))
+                got, total = int(mark.get("got") or 0), int(mark.get("total") or 0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            part = os.path.exists(path + ".part")
+            if self.writing(path) or not part and os.path.exists(path) and os.path.getsize(path) in (total, res.size) and total + res.size:
+                continue                        # the second: it was done just before the end
+            self.count += 1
+            job = Download(self.count, res, path, None)
+            job.reserved = lambda job=job: sum(d.missing() for d in list(self.all) if d is not job)
+            job.mark.update(got=got if 0 < got and part else 0, total=total,
+                            same=str(mark["same"]) if mark.get("same") else None, type=str(mark.get("type") or ""))
+            job.retries = 10                    # the wifi may still be on its way
+            job.again()
+            self.all.append(job)
+            found += 1
+        self.start()
+        self.save()
+        return found
 
     def start(self):
         """Begin what was waiting, if there is room."""
@@ -92,7 +165,7 @@ class Downloads:
 
     def writing(self, path):
         """Is this where one of them will put its file?"""
-        return any(d.path == path for d in self.active())
+        return any(d.path == path for d in self.all if d.active or d.kept)
 
     def cancel(self, job):
         job.stopped.set()
@@ -111,6 +184,9 @@ class Downloads:
     def forget(self, job):
         if not job.active and job in self.all:
             self.all.remove(job)
+            if job.kept and os.path.exists(job.path + ".part"):
+                os.remove(job.path + ".part")
+            self.save()
 
     def collect(self):
         """Those that ended since the last call."""
@@ -118,6 +194,8 @@ class Downloads:
         self.told.update(d.number for d in out)
         if out:
             self.start()
+        if out or time.time() - self.noted > 10:
+            self.save()
         return out
 
     def summary(self):
@@ -129,11 +207,17 @@ class Downloads:
         far = "%d%%" % (100 * got // total) if all(d.total for d in jobs) else net.human(got)
         return far if len(jobs) == 1 else "%d: %s" % (len(jobs), far)
 
-    def stop(self, patience=5):
-        """Cancel everything, and give the threads time to remove their partial files."""
+    def stop(self, patience=5, keep=True):
+        """End everything, and give the threads time to put their files in order. What is kept goes on next time."""
         jobs, until = self.active(), time.time() + patience
         for job in jobs:
+            job.mark["keep"] = keep
             self.cancel(job)
         for job in jobs:
-            if not job.over.wait(max(0, until - time.time())) and os.path.exists(job.path + ".part"):
-                os.remove(job.path + ".part")   # its thread is stuck, and ends with the browser
+            # Otherwise its thread is stuck, and ends with the browser.
+            if not job.over.wait(max(0, until - time.time())) and not keep and os.path.exists(job.path + ".part"):
+                os.remove(job.path + ".part")
+        if not keep:
+            for job in [d for d in self.all if not d.active]:
+                self.forget(job)
+        self.save()

@@ -7,6 +7,7 @@ because older ArkOS images ship 3.7.
 import bisect
 import functools
 import html
+import html.entities
 import re
 import urllib.parse
 from html.parser import HTMLParser
@@ -43,6 +44,8 @@ class Style:
 class Link:
     video = False               # plays full screen, see video.py
     frame = None                # what a page has embedded: (name, does it work here)
+    kind = None                 # of what is embedded: "Map", ... if it is something known
+    inner = False               # part of an embedded page that is shown in place
 
     def __init__(self, url, download=None, jsid=0):
         self.url, self.download, self.jsid = url, download, jsid
@@ -54,6 +57,8 @@ class Form:
 
 
 class Field:
+    inner = False
+
     def __init__(self, form, kind, name, value):
         self.form, self.kind, self.name, self.value = form, kind, name, value
         self.default = value
@@ -97,9 +102,17 @@ def clean_url(url):
                                     parts.fragment))
 
 
+PLAIN_PATH = re.compile(r"/(?![/.]|l/)(?:[\w~:@!$&*+,;=-]|[./](?![./]|$))*/?(?:\?[\w./~:@!$&*+,;=-]+)?(?:#[\w./~:@!$&*+,;=-]+)?\Z", re.A)
+PLAIN_BASE = re.compile(r"https?://[a-z0-9.-]+(?::[1-9]\d*)?(?=/)")
+
+
 @functools.lru_cache(4000)              # scripts send the same page again and again
 def resolve(base, href):
     """Absolute http(s)/about URL for a link, or None if we cannot follow it."""
+    if PLAIN_PATH.match(href):              # most links; nothing in them to change
+        start = PLAIN_BASE.match(base)
+        if start:
+            return start.group() + href
     try:
         url = urllib.parse.urljoin(base, SPACE.sub(" ", href).strip())
         parts = urllib.parse.urlsplit(url)
@@ -122,6 +135,13 @@ def resolve(base, href):
 TAG = re.compile(r'''<(?:/([a-zA-Z][\w-]*)|([a-zA-Z][\w-]*)((?: [\w:.-]+(?:="[^"]*")?)*))>''', re.A)
 DOCTYPE = "<!DOCTYPE html>"
 ATTRIBUTE = re.compile(r''' ([\w:.-]+)(?:="([^"]*)")?''', re.A)
+
+
+# What most websites write. Anything odder is left to HTMLParser, which is three times as slow.
+VALUE = r"""\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=`]+(?=[\s>]))"""
+ANY_TAG = re.compile(r"""<(?:/([a-zA-Z][a-zA-Z0-9:-]*)\s*>|([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[a-zA-Z_@:*.\[(#][^\s"'<>/=]*(?:%s)?)*)\s*(/?)>|!--(?!-?>)(.*?)--(!?)>|![dD][oO][cC][tT][yY][pP][eE][^>\["']*(?:"[^"]*"[^>"']*)*>)""" % VALUE, re.S)
+ANY_VALUE = re.compile(r"""([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=`]+)))?""")
+RAW_END = {tag: re.compile(r"</%s\s*>" % tag, re.I) for tag in ("script", "style")}
 
 
 VIDEO = re.compile(r"""<video\b((?:[^>"']|"[^"]*"|'[^']*'){0,3000})>(.{0,20000}?)</video\s*>""", re.I | re.S)
@@ -200,6 +220,21 @@ def attributes(text):
     return {k.lower(): plain(v) for k, v in ATTRIBUTE.findall(text)}
 
 
+@functools.lru_cache(3000)
+def any_attributes(text):
+    """The same, of any website."""
+    return {k.lower(): REFERENCE.sub(referred, v) if "&" in v else v for k, v in ((k, a or b or c) for k, a, b, c in ANY_VALUE.findall(text))}
+
+
+REFERENCE = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*)[;=]?")
+
+
+def referred(match):
+    """&amp; and the like, but not in "?a=1&copy=2"."""
+    ref = match.group()
+    return html.unescape(ref) if ref[1] == "#" or ref[-1] != "=" and ref[1:] in html.entities.html5 else ref
+
+
 GONE = re.compile(r"display\s*:\s*none", re.I)
 
 
@@ -210,8 +245,10 @@ class Page(HTMLParser):
     ("hr",)  ("img", url, alt, w, h, link)  ("field", Field)  ("anchor", id)
     """
 
-    def __init__(self, url, source="", js=False, scripts=False):
+    def __init__(self, url, source="", js=False, scripts=False, embedded=None):
         HTMLParser.__init__(self, convert_charrefs=True)
+        self.embedded = embedded or {}      # address of a frame -> frames.Inside, to be shown in place
+        self.shown = 0          # how many of them are
         self.serial = 0         # its number, if scripts made it
         self.scripts = scripts  # they will run, so <noscript> does not apply
         self.html = ""
@@ -245,12 +282,21 @@ class Page(HTMLParser):
             self.close()
         self.title = SPACE.sub(" ", self.title).strip()
 
+    def again(self, embedded):
+        """The same page with these embedded pages shown. What was typed stays."""
+        page = Page(self.url, self.html, self.js, self.scripts, embedded)
+        page.title, page.serial, page.refresh = self.title, self.serial, self.refresh
+        for old, new in zip([t for t in self.targets if not t.inner], [t for t in page.targets if not t.inner]):
+            if isinstance(old, Field) and isinstance(new, Field):
+                new.value, new.checked = old.value, old.checked
+        return page
+
     def feed(self, data):
         fresh = not self.html
         if "<video" in data or "<VIDEO" in data:
             data = VIDEO.sub(video_link, data)
         self.html += data
-        if not (self.js and fresh and self.feed_ours(data)):
+        if not (fresh and (self.feed_ours(data) if self.js else self.feed_usual(data))):
             HTMLParser.feed(self, data)
 
     def feed_ours(self, data):
@@ -292,6 +338,54 @@ class Page(HTMLParser):
                 start(tag, attributes(attrs) if len(attrs) < 1000 else attributes.__wrapped__(attrs))      # no long data: pictures in memory
             else:
                 start(tag, ())
+        self._at = None
+        return True
+
+    def feed_usual(self, data):
+        """Does what HTMLParser would. False if there is something in it that better goes that way."""
+        done, tokens = 0, []
+        match, loose = ANY_TAG.match, data.find
+        while True:
+            at = loose("<", done)
+            if at < 0:
+                break
+            m = match(data, at)
+            if not m or m.group(6):
+                return False
+            if at > done:
+                tokens.append((done, data[done:at], None, None, None))
+            done = m.end()
+            end, tag, attrs, closed = m.group(1, 2, 3, 4)
+            if end:
+                tokens.append((at, None, end.lower(), None, None))
+            elif tag:
+                tag = tag.lower()
+                if tag in ("title", "textarea", "plaintext", "xmp", "noembed", "noframes"):
+                    # Tags count for nothing inside these; how much of that HTMLParser knows depends on its version.
+                    if tag not in ("title", "textarea") or closed or data[loose("<", done):][:len(tag) + 3].lower() != "</%s>" % tag:
+                        return False
+                tokens.append((at, None, tag, attrs, closed))
+                if tag in RAW_END and not closed:
+                    m = RAW_END[tag].search(data, done)
+                    if not m or "<!--" in data[done:m.start()] and tag == "script":
+                        return False
+                    if m.start() > done:
+                        tokens.append((done, data[done:m.start()], None, None, "raw"))
+                    tokens.append((m.start(), None, tag, None, None))
+                    done = m.end()
+        if done < len(data):
+            tokens.append((done, data[done:], None, None, None))
+        start, words = self.handle_starttag, self.handle_data
+        for self._at, text, tag, attrs, more in tokens:
+            if text is not None:
+                if not self._skip:
+                    words(html.unescape(text) if "&" in text and not more else text)
+            elif attrs is None:
+                self.handle_endtag(tag)
+            elif self._skip and tag != self._skip[0]:
+                pass
+            elif not more or tag not in SKIP:   # <svg/> has no end tag to wait for
+                start(tag, {} if not attrs else any_attributes(attrs) if len(attrs) < 1000 else any_attributes.__wrapped__(attrs))
         self._at = None
         return True
 
@@ -346,8 +440,17 @@ class Page(HTMLParser):
         host = host[4:] if host.startswith("www.") else host
         link = Link(url)
         link.frame, link.video = (name, works), bool(FILM.search(urllib.parse.urlsplit(url).path))
+        link.kind = named[1]
         say, film = functools.partial(html.escape, quote=True), TUBE.search(url)
         kept = "".join(' %s="%s"' % (k, say(a[k])) for k in ("id", "class", "style", "width", "height", "data-jsn", "data-scope") if a.get(k))
+        inside = self.embedded.get(url)
+        if inside and self.shown < 5:
+            self.shown += 1
+            first = len(self.targets) + 1
+            self._marks.append((at, (end,), '<x-frame%s data-full="1" data-t="%d">%s</x-frame>' % (kept, first - 1, inside.markup(self.shown, first))))
+            self.targets.append(link)
+            self.targets.extend(inside.targets)
+            return
         shot = "background:#16191f url(https://i.ytimg.com/vi/%s/hqdefault.jpg) center/cover" % film.group(1) if film else "background:#16191f"
         words = ('<span style="display:block;max-width:100%%;box-sizing:border-box;padding:8px 14px;border-radius:8px;background:rgba(22,25,31,.85);'
                  'color:#ffffff;font:bold 16px/1.3 sans-serif;letter-spacing:0;text-transform:none;text-align:center">%s<span style="display:block;'

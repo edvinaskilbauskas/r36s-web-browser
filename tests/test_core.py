@@ -6,20 +6,24 @@ Run: python3 tests/test_core.py
 
 import hashlib
 import http.server
+import json
 import os
 import re
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
+import downloads  # noqa: E402
 import history  # noqa: E402
 import net  # noqa: E402
 import phone  # noqa: E402
 from page import Field, Layout, Link, Page, Style, form_request, resolve  # noqa: E402
 
+SLOW = float(os.environ.get("SLOW", "1"))
 FAILS = []
 GAME = os.urandom(900000)
 
@@ -103,6 +107,124 @@ b</textarea></form>\u00a0\u2022 end</body></html>"""
         check("not for %s" % odd, not Page("https://a.test/", "", js=True).feed_ours(odd))
 
 
+def resuming():
+    """Downloads that go on after the browser was closed, or the battery was empty."""
+    data = bytes(range(256)) * 80000                # 20 MB
+    state = dict(tag='"one"', limit=None, type="application/zip", asked=[], pause=0.0, range=True, code=0)
+
+    class Files(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            at, same = int((self.headers.get("Range") or "bytes=0-")[6:].split("-")[0]), self.headers.get("If-Range") in (None, state["tag"])
+            state["asked"].append((at, self.headers.get("If-Range"), self.command))
+            if state["code"]:
+                self.send_error(state["code"])
+                return
+            at = at if same and state["range"] else 0
+            self.send_response(206 if at else 200)
+            if at:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (at, len(data) - 1, len(data)))
+            for k, v in (("Content-Type", state["type"]), ("ETag", state["tag"]), ("Content-Length", str(len(data) - at)), ("Content-Disposition", "attachment; filename=big.zip")):
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                for i in range(at, min(len(data), state["limit"] or len(data)), 1 << 18):
+                    self.wfile.write(data[i:i + (1 << 18)])
+                    time.sleep(state["pause"])
+            except OSError:
+                pass
+
+        do_POST = do_GET
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/big" % server.server_port
+
+    def until(test, seconds=20):
+        end = time.time() + seconds * SLOW
+        while time.time() < end and not test():
+            time.sleep(0.01)
+        return test()
+
+    def begin(tmp, **more):
+        """A download that is under way, 6 MB or more of it."""
+        state.update(dict(tag='"one"', type="application/zip", pause=0.02, range=True, code=0, asked=[]), **more)
+        jobs = downloads.Downloads(tmp + "/downloads.json")
+        job = jobs.add(net.fetch(url, more.get("data")), tmp + "/big.zip")
+        until(lambda: job.got > 6 << 20 or not job.active)
+        return jobs, job
+
+    def again(tmp):
+        jobs = downloads.Downloads(tmp + "/downloads.json")
+        count = jobs.restore()
+        until(lambda: not jobs.active())
+        return jobs, count
+    whole = lambda tmp: os.path.exists(tmp + "/big.zip") and open(tmp + "/big.zip", "rb").read() == data
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        jobs, job = begin(tmp)
+        jobs.stop()
+        state.update(pause=0, asked=[])
+        check("resume: a closed browser keeps what it has", not whole(tmp) and os.path.getsize(tmp + "/big.zip.part") == job.got > 0)
+        jobs, count = again(tmp)
+        check("resume: and gets only the rest", count == 1 and whole(tmp) and state["asked"] == [(job.got, '"one"', "GET")], (state["asked"], job.got))
+        jobs.collect()
+        check("resume: nothing is left over", sorted(os.listdir(tmp)) == ["big.zip"], os.listdir(tmp))
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        jobs, job = begin(tmp)                  # the battery is empty: the card holds what was noted, and rubbish after it
+        jobs.save()
+        with open(tmp + "/downloads.json") as fh:
+            noted, safe = fh.read(), job.mark["got"]
+        jobs.stop(keep=False)
+        check("resume: thrown away if not wanted", os.listdir(tmp) == [], os.listdir(tmp))
+        with open(tmp + "/downloads.json", "w") as fh:
+            fh.write(noted)
+        with open(tmp + "/big.zip.part", "wb") as fh:
+            fh.write(data[:safe] + b"\0" * 3000000)
+        state.update(pause=0, asked=[])
+        again(tmp)
+        check("resume: after a power cut, from what is safe", whole(tmp) and state["asked"][0][0] == safe > 0, (state["asked"], safe))
+    for name, change in (("another file by now", dict(tag='"two"')), ("a server that only sends all of it", dict(range=False))):
+        with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+            jobs, job = begin(tmp)
+            jobs.stop()
+            state.update(change, pause=0)
+            again(tmp)
+            check("resume: %s starts over" % name, whole(tmp))
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        jobs, job = begin(tmp)
+        jobs.stop()
+        state.update(type="text/html", range=False, pause=0)
+        jobs, _ = again(tmp)
+        check("resume: a page to sign in is not taken for the file", not whole(tmp) and "Open its page" in jobs.all[0].error and not os.path.exists(tmp + "/big.zip.part"), jobs.all[0].error)
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        jobs, job = begin(tmp)
+        jobs.stop()
+        state.update(code=503, pause=0)
+        jobs, _ = again(tmp)
+        jobs.collect()
+        check("resume: kept while the server has trouble", jobs.all[0].kept and os.path.exists(tmp + "/big.zip.part") and os.path.exists(tmp + "/downloads.json"))
+        check("resume: its name stays taken", jobs.writing(tmp + "/big.zip"))
+        state["code"] = 0
+        jobs.retry(jobs.all[0])
+        until(lambda: not jobs.active())
+        check("resume: and goes on when asked to", whole(tmp))
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        jobs, job = begin(tmp, data=b"id=1")
+        jobs.stop()
+        state.update(pause=0, asked=[])
+        again(tmp)
+        check("resume: a form is sent again", whole(tmp) and state["asked"][0][2] == "POST", state["asked"])
+    with tempfile.TemporaryDirectory(prefix="browser-test-") as tmp:
+        one = dict(url=url, at=url, data=None, referer="", name="x", size=5, path=tmp + "/x", mark={})
+        for bad in ("{", "3", "[3]", json.dumps([dict(one, url="file:///etc/passwd"), dict(one, path=tmp + "/no/x"), dict(one, path=5), dict(one, mark=[1]), dict(one, data="%")])):
+            with open(tmp + "/downloads.json", "w") as fh:
+                fh.write(bad)
+            if downloads.Downloads(tmp + "/downloads.json").restore():
+                check("resume: a broken list does no harm", False, bad)
+    server.shutdown()
+
+
 def frames():
     """What stands in for an <iframe>."""
     boxes = lambda html, **more: [(t.url, t.frame[0], t.frame[1], t.video) for t in Page("https://a.test/b/", html, **more).targets if isinstance(t, Link) and t.frame]
@@ -155,6 +277,7 @@ def main():
         Page("https://a.test/", broken)
 
     frames()
+    resuming()
 
     def measure(text, size, bold):
         return len(text) * 8, 16

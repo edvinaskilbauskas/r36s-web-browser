@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -21,7 +22,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import browser  # noqa: E402
 import engine  # noqa: E402
 import net  # noqa: E402
+import page  # noqa: E402
 import reader  # noqa: E402
+import styled  # noqa: E402
 
 SLOW = float(os.environ.get("SLOW", "1"))
 FAILS = []
@@ -36,6 +39,7 @@ PAGES = {
     "/frames": "<title>Frames</title><style>body{margin:0}.w{position:relative;height:100px;width:200px}.w iframe{position:absolute;left:10px;top:20px;width:50%;height:60px}.no iframe{display:none}</style>"
                "<div class=w><iframe src=/story></iframe></div><div class=no><iframe src=/x></iframe></div><iframe src=/words width=120 height=90 style='display:block'>none</iframe>"
                "<iframe src='https://www.youtube.com/embed/x' style='display:block'></iframe><p>end</p>",
+    "/long": "<title>Long</title><body><form><input name=q value=old></form>" + "".join("<div class=c%d><p>Paragraph <a href=/%d>%d</a> %s</p></div>" % (n % 7, n, n, "of some words " * 12) for n in range(450)) + "<h2 id=end>The end</h2>",
     "/film": "<title>Film</title><meta property=og:video content=/film.mp4>loading",
     "/made": "<title>Made</title><body><script>const f = document.createElement('iframe'); f.src = '/film'; f.title = 'made'; document.body.append(f)</script>",
     "/login": "<title>Login</title>in",
@@ -236,6 +240,7 @@ def kept(base):
 
 
 def frames(app, base, how):
+    most, browser.frames.MOST = browser.frames.MOST, 0      # as boxes; test_frames.py has the others
     app.go(base + "/frames")
     settle(app)
     shown = [(t.url.replace(base, ""), (min(b.x for b in boxes), min(b.y for b in boxes), max(b.x + b.w for b in boxes) - min(b.x for b in boxes),
@@ -268,6 +273,58 @@ def frames(app, base, how):
         app.activate()
         check(how + "one that a script made plays its film", watched == [(base + "/film.mp4", base + "/film")] and app.view.url.endswith("/made"), (watched, made))
         del app.watch
+    browser.frames.MOST = most
+
+
+def top_first(app, base):
+    """Of a long page the top shows while the rest is laid out."""
+    seen, real = [], styled.Painter.laid_out
+
+    def laid_out(self, body):
+        before = self.layouts.qsize()
+        real(self, body)
+        if self.layouts.qsize() > before:
+            seen.append(self.layouts.queue[-1])
+            if typing and not seen[-1].whole:
+                time.sleep(0.3 * SLOW)          # the reader is quick
+    styled.Painter.laid_out = laid_out
+    try:
+        for how, act in (("", None), ("typing meanwhile: ", "type"), ("a link to a place further down: ", "jump")):
+            del seen[:]
+            typing = act is not None
+            app.go(base + "/long")
+            end = time.time() + 12 * SLOW
+            while time.time() < end and (not seen or app.layout is not seen[0] and len(seen) < 2):
+                app.events(1)
+                app.collect()
+            part = seen[0]
+            check(how + "the top of a long page comes first", not part.whole and 400 < part.height < 60000 and app.view.page.title == "Long", (part.whole, part.height))
+            if act == "type":
+                field = next(t for t in app.view.page.targets if isinstance(t, page.Field))
+                field.value = "typed"
+                app.show_field(field)
+            elif act == "jump":
+                check(how + "it is not there yet", not app.layout.whole)
+                app.jump("end")
+            settle(app, lambda: app.layout.whole)
+            check(how + "then all of it", seen[-1].whole and app.layout is seen[-1] and seen[-1].height > 3 * part.height and "end" in app.layout.anchors, [(l.whole, l.height) for l in seen])
+            if act == "type":
+                app.painter.send(b"T", struct.pack("<iii", 0, 640, 60))
+                check(how + "it stays", field.value == "typed" and field.sent)
+            elif act == "jump":
+                check(how + "goes there", app.view.scroll > 0.8 * app.layout.height, (app.view.scroll, app.layout.height))
+    finally:
+        styled.Painter.laid_out = real
+    top = styled.top_of
+    text = "<p>" + "word " * 100 + "</p>"
+    script = "<script>" + "'</p>'; " * 9000 + "</script>"
+    check("short pages come at once", top("<body>" + text * 100) is None and top(text * 500) is None)
+    cut = top("<html><head>" + script + "</head><body>" + script + text * 300)
+    check("scripts do not count", cut and cut.endswith("</p>") and 50 < cut.count("<p>") < 70, cut and cut.count("<p>"))
+    check("and are not cut", top("<body>" + text * 59 + "x" * 200 + script + text * 200) is None or top("<body>" + text * 59 + script + text * 200).count("</script>") == 1)
+    began = time.time()
+    top("<body>" + "<script" * 40000 + "<!--" * 40000)
+    check("odd ones do not take long", time.time() - began < 3 * SLOW, time.time() - began)
 
 
 def again(base, how, styled):
@@ -399,6 +456,7 @@ def main():
         reading(app, base, how)
         several(app, base, how)
         if styled:
+            top_first(app, base)
             endless(app, base)
         app.stop_engine()
         app.stop_painter()

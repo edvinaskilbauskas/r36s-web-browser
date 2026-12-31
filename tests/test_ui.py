@@ -159,6 +159,7 @@ def pointer(app, base, play, check, stick, styled):
     check("small tilts aim, big ones travel", 20 < slow < 80 and fast > 5 * slow, (slow, fast))
     link = next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "url", "").endswith("/free.gb"))
     aim(link)
+    app.settle_aim()
     check("pointing at a link selects it", app.view.focus == link, (app.view.focus, app.pointer))
     box = app.layout.targets[link][1][0]
     middle = box.y + box.h / 2 + browser.TOP - app.view.scroll
@@ -452,9 +453,9 @@ def background(app, base, play, check, script):
     app.go(base + "slow4.gb")
     done()
     began = time.time()
-    app.downloads.stop()
+    app.downloads.stop(keep=False)
     check("a silent server does not hold it up", time.time() - began < 2, time.time() - began)
-    check("closing the browser leaves no partial files", not [n for n in os.listdir(ROMS + "/gb") if n.endswith(".part")]
+    check("closing leaves no partial files, if they are not wanted", not [n for n in os.listdir(ROMS + "/gb") if n.endswith(".part")]
           and not app.downloads.active(), os.listdir(ROMS + "/gb"))
     GATE.set()
     play()

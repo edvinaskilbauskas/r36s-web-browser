@@ -107,6 +107,29 @@ class Scr:
 
 # Each rule should turn a box green. Current sites are built from these.
 MODERN = {
+    'container': 'body{width:300px;container-type:inline-size}#t{background:red}@container (min-width:250px) and (max-width:350px){#t{background:green}}',
+    'container no': 'body{width:300px;container-type:inline-size}#t{background:green}@container (width > 400px){#t{background:red}}',
+    'container inline': 'body{width:300px;container:side / inline-size}@container side (200px < inline-size <= 300px){#t{background:green}}',
+    'container name no': 'body{container:side / inline-size}#t{background:green}@container other (width > 1px){#t{background:red}}',
+    'container far': 'html{width:500px;container:page/inline-size}body{width:200px;container:in/inline-size}@container page (width=500px){@container in (width=200px){#t{background:green}}}',
+    'container none': '#t{background:green}@container (width > 1px){#t{background:red}}',
+    'container height': 'body{container-type:inline-size}#t{background:green}@container (height > 0px){#t{background:red}}',
+    'container size': 'body{height:90px;container-type:size}@container (height:90px) and (orientation:landscape){#t{background:green}}',
+    'container not': 'body{width:300px;container-type:inline-size}@container not (width > 400px){#t{background:green}}',
+    'container unknown': 'body{container-type:inline-size}#t{background:green}@container style(--x: 1){#t{background:red}}',
+    'container nested': 'body{width:300px;container-type:inline-size}#t{background:red;@container (width<=300px){background:green}}',
+    'container var': 'body{width:300px;container-type:inline-size}#t{background:var(--c,red)}@container (width<=300px){#t{--c:green}}',
+    'container media': 'body{width:300px;container-type:inline-size}@media (width>400px){@container (width<400px){#t{background:green}}}',
+    'cqw': 'body{width:200px;container-type:inline-size;background:red}#t{width:100cqw;height:20cqi;background:green}',
+    'cqw calc': 'body{width:50px;container-type:inline-size;background:green}#t{background:red;width:calc(20cqw - 10px)}',
+    'scope': '@scope (body){#t{background:green}}',
+    'scope no': '#t{background:green}@scope (.no){#t{background:red}}',
+    'scope to': '#t{background:green}@scope (html) to (body){#t{background:red}}',
+    'scope root': '@scope (#t){:scope{background:green}}',
+    'scope child': '@scope (body){> #t{background:green}}',
+    'scope and': '@scope (body){& #t{background:green}}',
+    'scope nested': '@scope (body){div{&#t{background:green}}}',
+    'scope head': '#t{background:green}@scope{#t{background:red}}',
     'tw border': '@property --bs{syntax:"*";inherits:false;initial-value:solid}#t{width:80px;height:20px;border:10px;border-style:var(--bs);border-width:10px;border-color:green;background:green}',
     'tw noinherit': '@property --p{syntax:"*";inherits:false;initial-value:green}body{--p:red}#t{background:var(--p)}',
     'inherit prop': '@property --p{syntax:"*";inherits:true;initial-value:red}body{--p:green}#t{background:var(--p)}',
@@ -259,6 +282,73 @@ def fonts(here):
     styled.Painter.__init__.__defaults__ = keep
 
 
+def many_pictures(here):
+    """Pictures are kept as large as they are shown, and only near the reader."""
+    colors = [(40 + 5 * n, 200 - 4 * n, (n * 37) % 256) for n in range(40)]
+    for n, rgb in enumerate(colors):
+        FILES["/many%d.png" % n] = "image/png", png(900, 800, rgb)
+    row = [(b"\0\0\0" if x // 2 % 2 else b"\xff\xff\xff") for x in range(800)]
+    head = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    FILES["/fine.png"] = "image/png", b"\x89PNG\r\n\x1a\n" + head(b"IHDR", struct.pack(">IIBBBBB", 800, 40, 8, 2, 0, 0, 0)) + head(b"IDAT", zlib.compress((b"\0" + b"".join(row)) * 40)) + head(b"IEND", b"")
+    one = Shown(here, "<style>body{margin:0}img{display:block;width:600px;height:500px}</style>" + "".join("<img src=many%d.png>" % n for n in range(40)))
+    p, wrong, most = one.p, [], 0
+
+    def color(y):
+        """What a strip there shows in the end."""
+        got, end, want, epoch = None, time.time() + 8 * SLOW, colors[y // 500], -1
+        p.draw(0, y, 20000)                     # the reader is there now
+        while time.time() < end and not (got and close(got, want)):
+            if epoch != p.epoch:
+                epoch = p.epoch
+                p.send(b"T", struct.pack("<iii", y, 640, 40))
+            while not p.painted.empty():
+                _, top, w, h, pixels = p.painted.get()
+                if top == y and h == 40:
+                    got = tuple(pixels[(20 * w + 300) * 4 + k] for k in (2, 1, 0))
+            p.newest()
+            time.sleep(0.005)
+        return got
+    for at in list(range(0, 40, 3)) + [39, 20, 1, 0]:
+        got = color(at * 500 + 200)
+        if not got or not close(got, colors[at]):
+            wrong.append((at, got, colors[at]))
+        with open("/proc/%d/statm" % p.proc.pid) as fh:
+            most = max(most, int(fh.read().split()[1]) * 4096 >> 20)
+    check("pictures of a long page all show", not wrong, wrong)
+    check("without all of them in memory", most < 75, "%d MB" % most)     # 46 MB of pixels as shown, 110 as they came
+    p.stop()
+
+    one = Shown(here, "<style>body{margin:0}img{display:block;height:40px}</style><img src=fine.png style='width:200px'><img src=fine.png style='width:640px;height:32px;object-fit:none'><div style='width:640px;height:40px;background:url(fine.png)'></div>")
+    end, stripes = time.time() + 8 * SLOW, set()
+    while time.time() < end and len(stripes) < 2:
+        one.p.send(b"T", struct.pack("<iii", 0, 640, 480))
+        one.pixels = one.p.painted.get(timeout=10 * SLOW)[4]
+        stripes = {one.at(x, 90)[0] for x in range(100, 140)}
+        one.p.newest()
+        time.sleep(0.05)
+    check("a picture shown small and large is sharp where it is large", {0, 255} <= stripes, stripes)
+    one.p.stop()
+
+
+def where_rules_hold(here):
+    """@container and @scope around more than one box."""
+    card = "<div class=card><p class=x></p><div class=content><p class=x></p>%s</div></div>"
+    s = Shown(here, """<html><head><style>body{margin:0} .x{height:20px;margin:0;background:#f00} .card{container-type:inline-size}
+      @scope (.card) to (.content) { .x { background: #0f0 } }
+      @container (width < 200px) { .x { height: 10px } } .narrow { width: 150px }
+      .late .c { width: 100px; container-type: inline-size } .in { height: 20px; background: #00f; width: 50cqw }
+      @container (width < 120px) { .in { background: #ff0 } .in::before { content: "x" } }</style></head><body>
+      %s<div class=narrow>%s</div><p class=x></p><div class=late><div class=c><div class=in></div></div></div>
+      <div><style>@scope { b { display: block; height: 20px; background: #f0f } }</style><b></b></div><b>out</b></body></html>""" % (card % card % "", card % ""))
+    colors = [s.at(5, y) for y in (10, 30, 50, 70)]
+    check("scopes in scopes: up to the limit of the nearest", colors == [(0, 255, 0), (255, 0, 0), (0, 255, 0), (255, 0, 0)], colors)
+    colors = [s.at(5, y) for y in (85, 95, 110)]
+    check("smaller boxes in a small container", colors == [(0, 255, 0), (255, 0, 0), (255, 0, 0)] and s.at(5, 119) == (255, 0, 0), colors)
+    check("a container finds its size before what is in it", s.at(45, 125) == (255, 255, 0) and s.at(55, 125) == (255, 255, 255), (s.at(45, 125), s.at(55, 125)))
+    check("a scope without a root is where the <style> is", s.at(300, 150) == (255, 0, 255) and s.at(300, 170) == (255, 255, 255), (s.at(300, 150), s.at(300, 170)))
+    s.p.stop()
+
+
 def main():
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -354,6 +444,7 @@ def main():
         seen = one.at(20, 20)
         one.p.stop()
         return close(seen, (0, 128, 0), 3)
+    where_rules_hold(here)
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         missing = [name for name, ok in zip(MODERN, pool.map(green, MODERN.values())) if not ok]
     check("modern CSS (%d rules)" % len(MODERN), not missing, missing)
@@ -465,6 +556,7 @@ def main():
         return until()
     scopes(here)
     fonts(here)
+    many_pictures(here)
     app.go("about:home")
     check("the app shows it", spin(lambda: app.layout.ready and app.painter.complete(0)) and not app.plain)
     told, tell = [], styled.Painter.set_field

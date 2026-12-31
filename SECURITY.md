@@ -33,6 +33,10 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   bookmarks; nothing is sent while you type. The icons of visited sites are kept next to it, in `icons`; each was
   fetched from its own site. Small pictures of the last 60 pages are in `shots`, also of pages you were signed in to; letters
   are hardly readable on them. The addresses of the pages that are open are in `open.json`, to open them again after a restart. **Start > Settings > History** deletes all of these or turns them off.
+- Unfinished downloads are listed in `ports/webbrowser/downloads.json`, with their addresses and, if a form started them, what
+  was sent with it, so that they can go on after a restart. An entry goes when its download is finished or deleted.
+- Embedded pages that show in place are fetched when the page opens, up to three. They get no cookies of other sites, their
+  scripts never run, and those that forbid it or ask for a password are not shown in place.
 - **Send from phone** opens a small web page on the console, in your home network only, while the code is on the screen.
   Its address holds a random word that only the code shows. It accepts one text of up to 4000 letters, which is then treated as if you
   had typed it. The connection is not encrypted, so others in the same network could read the address you send.

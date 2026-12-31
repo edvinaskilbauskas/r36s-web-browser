@@ -32,6 +32,7 @@ import archive
 import cache
 import downloads
 import engine
+import frames
 import games
 import history
 import icons
@@ -124,6 +125,7 @@ class Visit:
         self.focus = None
         self.shot = False           # its picture for the start page is taken
         self.goal = None            # #name to jump to, or how far to scroll, once laid out
+        self.embedded = self.frames = self.arrived = None       # see collect_frames
         self.private = False        # opened before the history was deleted: not to be written down
 
 
@@ -174,7 +176,7 @@ class Browser:
         self.zoom_at = 0            # when the zoom was changed, until the page follows
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
-        self.downloads = downloads.Downloads()
+        self.downloads = downloads.Downloads(os.path.join(os.path.dirname(DATA_FILE), "downloads.json"))
         self.unasked = []           # packed files that came in the background, to ask about
         self.shown_downloads = ""   # what the bar at the top says about them
         for _ in range(2):
@@ -584,7 +586,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """A small picture of the page for the start page, once it is all there."""
         view, painter = self.view, self.painter
         if not view or view.shot or not self.shots.on or not painter or self.plain or view.data is not None or not view.url.startswith("http") \
-                or not self.layout.ready or not view.page or self.loading() or time.time() - self.times.get("began", 0) < 2 \
+                or not self.layout.ready or not self.layout.whole or not view.page or self.loading() or time.time() - self.times.get("began", 0) < 2 \
                 or self.size() != self.layout.zoom or not painter.complete(view.scroll):
             return
         view.shot = True
@@ -662,7 +664,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         for job in reversed(self.downloads.all):
             if job.state == "done":             # in the list below
                 continue
-            bar, words = "", {"failed": "Failed. " + job.error, "cancelled": "Cancelled"}.get(job.state) or job.words()
+            bar, words = "", {"failed": ("Interrupted, %s so far. " % net.human(job.got) if job.kept else "Failed. ") + job.error, "cancelled": "Cancelled"}.get(job.state) or job.words()
             if job.active:
                 bar = '<div class="bar"><div style="width:%d%%"></div></div>' % ((job.share() or 0) * 100)
             rows.append('<li><a class="card%s" href="about:download?%d"><div class="words"><b>%s</b><br><small>%s</small>%s</div></a></li>' % (
@@ -781,7 +783,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         view, self.noted = self.view, time.time()
         if not view or not view.page or not getattr(view, "known", None):
             return
-        if view.goal is None and (self.plain or self.layout.ready):
+        if view.goal is None and (self.plain or self.layout.ready and self.layout.whole):
             if view.url != view.known and not view.url.startswith(view.known + "#") and view.url.startswith("http"):
                 self.past.visit(view.url.partition("#")[0], view.page.title)    # scripts moved on to another address
                 view.known = view.url.partition("#")[0]
@@ -888,7 +890,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.layout = styled.StyledLayout(visit.page, 0, [], {}, ready=False)    # until it is ready
                 self.laid_out = None
                 visit.focus = None
-                self.painter.load(visit.page, self.size(), visit.page.scripts or visit.page.js)
+                self.painter.load(visit.page, self.size(), visit.page.scripts or visit.page.js, whole=visit.goal is not None)
             except OSError as exc:
                 print("cannot start the page renderer:", exc)
                 self.painter = None
@@ -899,6 +901,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 k = 16.0 / self.size()
                 self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
                                             self.data["ads"], self.data["dark"])
+                self.engine.embedded = visit.embedded
             except OSError as exc:
                 print("cannot start JavaScript:", exc)
 
@@ -926,7 +929,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return True
         if self.queued and not p.sent and time.time() - self.styled_at > 2 * p.took + (min(4 * p.took, 4) if self.calm() else 0):
             page, self.queued = self.queued, None
-            p.load(page, self.size(), True)
+            p.load(page, self.size(), page.scripts or page.js)
         if p.sent and not self.plain and not self.layout.ready and time.time() - p.sent > PATIENCE:
             goal = view.goal
             self.show_plain()
@@ -963,16 +966,69 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             n = self.find_target(mark[0]) if mark else None
             self.scroll_to(new.targets[n][1][0].y - mark[1] if n is not None else
                            view.scroll if old.zoom == new.zoom else share * new.height)
+        if self.slid and not p.sliding:
+            self.after_slide()
         if self.finding:
             p.find(self.finding[0])
+        if not was_plain and not old.whole:             # it was laid out from its source once more
+            for f in new.page.targets:
+                f.sent = False
+        if new.page is not old.page:
+            for f in new.page.targets:
+                if f.inner:                             # these stay the same from page to page
+                    f.sent = False
         for f in new.page.targets:          # what the reader typed or ticked, but not what the page itself says
             if isinstance(f, Field) and (f.checked != f.was_checked if f.kind in ("checkbox", "radio") else
                                          f.value != f.default and f.kind not in ("submit", "button", "image")) and not getattr(f, "sent", False):
                 f.sent = True
                 p.set_field(f, new.page)
         self.tell_place(new)
+        if self.pointed and time.time() - self.pointed < 5:
+            self.aim()                          # something else may be there now
         return True
 
+    # ------------------------------------------------------------ embedded pages, see frames.py
+    def collect_frames(self):
+        """Ask for the small pages that this one embeds, once it is there, and put them in their places."""
+        view, p = self.view, self.painter
+        if not p or self.plain or not self.layout.ready or not self.layout.whole or p.sent or self.queued or not view.url.startswith("http") \
+                or getattr(view, "reading", False) or view.page is not self.layout.page:
+            return False
+        if view.embedded is None:
+            view.embedded, view.frames, view.arrived = {}, {}, queue.Queue()
+        elif self.framed is self.layout and view.arrived.empty():
+            return False
+        self.framed = self.layout                   # looked through
+        while not view.arrived.empty():
+            url, inside = view.arrived.get()
+            view.frames[url] = inside
+        for target in view.page.targets if len(view.frames) < frames.MOST else ():
+            if isinstance(target, Link) and target.frame and not target.inner and target.url not in view.frames and len(view.frames) < frames.MOST and frames.fits(target, view.url):
+                def work(url=target.url, top=view.url, answer=view.arrived):
+                    inside = None
+                    try:
+                        inside = frames.load(url, top)
+                    except Exception as exc:        # it stays a box to open
+                        print("embedded page:", type(exc).__name__, exc)
+                    answer.put((url, inside))
+                view.frames[target.url] = work
+                threading.Thread(target=work, daemon=True).start()
+        if any(callable(v) for v in view.frames.values()):
+            return False
+        new = {}
+        for target, rects in self.layout.targets:       # nothing above the reader grows
+            if isinstance(target, Link) and target.frame and view.frames.get(target.url) and target.url not in view.embedded \
+                    and rects[0].y + rects[0].h > view.scroll:
+                new[target.url] = view.frames[target.url]
+        if not new:
+            return False
+        view.embedded = dict(view.embedded, **new)
+        if self.engine:
+            self.engine.embedded = view.embedded
+        self.replace_page(view.page.again(view.embedded))
+        return True
+
+    framed = None
     styled_at = asked_at = 0
     stats, times = {}, {}       # of the page on the screen
 
@@ -1330,6 +1386,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if y is not None:
             self.view.focus = None
             self.scroll_to(y - 6 - self.covered(y))
+        elif not self.plain and not self.layout.whole:
+            self.view.goal = name               # further down than what is there yet
 
     def skip_menus(self):
         """Straight to the content, past the navigation every site starts with."""
@@ -1555,6 +1613,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.painter.draw(TOP, view.scroll, self.layout.height, self.layout.bars)
         if self.painter.ghost:
             return
+        self.draw_sides()
         if view.focus is not None:
             for b in self.layout.targets[view.focus][1]:
                 x, y = max(2, b.x - 2), b.y + off - 2 + self.shift(b)
@@ -1623,6 +1682,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 if best is None or score < best[0]:
                     best = (score, n)
             pick = best[1] if best else None
+        if direction in ("left", "right") and self.slide_on(step, current, pick):
+            return
         if pick is not None:
             view.focus = pick
             return
@@ -1635,8 +1696,96 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             elif view.focus is not None and not self.on_screen(view.focus):
                 view.focus = None
 
-    def target_at(self, x, y):
-        """The link or field at a place on the screen, or the nearest one within reach."""
+    # ------------------------------------------------------------ parts that scroll sideways
+    def side_here(self):
+        """Number of the one the reader means, or None: around the pointer or the chosen link, else the largest in sight."""
+        if self.plain or not self.painter:
+            return None
+        scroll, focus, best = self.view.scroll, self.view.focus, None
+        if self.pointed:
+            x, y = self.pointer[0], self.pointer[1] - TOP + scroll
+        elif focus is not None and self.on_screen(focus):
+            b = self.layout.targets[focus][1][0]
+            x, y = b.x + b.w / 2, b.y + b.h / 2
+        else:
+            x = y = None
+        for n, (b, _, _) in enumerate(self.layout.sides):
+            seen = min(b.y + b.h, scroll + self.body) - max(b.y, scroll + self.covered())
+            if seen < min(b.h, 30):
+                continue
+            inside = x is not None and b.x <= x <= b.x + b.w and b.y <= y <= b.y + b.h
+            score = (inside, -b.h if inside else seen * b.w)        # the innermost
+            if best is None or score > best[0]:
+                best = (score, n)
+        return best and best[1]
+
+    def slide_on(self, step, current, pick):
+        """Left or right within such a part, when no more links are in sight there. True if it moves."""
+        n = self.side_here()
+        if n is None:
+            return False
+        box, moved, most = self.layout.sides[n]
+        within = lambda b: box.x - 2 <= b.x + min(b.w, box.w) / 2 <= box.x + box.w + 2 and box.y - 2 <= b.y + b.h / 2 <= box.y + box.h + 2
+        targets = self.layout.targets
+        if current is None:
+            if any(self.on_screen(k) for k in range(len(targets))):
+                return False                    # first choose something
+        else:
+            here = targets[current][1][0]
+            if not within(here):
+                return False
+            row = [k for k, t in enumerate(targets) if k != current and within(t[1][0]) and abs(t[1][0].y + t[1][0].h / 2 - here.y - here.h / 2) < max(here.h, t[1][0].h) / 2
+                   and (t[1][0].x - here.x) * step > 2]
+            if row:
+                self.view.focus = k = min(row, key=lambda k: abs(targets[k][1][0].x - here.x))
+                b = targets[k][1][0]
+                cut = b.x < box.x + 2 and moved >= 1 if step < 0 else b.x + b.w > box.x + box.w - 2 and moved <= most - 1
+                if cut and not self.painter.sliding:            # show the rest of it
+                    room = b.x - box.x if step > 0 else box.x + box.w - b.x - b.w
+                    self.painter.slide(n, step * max(20, min(box.w * 0.7, room)))
+                    self.slid = targets[k][0], 0
+                return True
+        if moved < 1 if step < 0 else moved > most - 1:
+            return False
+        if not self.painter.sliding:
+            self.slid_y = targets[current][1][0].y if current is not None else 0.0
+            self.painter.slide(n, step * box.w * 0.7)
+            self.slid = (targets[current][0], step) if current is not None else None
+        return True
+
+    slid = None                 # the link that was chosen before a part moved, and which way it went
+    side_x = 0.0
+
+    def after_slide(self):
+        """Choose the next link in what came into sight."""
+        (target, step), self.slid = self.slid, None
+        n = self.find_target(target)
+        targets, side = self.layout.targets, self.side_here()
+        if n is not None:
+            self.view.focus = n
+            side = self.side_here()
+        if side is None or not step:
+            return
+        box = self.layout.sides[side][0]
+        level = targets[n][1][0].y if n is not None else self.slid_y
+        near = [k for k, t in enumerate(targets) if box.x - 2 <= t[1][0].x + t[1][0].w / 2 <= box.x + box.w + 2 and abs(t[1][0].y - level) < 12
+                and (n is None or (t[1][0].x - targets[n][1][0].x) * step > 2)]
+        if near:
+            self.view.focus = min(near, key=lambda k: targets[k][1][0].x * step)
+
+    slid_y = 0.0
+
+    def draw_sides(self):
+        """How far the parts that scroll sideways are moved."""
+        for box, moved, most in self.layout.sides:
+            y = int(box.y + box.h - self.view.scroll) + 1      # below the words
+            if self.covered() < y < self.body - 4 and box.w > 60:
+                wide = box.w - 12
+                size = max(24, wide * box.w / (box.w + most))
+                self.scr.round(int(box.x + 6 + (wide - size) * min(1.0, moved / most)), TOP + y, int(size), 3, 1, (120, 130, 148))
+
+    def near(self, x, y):
+        """(x and y on the page, [(how far away, size, number, Rect)] of the links and fields within reach, the nearest first)"""
         if self.placed is not self.layout:      # targets by height, so that this stays quick
             self.placed, self.rows = self.layout, {}
             for n, (_, boxes) in enumerate(self.layout.targets):
@@ -1646,14 +1795,64 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         over = next(((bar, moved) for bar, top, moved in reversed(self.stuck())
                      if bar.x <= x <= bar.x + bar.w and top <= y - TOP <= top + bar.h), None)
         y += self.view.scroll - TOP - (over[1] if over else 0)
-        best = None
+        found = []
         for n, b in self.rows.get(int(y) // 128, ()):
             away = max(b.x - x, x - b.x - b.w, 0) + max(b.y - y, y - b.y - b.h, 0)
             if over and not over[0].y <= b.y + b.h / 2 <= over[0].y + over[0].h:
                 continue                        # what the header lies on
-            if away <= SNAP and (best is None or (away, b.w * b.h) < best[0]):
-                best = ((away, b.w * b.h), n)
-        return best and best[1]
+            if away <= SNAP:
+                found.append((away, b.w * b.h, n, b))
+        return x, y, sorted(found, key=lambda f: f[:3])
+
+    def target_at(self, x, y):
+        """The link or field at a place on the screen, or the nearest one within reach. Knows nothing of what lies on top."""
+        found = self.near(x, y)[2]
+        return found[0][2] if found else None
+
+    def aim(self):
+        """Choose what the pointer is on. pagehost knows what lies on top there, and answers in a moment."""
+        p = self.painter
+        if not p or self.plain or not self.layout.ready:
+            self.view.focus = self.target_at(*self.pointer)
+        elif p.asking:
+            self.aim_again = True
+        else:
+            x, y, found = self.near(*self.pointer)
+            if self.numbered is not self.layout:
+                self.numbered = self.layout
+                places = {id(t): n for n, (t, _) in enumerate(self.layout.targets)}
+                self.numbers = {places[id(t)]: n for n, t in enumerate(self.layout.page.targets) if id(t) in places}
+            inside = lambda v, start, size: max(start + min(1, size / 2), min(start + size - min(1, size / 2), v))
+            p.point(x, y, [(self.numbers[n], inside(x, b.x, b.w), inside(y, b.y, b.h)) for _, _, n, b in found if n in self.numbers])
+            self.aim_again = False
+
+    aim_again = False
+    numbered, numbers = None, {}
+
+    def collect_aim(self):
+        """Take over the answer. True if something else is chosen now."""
+        p, view = self.painter, self.view
+        if not p or not p.asking:
+            return False
+        before, (question, since) = view.focus, p.asking
+        answer = p.under
+        if answer and answer[1] == question:
+            p.asking = None
+            if self.pointed and not self.plain and answer[0] == self.layout.serial:
+                wanted = self.layout.page.targets[answer[2]] if 0 <= answer[2] < len(self.layout.page.targets) else None
+                view.focus = next((n for n, (t, _) in enumerate(self.layout.targets) if t is wanted), None)
+            if self.pointed and self.aim_again:
+                self.aim()
+        elif self.pointed and time.time() - since > 0.3:    # it is busy: a guess is better than nothing
+            view.focus = self.target_at(*self.pointer)
+        return view.focus != before
+
+    def settle_aim(self):
+        """A was pressed: what is chosen must be what the pointer is on now."""
+        end = time.time() + 0.5
+        while self.painter and self.painter.alive and self.painter.asking and time.time() < end:
+            if not self.collect_aim():
+                time.sleep(0.004)
 
     placed = rows = None
     working = False             # busy() is waiting for something
@@ -1664,6 +1863,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         turn, before = self.inp.stick, self.view.scroll
         if turn:
             self.view_y += (300 * abs(turn) + 1300 * turn * turn) * seconds * (1 if turn > 0 else -1)
+        if self.inp.side and abs(self.inp.side) > abs(turn) and self.painter and not self.plain:
+            self.side_x += (200 * abs(self.inp.side) + 900 * self.inp.side ** 2) * seconds * (1 if self.inp.side > 0 else -1)
+            n = self.side_here() if not self.painter.sliding and abs(self.side_x) >= 4 else None
+            if n is not None:
+                self.painter.slide(n, self.side_x)
+                self.side_x = 0.0
+        else:
+            self.side_x = 0.0
         push = min(1.0, (x * x + y * y) ** 0.5)
         if push:
             if not self.pointed:
@@ -1684,7 +1891,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.scroll_to(self.view.scroll + step)
         scrolled = self.view.scroll != before
         if self.pointed and (push or scrolled):
-            self.view.focus = self.target_at(*self.pointer)
+            self.aim()
         return bool(push or scrolled)
 
     view_y = 0.0                # parts of a pixel still to scroll
@@ -2261,9 +2468,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.downloads.told.add(job.number)
         self.downloads.start()
         if job.state == "failed":
-            self.message("Download failed", job.error)
+            self.message("Download failed", job.error + ("\n\nWhat has come so far is kept. Go on with it under Start > Downloads." if job.kept else ""))
         if job.state != "done":
-            self.downloads.forget(job)
+            if not job.kept:
+                self.downloads.forget(job)
             return
         self.keep_download(job)
         path = job.path
@@ -2322,7 +2530,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 if job.unsorted and self.unplaced(job.path):
                     self.unasked.append(job.path)
             elif job.state == "failed":
-                text = "Failed: " + job.name
+                text = ("Interrupted: " if job.kept else "Failed: ") + job.name
             else:
                 continue
             self.toast = (text, time.time() + 4)
@@ -2359,7 +2567,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
             self.finish_download(job)
         elif job:
-            pick = self.menu(job.name, ["Try again", "Remove from the list", "Back"], job.error or "It was cancelled.")
+            pick = self.menu(job.name, ["Go on" if job.kept else "Try again", "Remove from the list", "Back"], job.error or "It was cancelled.")
             if pick == 0:
                 self.downloads.retry(job)
             elif pick == 1:
@@ -2389,13 +2597,17 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.list_downloads()
 
     def may_leave(self):
-        """Closing the browser ends the downloads. False if they should go on."""
+        """Closing the browser interrupts the downloads. False if they should go on."""
         jobs = self.downloads.active()
         if not jobs:
             return True
         what = jobs[0].name if len(jobs) == 1 else "%d files" % len(jobs)
-        return self.menu("Still downloading", ["Keep downloading", "Close, and stop it" if len(jobs) == 1 else "Close, and stop them"],
-                         "%s will not be complete if the browser closes now." % what) == 1
+        one = len(jobs) == 1
+        pick = self.menu("Still downloading", ["Keep downloading", "Close, and go on next time", "Close, and delete " + ("it" if one else "them")],
+                         "%s %s not complete yet. The rest can come when the browser is open again." % (what, "is" if one else "are"))
+        if pick == 2:
+            self.downloads.stop(keep=False)
+        return pick in (1, 2)
 
     def look_at(self, path):
         """(names inside or None, the main game's name, folders for it, whether that is certain)."""
@@ -2684,6 +2896,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif key in ("a", "l3"):
             if self.pointed:
                 self.pointed = time.time()
+                self.settle_aim()
             self.activate()
         elif key == "b":
             if self.back():
@@ -2722,6 +2935,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             elif updated:
                 self.message("Update undone", "The new version did not start, so version %s is back."
                              % update.current())
+            more = self.downloads.restore()
+            if more:
+                self.toast = ("A download goes on" if more == 1 else "%d downloads go on" % more, time.time() + 4)
             self.look_for_update()
             if url:
                 self.go(url)
@@ -2758,7 +2974,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         dirty, last = True, time.time()
         while True:
             self.inp.pointing = self.data["pointer"]
-            steered = self.inp.stick or any(self.inp.left)
+            steered = self.inp.stick or self.inp.side or any(self.inp.left)
             spent = int((time.time() - last) * 1000)
             keys = self.events(max(1, 16 - spent) if steered else
                                20 if self.painter and self.painter.playing() else 45 if self.moving() else 60)
@@ -2781,7 +2997,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """Whatever the helpers finished in the meantime. True if the screen changed."""
         self.tell_place()
         self.take_shot()
-        return self.watch_scripts() | self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
+        return self.watch_scripts() | self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_aim() | self.collect_frames() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""

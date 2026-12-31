@@ -418,20 +418,41 @@ def fetch(url, data=None, referer=None, hint=None, cancelled=lambda: False):
             resp.close()
 
 
-def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=lambda: 0):
+def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=lambda: 0, mark=None):
     """Stream to dest.part, resume after drops, rename only when complete.
 
     reserved() is how many bytes other downloads are still going to write.
+    mark is a dict that says how much of dest.part is safe on the card, to go on from there another time: after
+    an empty battery, or when mark["keep"] is set before cancelled(). Without it, what is not complete is removed.
     """
     part = dest + ".part"
+    mark = {} if mark is None else mark
     got = total = 0
     failures = 0
-    etag, gzipped = None, False
+    etag, gzipped = mark.get("same"), False
+    keep, resumed = False, False
+    if mark.get("got"):
+        try:
+            got = min(int(mark["got"]), os.path.getsize(part))
+            resumed = got > 0
+        except OSError:
+            pass
+    safe = got
+
+    def settle(out):
+        """What is written so far has reached the card."""
+        out.flush()
+        os.fsync(out.fileno())
+        mark.update(got=0 if gzipped else got, total=total, same=etag, type=kind)
+        return mark["got"] > 0
+    kind = mark.get("type", "")
     try:
-        with open(part, "wb") as out:
+        with open(part, "r+b" if got else "wb") as out:
+            out.seek(got)
+            out.truncate()
             while True:
                 if got and gzipped:             # the rest would come uncompressed
-                    got = 0
+                    got = safe = mark["got"] = 0
                     out.seek(0)
                     out.truncate()
                 headers = {"Accept-Encoding": "identity"}
@@ -443,16 +464,32 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
                 try:
                     with res.take() or request(res.source, res.data, headers, res.referer) as resp:
                         res.current = resp
+                        now = (resp.headers.get("Content-Type") or "").partition(";")[0].strip().lower()
+                        if resumed and "html" in now and "html" not in kind:
+                            raise FetchError("The website does not send the rest any more. Open its page and download it again.")
+                        kind, resumed = now if resp.status != 206 else kind, False
                         if got:
-                            span = re.match(r"bytes (\d+)-", resp.headers.get("Content-Range") or "")
-                            if resp.status != 206 or not span or int(span.group(1)) != got:
-                                got = before = 0        # server starts over; so do we
+                            span = re.match(r"bytes (\d+)-\d+/(\d+|\*)", resp.headers.get("Content-Range") or "")
+                            other = span and mark.get("total") and span.group(2) not in ("*", str(mark["total"]))
+                            if resp.status == 206 and (not span or int(span.group(1)) != got or other):
+                                # not what was asked for: once more, from the beginning
+                                got = before = safe = 0
+                                mark.update(got=0, total=0)
+                                out.seek(0)
+                                out.truncate()
+                                failures += 1
+                                if failures > retries:
+                                    raise FetchError("The website sent the wrong part of the file.")
+                                continue
+                            if resp.status != 206:
+                                got = before = safe = 0         # server starts over; so do we
+                                mark.update(got=0, total=0)
                                 out.seek(0)
                                 out.truncate()
                         length = resp.headers.get("Content-Length") or ""
                         total = got + int(length) if length.isdigit() else 0
                         tag = resp.headers.get("ETag") or ""
-                        etag = tag if tag.startswith('"') else None
+                        etag = tag if tag.startswith('"') else resp.headers.get("Last-Modified") or None
                         gzipped = (resp.headers.get("Content-Encoding") or "").lower() in ("gzip", "x-gzip")
                         progress(got, total)
                         free = shutil.disk_usage(os.path.dirname(dest)).free - reserved()
@@ -470,6 +507,9 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
                             out.write(block)
                             got += len(block)
                             progress(got, total)
+                            if got - safe >= 4 * 1024 * 1024:
+                                settle(out)
+                                safe = got
                             if not total and got % (64 * CHUNK) < CHUNK and \
                                     shutil.disk_usage(os.path.dirname(dest)).free < KEEP_FREE:
                                 raise FetchError("The SD card is nearly full.")
@@ -478,18 +518,30 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
                     out.flush()
                     os.fsync(out.fileno())
                     break
-                except (Cancelled, FetchError, urllib.error.HTTPError):
+                except Cancelled:
+                    if mark.get("keep"):
+                        keep = settle(out)
+                    raise
+                except urllib.error.HTTPError as exc:
+                    if "keep" in mark and (exc.code >= 500 or exc.code == 429):
+                        keep = settle(out)
+                    raise
+                except FetchError:
                     raise
                 except (OSError, http.client.HTTPException) as exc:
                     # errno 27/28: file too large for FAT, card full. Retrying cannot help.
-                    if getattr(exc, "errno", None) in (27, 28) or isinstance(
-                            getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+                    if getattr(exc, "errno", None) in (27, 28):
                         raise
                     failures = 1 if got > before else failures + 1
-                    if failures > retries:
+                    # Certificates look wrong while the console's clock is; after a start that may take a moment.
+                    if failures > retries or not resumed and isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+                        if "keep" in mark:
+                            keep = settle(out)      # the wifi may come back
                         raise
                     for _ in range(10 * failures):
                         if cancelled():
+                            if mark.get("keep"):
+                                keep = settle(out)
                             raise Cancelled()
                         time.sleep(0.1)
         if gzipped:         # server compressed it although we asked it not to
@@ -499,7 +551,9 @@ def download(res, dest, progress, cancelled=lambda: False, retries=4, reserved=l
         os.replace(part, dest)
     finally:
         res.close()
-        for leftover in (part, part + "2"):
+        if not keep:
+            mark.pop("got", None)
+        for leftover in (part + "2",) if keep else (part, part + "2"):
             if os.path.exists(leftover):
                 os.remove(leftover)
 

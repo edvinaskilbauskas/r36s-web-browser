@@ -38,6 +38,7 @@ flowchart LR
     B --> S["styled.py<br>CSS pages"]
     B --> P["page.py<br>simple text pages"]
     B --> A["reader.py<br>finds the article"]
+    B --> I["frames.py<br>embedded pages in place"]
     B --> K["logins.py<br>cookies kept on the card"]
     B --> U["update.py<br>online updates"]
     B --> V["video.py<br>videos, through ffmpeg"]
@@ -64,16 +65,17 @@ If a helper is missing or fails, the browser carries on without it.
 
 | | |
 | --- | --- |
-| `test_core.py` | HTML parsing, network rules, downloads, unzipping |
+| `test_core.py` | HTML parsing, network rules, downloads and going on with them, unzipping |
 | `test_scripts.py` | JavaScript, DOM, same-origin policy, the sandbox |
 | `test_render.py` | CSS layout and painting, the sandbox |
 | `test_ui.py` | the whole app, driven with gamepad events, also while downloads run; `--simple` for the text view |
 | `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
 | `test_speed.py` | kept connections, files and compiled scripts kept on the card, order of the pictures |
 | `test_video.py` | moving pictures, videos, and installing ffmpeg with a made-up `apt-get`; plays only if ffmpeg is there |
-| `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers that stay, site icons |
+| `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers that stay, parts that scroll sideways, what the pointer is on, site icons |
+| `test_frames.py` | embedded pages shown in place: which ones, that nothing in them gets out of its box, their styles and forms |
 | `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |
-| `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop |
+| `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop, the top of a long page first |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
 | `test_install.sh` | the installers, against a made-up card |
 

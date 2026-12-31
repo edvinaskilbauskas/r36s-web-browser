@@ -40,6 +40,31 @@ MOVERS = 1 << 30                 # numbers from here on are not pictures; as in 
 MAX_PIXELS = 48 * 1024 * 1024   # bytes of decoded pictures per page
 
 
+TOP = 30000                     # letters of a long page that are laid out first, and shown while the rest is on its way
+SILENT = re.compile(r"<(script|style|svg|template)\b|<!--", re.I)     # takes no room on the screen, or hardly any
+CLOSED = re.compile(r"</(?:p|div|li|tr|section|article|h[1-6])\s*>", re.I)
+
+
+def top_of(source):
+    """The beginning of a long page, cut after the end of something. None if the page is short."""
+    body = re.search(r"<body\b", source, re.I)
+    if not body or len(source) - body.start() < 3 * TOP:
+        return None
+    at, room = body.start(), TOP
+    while True:
+        quiet = SILENT.search(source, at)
+        cut = CLOSED.search(source, at + room, quiet.start() if quiet else len(source)) if not quiet or quiet.start() - at > room else None
+        if cut:
+            return source[:cut.end()] if len(source) - cut.end() >= TOP else None
+        if not quiet:
+            return None
+        room = max(0, room - (quiet.start() - at))
+        end = re.compile("</" + quiet.group(1) if quiet.group(1) else "-->", re.I).search(source, quiet.end())
+        if not end:
+            return None
+        at = end.end()
+
+
 class Cache:
     """Recently fetched files, by address; shared by all pages."""
 
@@ -84,6 +109,9 @@ class Rect:
 
 class StyledLayout:
     lines = ()
+    serial = 0                          # of the page in pagehost that it is about
+    whole = True                        # False: only the top of a long page so far
+    sides = ()                          # [(Rect, how far it is moved, how far it can be)]: parts that scroll sideways
     bars = ()                           # [(Rect, top, end)]: headers that stay in sight, see Painter.stuck
     measured = None                     # (zoom, width, height, page height, [[number, x, y, w, h]]), for scripts
 
@@ -101,6 +129,7 @@ class Painter:
         self.motion = motion                # GIF pictures move
         self.movies = {}                    # number -> [time of the next frame, of the last one, asked, where it was not seen from, where we asked]
         self.movie_bytes = 0
+        self.moved = set()                  # numbers that were sent as such
         self.frames = {}                    # number -> (epoch, [(texture, x, y, w, h)])
         self.fresh_frames = queue.Queue()
         self.fresh_movies = []              # numbers, from the threads that fetch
@@ -113,6 +142,9 @@ class Painter:
         self.search = 0                     # number of the last find()
         self.found = queue.Queue()          # and what came of it
         self.wanted = {}                    # pictures to fetch: number -> (base, src)
+        self.sources = {}                   # the same, for all there are
+        self.held = {}                      # number -> bytes that pagehost has of it
+        self.full = set()                   # numbers of those shown in several sizes
         self.where = None                   # number -> y, once there is a layout
         self.scroll = self.fetched = 0
         self.turn = threading.Condition()   # guards these four
@@ -124,9 +156,11 @@ class Painter:
         self.ghost_epoch = 0
         self.serial = 0
         self.measured = None                # from the last layout, see StyledLayout
+        self.rest = None                    # (serial, message) of a page whose top is being laid out
         self.sent = self.took = 0.0         # time of the last load, and how long it took
         self.epoch = 0                      # goes up with every new layout
-        self.page_bars = ()                 # from the last layout, see StyledLayout
+        self.page_bars = self.page_sides = ()       # from the last layout, see StyledLayout
+        self.sliding = 0.0                  # since when a part is being moved sideways
         self.bars = {}                      # number -> (texture, w, h, epoch)
         self.fresh_bars = queue.Queue()
         self.asked_bars = {}                # number -> epoch
@@ -141,7 +175,8 @@ class Painter:
             threading.Thread(target=self.fetcher, daemon=True).start()
 
     # ------------------------------------------------------------ main thread
-    def load(self, page, zoom, scripts):
+    def load(self, page, zoom, scripts, whole=True):
+        """whole=False: the reader is at the top, and may see that before the rest is there."""
         self.serial += 1
         self.pages[self.serial] = (page, zoom)
         self.sent = time.time()
@@ -153,14 +188,38 @@ class Painter:
                 if url:                     # all at once, before pagehost asks one by one
                     threading.Thread(target=self.sheet, args=(url,), daemon=True).start()
         extra = "noscript{display:none!important}" if scripts else ""
-        self.send(b"L", struct.pack("<Ifff", self.serial, self.scr.w, self.body, zoom / 16.0) +
-                  page.base.encode("utf-8", "replace") + b"\0" + extra.encode() + b"\0" +
-                  source.replace("\0", "").encode("utf-8", "replace"))
+
+        def message(source):
+            return (struct.pack("<Ifff", self.serial, self.scr.w, self.body, zoom / 16.0) + page.base.encode("utf-8", "replace") + b"\0" +
+                    extra.encode() + b"\0" + source.replace("\0", "").encode("utf-8", "replace"))
+        top = None if whole or self.serial > 1 else top_of(source)
+        if top:
+            first = message(top)
+            self.serial += 1
+            self.pages[self.serial] = (page, zoom)
+            self.rest = (self.serial - 1, message(source))
+            self.send(b"L", first)
+        else:
+            self.rest = None
+            self.send(b"L", message(source))
 
     def set_field(self, target, page):
         self.send(b"V", struct.pack("<ii", page.targets.index(target), int(target.checked)) +
                   target.value.encode("utf-8", "replace"))
         self.repaint()
+
+    questions, asking, under = 0, None, None
+
+    def point(self, x, y, near):
+        """Ask what is on top at a place of the page. near: [(target number, x, y)] to try if that is nothing. See self.under."""
+        self.questions += 1
+        self.asking = self.questions, time.time()
+        self.send(b"H", struct.pack("<Iff", self.questions, x, y) + b"".join(struct.pack("<Iff", *n) for n in near[:6]))
+
+    def slide(self, n, by):
+        """Move layout.sides[n] sideways. Another layout tells what came of it."""
+        self.sliding = time.time()
+        self.send(b"S", struct.pack("<If", n, by))
 
     def find(self, words):
         """Look for words on the page; self.found gets [[Rect]], one list for every time they are there."""
@@ -418,6 +477,8 @@ class Painter:
                     self.measured = number, sizes + [[list(b) for b in struct.iter_unpack("<Iffff", body[20:])]]
                 elif kind == b"b":
                     self.page_bars = [(Rect(*b[:4]), b[4], b[5]) for b in struct.iter_unpack("<ffffff", body)]
+                elif kind == b"o":
+                    self.page_sides = [(Rect(*s[:4]), s[4], s[5]) for s in struct.iter_unpack("<ffffff", body)]
                 elif kind == b"p":
                     n, w, h = struct.unpack_from("<Iii", body)
                     if 0 < w <= 4096 and 0 < h <= 1024 and len(body) == 12 + w * h * 4:
@@ -430,10 +491,14 @@ class Painter:
                     threading.Thread(target=self.answer_font, args=(body,), daemon=True).start()
                 elif kind == b"i":
                     self.want_picture(body)
+                elif kind == b"j":
+                    self.want_again(body)
                 elif kind == b"l":
                     self.laid_out(body)
                 elif kind == b"a":
                     self.movers = struct.unpack("<%dI" % (len(body) // 4), body) if self.motion else ()
+                elif kind == b"q":
+                    self.under = struct.unpack("<IIi", body)
                 elif kind == b"h":
                     self.take_found(body)
         except (ValueError, struct.error, UnicodeError) as exc:
@@ -459,6 +524,13 @@ class Painter:
 
     def laid_out(self, body):
         serial, height, count, marked = struct.unpack_from("<IIII", body)
+        rest = self.rest
+        early = rest and rest[0] == serial
+        if early:
+            self.rest = None
+            if height < self.body:                      # too little to look at
+                self.send(b"L", rest[1])
+                return
         page, zoom = self.pages.get(serial, (None, 0))
         if page is None:
             return
@@ -482,14 +554,22 @@ class Painter:
             name = body[at:end].decode("utf-8", "replace").replace("\1", "\0")
             anchors.setdefault(name, int(struct.unpack_from("<f", body, end + 1)[0]))
             at = end + 5
-        where = dict(struct.iter_unpack("<If", body[at:]))
+        where = {n: (y, w, h) for n, y, w, h in struct.iter_unpack("<Ifff", body[at:])}
         with self.turn:
             self.where = where
             self.turn.notify_all()
         self.epoch += 1
         layout = StyledLayout(page, height, targets, anchors, zoom=zoom)
-        layout.bars = self.page_bars
-        if self.measured and self.measured[0] == serial:
+        layout.bars, layout.sides, layout.serial = self.page_bars, self.page_sides, serial
+        self.sliding = 0.0
+        if early:
+            print("top: %.1f s" % (time.time() - self.sent))
+            layout.whole = False
+            for n in range(0, (self.body - 1) // STRIP + 1):    # what is on the screen, before the rest
+                self.asked[n] = self.epoch
+                self.send(b"T", struct.pack("<iii", n * STRIP, self.scr.w, STRIP))
+            self.send(b"L", rest[1])
+        elif self.measured and self.measured[0] == serial:
             layout.measured = self.measured[1]
         self.layouts.put(layout)
 
@@ -571,7 +651,20 @@ class Painter:
         number = struct.unpack_from("<I", body)[0]
         base, _, src = body[4:].decode("utf-8", "replace").partition("\0")
         with self.turn:
-            self.wanted[number] = (base, src)
+            self.wanted[number] = self.sources[number] = (base, src)
+            self.turn.notify()
+
+    def want_again(self, body):
+        """pagehost let a picture go, or needs it larger."""
+        number, larger = struct.unpack("<II", body)
+        with self.turn:
+            if number not in self.sources:
+                return
+            self.pixels -= self.held.get(number, 0)
+            self.held[number] = 0
+            if larger:
+                self.full.add(number)
+            self.wanted[number] = self.sources[number]
             self.turn.notify()
 
     def next_picture(self):
@@ -582,7 +675,7 @@ class Painter:
             return min(self.wanted) if self.fetched < 6 else None
         best = None
         for n in self.wanted:
-            y = self.where.get(n)
+            y = self.where.get(n, (None,))[0]
             if y is None:                       # backgrounds: no place known, so after the screen
                 distance = self.body
             else:
@@ -603,7 +696,9 @@ class Painter:
                 if not self.alive:
                     return
                 base, src = self.wanted.pop(number)
-                self.fetched += 1
+                self.fetched += number not in self.held
+                self.held.setdefault(number, 0)
+                shown = None if self.where is None or number in self.full else self.where.get(number, (0, 0, 0))[1:]
             try:
                 if src.startswith("data:"):
                     raw = data_url(src)
@@ -623,12 +718,17 @@ class Painter:
                     if len(raw) < 1500000:
                         self.send(b"I", struct.pack("<IIffii", number, 1, 0, 0, 0, 0) + raw.replace(b"\0", b""))
                     continue
-                got = sdl.decode_image(raw, 960, 2000)
-                if got and self.pixels + len(got[4]) <= MAX_PIXELS:
-                    self.pixels += len(got[4])
+                got = sdl.decode_image(raw, 960, 2000, shown if shown and max(shown) >= 1 else None)
+                with self.turn:
+                    fits = got and self.pixels + len(got[4]) <= MAX_PIXELS
+                    if fits:
+                        self.pixels += len(got[4]) - self.held[number]
+                        self.held[number] = len(got[4])
+                if fits:
                     self.send(b"I", struct.pack("<IIffii", number, 0, *got[:4]) + got[4])
-                    if self.motion and raw.startswith(b"GIF8") and self.movie_bytes + len(raw) <= MAX_GIFS:
+                    if self.motion and raw.startswith(b"GIF8") and number not in self.moved and self.movie_bytes + len(raw) <= MAX_GIFS:
                         self.movie_bytes += len(raw)
+                        self.moved.add(number)
                         self.send(b"G", struct.pack("<I", number) + raw)
                         self.fresh_movies.append(number)
             except Exception as exc:            # a missing picture is not worth a dialog

@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.15.0
+
+- The top of a long page shows first, and the rest follows. Measured on a computer, the first look at Wikipedia came after
+  0.04 seconds instead of 0.25
+- A fifth to a quarter less memory for the same pages, measured on a computer. Pictures are kept no larger than they show, and those far away are let go
+- Wide tables, code and rows of pictures scroll sideways: push the right stick to the side, or press left and right on the
+  D-pad to go through their links. A thin bar shows where you are
+- Small embedded pages show in place, such as sign-up forms, tables and notes, if they work without scripts. Others, and
+  those that ask for a password, stay boxes to open
+- The mouse pointer chooses what lies on top: a menu over a link, or a button on a card, and no longer what is hidden behind.
+  Links that stretch over a whole card work anywhere on it
+- Unfinished downloads go on after the browser was closed or the battery ran out, from where they stopped if the website
+  allows it. When you close the browser, it asks whether to keep them
+- Style rules that depend on the size of a box or on a part of the page (`@container`, `@scope`, `cqw`)
+
 ## 0.14.0
 
 - Pages that scripts change follow sooner: only what changed is worked out again. On an R36S, laying out a change

@@ -544,7 +544,17 @@ struct Picture
     std::string made_for;               // color the cached drawing was made with
     std::unique_ptr<Surface> scaled;    // last size used
     std::unique_ptr<Gif> gif;           // if it moves; its frames go into data
+    uint32_t id = 0;
+    bool whole = false;                 // asked for in full size, since it is shown in several: no more shrinking
+    size_t bytes() const { return (data.size() + (svg.empty() && scaled ? scaled->data.size() : 0)) * sizeof(Px); }
 };
+/** Send a picture again: what we had was too small, or is let go because the reader is elsewhere. */
+static void ask_again(const Picture& p, bool larger)
+{
+    std::string m;
+    put<uint32_t>(m, p.id); put<uint32_t>(m, larger);
+    say('j', m);
+}
 
 static std::string attribute(const std::string& tag, const char* name)
 {
@@ -654,10 +664,21 @@ static void draw_svg_words(const std::string& text, Surface& out);
 
 static Surface* picture_at(Picture& p, int w, int h, const std::string& color = "#000000", const std::string& fill = "")
 {
-    if(w < 1 || h < 1 || size_t(w) * size_t(h) > 6u << 20) return nullptr;
     std::string key = color + fill;
     if(p.scaled && p.scaled->w == w && p.scaled->h == h && (p.svg.empty() || p.made_for == key)) return p.scaled.get();
-    if(p.svg.empty() && p.data.empty()) return nullptr;
+    if(p.svg.empty() && p.data.empty())
+    {
+        if(!p.scaled) return nullptr;
+        p.bw = p.scaled->w; p.bh = p.scaled->h;     // only the size last shown was kept
+        p.data = std::move(p.scaled->data);
+        p.scaled.reset();
+    }
+    if(p.id && p.svg.empty() && !p.gif && !p.whole && ((float(w) > float(p.bw) * 1.15f && float(p.bw) < p.w) || (float(h) > float(p.bh) * 1.15f && float(p.bh) < p.h)))
+    {
+        p.whole = true;
+        ask_again(p, true);
+    }
+    if(w < 1 || h < 1 || size_t(w) * size_t(h) > 6u << 20) return nullptr;
     p.scaled.reset(new Surface(w, h));
     p.made_for = key;
     Surface& out = *p.scaled;
@@ -702,6 +723,7 @@ static Surface* picture_at(Picture& p, int w, int h, const std::string& color = 
     };
     for(int y = 0; y < p.bh; y++) resample(&p.data[size_t(y) * size_t(p.bw)], p.bw, 1, &mid[size_t(y) * size_t(w)], w, 1);
     for(int x = 0; x < w; x++) resample(&mid[size_t(x)], p.bh, w, &out.data[size_t(x)], h, w);
+    if(p.id && !p.gif && !p.whole && w <= p.bw && h <= p.bh) std::vector<Px>().swap(p.data);
     return &out;
 }
 
@@ -832,6 +854,38 @@ public:
         html_tag::parse_attributes();
         if(const char* v = get_attr("width")) map_to_dimension_property(lh::_width_, v);
         if(const char* v = get_attr("height")) map_to_dimension_property(lh::_height_, v);
+    }
+    void compute_styles(bool recursive) override
+    {
+        html_tag::compute_styles(recursive);
+        // The whole embedded page shows, without a scroll bar of its own.
+        if(is_full()) css().set_height(lh::css_length::predef_value()), css().set_min_height(lh::css_length(0, lh::css_units_px)), css().set_max_height(lh::css_length::predef_value());
+    }
+    /// It shows the embedded page itself, not a box to open it.
+    bool is_full() const
+    {
+        return get_attr("data-full") && css().get_position() != lh::element_position_absolute && css().get_position() != lh::element_position_fixed;
+    }
+};
+/// What frames.py makes of an embedded page: <object data-in=NUMBER><x-html><x-body>.
+class Inside : public lh::html_tag
+{
+public:
+    using lh::html_tag::html_tag;
+    void set_attr(const char* name, const char* value) override
+    {
+        html_tag::set_attr(name, value);
+        if(!strcmp(name, "data-in")) set_inside(max(1, atoi(value)));
+    }
+};
+class InsideRoot : public lh::html_tag
+{
+public:
+    using lh::html_tag::html_tag;
+    void set_tagName(const char* tag) override
+    {
+        html_tag::set_tagName(tag + 2);
+        if(!strcmp(tag, "x-html")) set_pseudo_class(lh::_root_, true);
     }
 };
 
@@ -1139,6 +1193,7 @@ class Container : public lh::document_container
         if(it != image_ids.end()) return lh::uint_ptr(it->second);
         pictures.emplace_back(new Picture);
         int id = image_ids[key] = int(pictures.size());
+        pictures.back()->id = uint32_t(id);
         std::string m;
         put<uint32_t>(m, uint32_t(id));
         say('i', m + key);
@@ -1172,7 +1227,7 @@ class Container : public lh::document_container
                 if(v < 0 || v >= h) v = ((v % h) + h) % h;
                 return s->row(v)[u];
             });
-        else if(p.bw)       // enormous: sample what is needed
+        else if(!p.data.empty())    // enormous: sample what is needed
             fill(area, c, [&p, ox, oy, w, h](int x, int y) {
                 int64_t u = ((x - ox) % w + w) % w, v = ((y - oy) % h + h) % h;
                 return p.data[size_t(v * p.bh / h) * size_t(p.bw) + size_t(u * p.bw / w)];
@@ -1677,9 +1732,12 @@ class Container : public lh::document_container
         v.width = view_w;
         v.height = view_h;
     }
-    lh::element::ptr create_element(const char* tag, const lh::string_map&, const std::shared_ptr<lh::document>& d) override
+    lh::element::ptr create_element(const char* tag, const lh::string_map& attrs, const std::shared_ptr<lh::document>& d) override
     {
-        return strcmp(tag, "x-frame") ? nullptr : std::make_shared<Frame>(d);
+        if(!strcmp(tag, "x-frame")) return std::make_shared<Frame>(d);
+        if(!strcmp(tag, "x-html") || !strcmp(tag, "x-body")) return std::make_shared<InsideRoot>(d);
+        if(!strcmp(tag, "object") && attrs.count("data-in")) return std::make_shared<Inside>(d);
+        return nullptr;
     }
     void get_media_features(lh::media_features& m) const override
     {
@@ -1710,6 +1768,14 @@ struct Bar                              // a header that stays when the page scr
     float top, end;                     // where it stops on the screen, and where on the page it has to stay behind
 };
 static std::vector<Bar> bars;
+struct Side                             // a part of the page that scrolls sideways
+{
+    std::weak_ptr<lh::render_item> item;
+    lh::position box;                   // what is seen of it
+    std::string name;                   // finds it again when the page is built anew
+};
+static std::vector<Side> sides;
+static std::map<std::string, float> slid;       // how far the reader moved them
 static double layout_ms;                // how long the last layout took
 
 static double now_ms()
@@ -1762,7 +1828,7 @@ struct Rects
 {
     std::string out;
     std::string marks;
-    std::string places;                 // where pictures are: number, y
+    std::string places;                 // where pictures are: number, y, and how large they are shown
     uint32_t count = 0, marked = 0;
     std::set<int> placed;
     void rect(std::string& s, const lh::position& p) const
@@ -1812,6 +1878,13 @@ struct Rects
                 Mover m{el, {}};
                 if(reach_of(el, m.box) && cut(m.box, clip) && m.box.width.value() * m.box.height.value() * box.zoom * box.zoom < 40000) movers.push_back(m);
             }
+            for(auto& weak : el->renders())
+            {
+                auto r = weak.lock();
+                if(!r || !r->can_scroll_horizontally() || sides.size() >= 60) continue;
+                Side s{r, r->get_placement(), {}};
+                if((r->get_max_h_scroll() - r->get_min_h_scroll()).value() > 6 && cut(s.box, clip) && s.box.width.value() > 50 && s.box.height.value() > 14) sides.push_back(s);
+            }
             if(!strcmp(el->get_tagName(), "img"))
             {
                 const char* src = el->get_attr("src");
@@ -1820,10 +1893,13 @@ struct Rects
                 if(it != box.image_ids.end() && cut(seen, clip) && spots[it->second].size() < 20) spots[it->second].push_back(seen);
                 if(it != box.image_ids.end() && placed.insert(it->second).second)
                 {
-                    put<uint32_t>(places, uint32_t(it->second)); put<float>(places, el->get_placement().y.value() * box.zoom);
+                    const lh::position p = el->get_placement();
+                    put<uint32_t>(places, uint32_t(it->second)); put<float>(places, p.y.value() * box.zoom);
+                    put<float>(places, p.width.value() * box.zoom); put<float>(places, p.height.value() * box.zoom);
                 }
             }
-            if(t && count < 5000)
+            const Frame* frame = t ? dynamic_cast<const Frame*>(el.get()) : nullptr;
+            if(t && count < 5000 && !(frame && frame->is_full()))
             {
                 std::vector<lh::position> l;
                 boxes(el, l);
@@ -2062,9 +2138,13 @@ static void lay_out()
         box.view_w = w;
         doc->media_changed();
     }
-    bool opened = false;
-    if(doc->root()) open_up(doc->root(), opened);
-    if(opened) doc->render(box.view_w);
+    for(int turn = 0; turn < 3; turn++)     // again if @container changed something meanwhile
+    {
+        bool opened = false;
+        if(doc->root()) open_up(doc->root(), opened);
+        if(!opened) break;
+        doc->render(box.view_w);
+    }
     laid_width = box.view_w;
     page_w = box.view_w;
     page_h = doc->height().value();
@@ -2073,17 +2153,49 @@ static void lay_out()
     if(doc->root()) find_flows(doc->root());
     layout_ms = now_ms() - began;
 }
-static void report()
+/** Finds everything that is told about the page. */
+static void look_over(Rects& r)
 {
     fields.clear();
     spots.clear();
     movers.clear();
-    Rects r;
+    sides.clear();
     lh::position all;
     all.x = all.y = 0;
     all.width = page_w;
     all.height = page_h;
     if(doc->root()) r.walk(doc->root(), all, 0);
+    std::map<std::string, int> seen;
+    for(auto& s : sides)
+        if(auto item = s.item.lock())
+        {
+            auto el = item->src_el();
+            const char *id = el->get_attr("id"), *cls = el->get_attr("class");
+            s.name = std::string(el->get_tagName()) + '#' + (id ? id : "") + '.' + (cls ? cls : "");
+            s.name += ' ' + std::to_string(seen[s.name]++);
+        }
+}
+/** Parts the reader moved are moved again after a script changed the page. True if any was. */
+static bool slide_again()
+{
+    bool any = false;
+    if(!slid.empty())
+        for(auto& s : sides)
+        {
+            auto it = slid.find(s.name);
+            auto item = s.item.lock();
+            if(it == slid.end() || !item) continue;
+            float by = it->second - item->get_scroll_left().value();
+            if(fabsf(by) > 0.5f && item->h_scroll(by).value() != 0) any = true;
+        }
+    if(any) doc->root_render()->calc_bounds();
+    return any;
+}
+static void report()
+{
+    Rects r;
+    look_over(r);
+    if(slide_again()) r = Rects(), look_over(r);
     std::string m;
     put<uint32_t>(m, load_serial);
     put<float>(m, box.zoom); put<float>(m, box.view_w); put<float>(m, box.view_h); put<float>(m, page_h);
@@ -2098,6 +2210,15 @@ static void report()
         put<float>(m, b.top * box.zoom); put<float>(m, b.end * box.zoom);
     }
     say('b', m);
+    m.clear();
+    for(auto& s : sides)
+        if(auto item = s.item.lock())
+        {
+            r.rect(m, s.box);
+            put<float>(m, (item->get_scroll_left() - item->get_min_h_scroll()).value() * box.zoom);
+            put<float>(m, (item->get_max_h_scroll() - item->get_min_h_scroll()).value() * box.zoom);
+        }
+    say('o', m);
     m.clear();
     put<uint32_t>(m, load_serial);
     put<uint32_t>(m, uint32_t(min(ceilf(page_h * box.zoom), 400000.f)));
@@ -2145,6 +2266,7 @@ static void open_page(const std::string& body, const std::string& master)
     if(tell) say('d', "opened");
     opened_as = as;
     typed_in = false;
+    if(box.base != base) slid.clear();
     box.base = base;
     box.zoom = zoom;
     box.view_w = width / zoom;
@@ -2180,6 +2302,9 @@ static bool take_picture(const std::string& body)
         return moves;
     }
     if(bw < 1 || bh < 1 || bw > 8192 || bh > 8192 || body.size() - r.i != size_t(bw) * size_t(bh) * 4) return false;
+    if(p.gif) return false;             // sent again just when it began to move
+    moves = moves && (p.w != w || p.h != h);
+    p.scaled.reset();
     p.w = w; p.h = h; p.bw = bw; p.bh = bh;
     p.data.resize(size_t(bw) * size_t(bh));
     memcpy(p.data.data(), body.data() + r.i, p.data.size() * 4);
@@ -2229,6 +2354,33 @@ static Surface& paint_part(int x, int y, int w, int h)
     doc->draw(0, 0, 0, &clip);
     return *box.layers[0];
 }
+/** Lets go of pictures far from what the reader sees, if there are many. They come back when that changes. */
+static void spare_pictures(int y)
+{
+    constexpr size_t MOST = 24u << 20, ENOUGH = 18u << 20;
+    size_t all = 0;
+    for(auto& p : box.pictures) all += p->bytes();
+    if(all < MOST) return;
+    std::vector<std::pair<float, Picture*>> far;
+    const float at = float(y) / box.zoom;
+    for(auto& p : box.pictures)
+    {
+        auto it = spots.find(int(p->id));
+        if(p->gif || !p->svg.empty() || !p->bytes() || it == spots.end() || it->second.empty()) continue;
+        float away = 1e9f;
+        for(auto& s : it->second) away = min(away, max(max(s.y.value() - at, at - s.bottom().value()), 0.f));
+        if(away > box.view_h * 4) far.emplace_back(away, p.get());
+    }
+    std::sort(far.begin(), far.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for(auto& f : far)
+    {
+        if(all < ENOUGH) break;
+        all -= f.second->bytes();
+        std::vector<Px>().swap(f.second->data);
+        f.second->scaled.reset();
+        ask_again(*f.second, false);
+    }
+}
 static void paint(const std::string& body)
 {
     Reader r{body};
@@ -2238,6 +2390,7 @@ static void paint(const std::string& body)
     std::string head;
     put<int32_t>(head, y); put<int32_t>(head, w); put<int32_t>(head, h);
     say('t', head, s.data.data(), s.data.size() * 4);
+    spare_pictures(y);
 }
 /** What is behind everything: the color of the page itself. */
 static Px backdrop()
@@ -2279,7 +2432,7 @@ static void take_gif(const std::string& body)
     if(id < 1 || id > box.pictures.size()) return;
     Picture& p = *box.pictures[id - 1];
     std::unique_ptr<Gif> g(new Gif);
-    if(!p.svg.empty() || p.data.empty() || !g->open(r.rest())) return;
+    if(!p.svg.empty() || !p.bytes() || !g->open(r.rest())) return;
     p.bw = g->w; p.bh = g->h;
     p.data.assign(size_t(p.bw) * size_t(p.bh), 0);
     g->next(p.data);
@@ -2337,6 +2490,79 @@ static void play(const std::string& body)
     put<int32_t>(out, wait);
     put<uint32_t>(out, uint32_t(areas.size()));
     say('f', out + parts);
+}
+/** Move a part of the page sideways. */
+static void slide(const std::string& body)
+{
+    Reader r{body};
+    const uint32_t n = r.get<uint32_t>();
+    const float by = r.get<float>();
+    if(doc && n < sides.size() && by > -1e5f && by < 1e5f)
+        if(auto item = sides[n].item.lock())
+        {
+            item->h_scroll(by / box.zoom);
+            slid[sides[n].name] = item->get_scroll_left().value();
+            doc->root_render()->calc_bounds();
+        }
+    if(doc) report();
+}
+/** Does this box show anything that could lie on top of something else? */
+static bool shows(const std::shared_ptr<lh::render_item>& item)
+{
+    const auto el = item->src_el();
+    if(el->is_root() || el->is_body()) return false;                // behind everything
+    for(auto up = el; up; up = up->parent())
+        if(up->css().get_opacity() < 0.02f) return false;
+    if(el->is_text()) return !el->is_white_space();
+    if(el->is_replaced()) return true;
+    const auto& css = el->css();
+    if(css.get_bg().m_color.alpha > 12 || !css.get_bg().m_image.empty()) return true;
+    const auto& b = css.get_borders();
+    for(const lh::css_border* side : {&b.left, &b.right, &b.top, &b.bottom})
+        if(draws(side->style) && side->width.val() > 0 && side->color.alpha > 12) return true;
+    return false;
+}
+/** What the pointer is on: a question's number, its place, and links near it, the nearest first, each with its nearest point.
+    What lies on top counts, by z-index and all. Boxes that show nothing do not hide what is behind them. */
+static void under_pointer(const std::string& body)
+{
+    Reader r{body};
+    const uint32_t question = r.get<uint32_t>();
+    int found = -1;
+    std::map<const lh::element*, int> numbers;
+    for(auto& f : fields) numbers[f.second.get()] = f.first;
+    auto target = [&](lh::element::ptr el) {
+        for(; el; el = el->parent())
+        {
+            auto it = numbers.find(el.get());
+            if(it != numbers.end()) return it->second;
+        }
+        return -1;
+    };
+    auto top = [&](float x, float y) {
+        const lh::pixel_t px(x / box.zoom), py(y / box.zoom);
+        return doc->root_render()->get_element_by_point(px, py, px, py, px, py, [&](const std::shared_ptr<lh::render_item>& item) {
+            return target(item->src_el()) >= 0 || shows(item); });
+    };
+    if(doc && doc->root_render())
+    {
+        const float x = r.get<float>(), y = r.get<float>();
+        found = target(top(x, y));
+        for(int left = 6; found < 0 && left && r.i + 12 <= body.size(); left--)
+        {
+            const int n = int(r.get<uint32_t>());
+            const float nx = r.get<float>(), ny = r.get<float>();
+            auto it = fields.find(n);
+            if(it == fields.end()) continue;
+            const auto on_top = top(nx, ny);
+            bool free = !on_top || target(on_top) == n;
+            for(auto up = it->second; up && !free; up = up->parent()) free = up == on_top;     // only what it stands on
+            if(free) found = n;
+        }
+    }
+    std::string m;
+    put<uint32_t>(m, load_serial); put<uint32_t>(m, question); put<int32_t>(m, found);
+    say('q', m);
 }
 /** The user filled in a field. */
 static void set_field(const std::string& body)
@@ -2426,7 +2652,10 @@ int main(int argc, char** argv)
         "progress,meter{display:inline-block;width:160px;height:8px;border-radius:4px;vertical-align:middle;overflow:hidden;font-size:0}"
         "input[type=range]{width:130px;height:16px;border:0;padding:0;margin:2px;color:transparent;vertical-align:middle}"
         "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}"
-        "iframe[data-t]{display:inline-block;width:300px;height:150px;overflow:hidden;box-sizing:border-box;max-width:100%;vertical-align:bottom;text-indent:0}canvas[data-drawn]{display:inline-block}";
+        "iframe[data-t]{display:inline-block;width:300px;height:150px;overflow:hidden;box-sizing:border-box;max-width:100%;vertical-align:bottom;text-indent:0}canvas[data-drawn]{display:inline-block}"
+        "iframe[data-full]{width:100%}"
+        "object[data-in]{display:block;color:#000;font:16px/normal serif;letter-spacing:normal;word-spacing:normal;text-align:start;text-transform:none;"
+        "white-space:normal;direction:ltr;list-style:disc outside;visibility:visible;-webkit-text-fill-color:currentcolor;text-shadow:none}";
     bool stale = false, moved = false, restyle = false;
     double first = 0, last = 0;         // when pictures came since the last layout
     for(;;)
@@ -2476,6 +2705,8 @@ int main(int argc, char** argv)
         case 'N': play(body); break;
         case 'V': set_field(body); break;
         case 'F': find_words(body); break;
+        case 'S': slide(body); break;
+        case 'H': under_pointer(body); break;
         default: break;
         }
     }

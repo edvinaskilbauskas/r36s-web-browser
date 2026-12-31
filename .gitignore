@@ -13,6 +13,8 @@
 /app/cache/
 /app/history.json
 /app/history.json.tmp
+/app/downloads.json
+/app/downloads.json.tmp
 /app/open.json
 /app/open.json.tmp
 /app/logins.json

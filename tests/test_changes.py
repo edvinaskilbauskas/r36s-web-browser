@@ -166,7 +166,22 @@ def sheet(r):
                 ["flex", "block", "inline-block", "none", "grid", "inline"]), "--c:" + r.choice(COLORS), "color:var(--c)", "float:left",
             "position:relative;left:9px", "width:50%", "text-transform:uppercase", "overflow:hidden;height:40px", "overflow:hidden;height:%dpx" % r.randint(230, 500),
             "overflow:auto;height:60px", "position:fixed;bottom:0;width:100%", "position:absolute;top:%dpx" % r.randint(0, 90)])))
+    out += containers(random.Random(len(out[-1]) * 1000 + len(out)))
     return "\n".join(out)
+
+
+def containers(r):
+    """Now and then some boxes have rules about their width, and what is in them depends on it."""
+    out = []
+    if r.random() < 0.35:
+        for c in r.sample(CLASSES[:6], r.choice([1, 2])):
+            wide = r.randint(4, 30) * 10
+            out.append(".%s{container:%s/inline-size;width:%dpx;min-width:%dpx;max-width:%dpx}" % (c, r.choice(["one", "two"]), wide, wide, wide))
+        for _ in range(r.randint(1, 5)):
+            out.append("@container %s(width%s%dpx){%s{%s}}" % (r.choice(["", "", "one ", "not "]), r.choice(["<", ">="]), r.randint(4, 30) * 10, compound(r), r.choice([
+                "color:" + r.choice(COLORS), "padding:%dpx" % r.randint(0, 9), "display:none", "display:flex", "width:50cqw", "height:5cqi", "--c:" + r.choice(COLORS),
+                "font-size:%d%%" % r.choice([80, 120])])))
+    return out
 
 
 def change(r, body):
