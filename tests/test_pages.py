@@ -511,8 +511,11 @@ def stumble(app, base):
 
     class Job:
         active, state, name, total, got = True, "running", "x.zip", 9, 1
+
+        def saved(self):            # written down every ten seconds, which a slow machine gets to see
+            return {}
     app.collect, app.downloads.all = collect, [Job()]
-    app.questions, app.stumbled = [], 0
+    app.questions, app.stumbled, app.downloads.noted = [], 0, 0
     began = time.time()
     try:
         app.browse()

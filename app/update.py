@@ -200,9 +200,10 @@ def settle_name():
             if not os.path.exists(old) or b"webbrowser" not in _read(old):
                 continue
             if not os.path.exists(new):
+                # The note first: cut off after the launcher, the next start would drop the old one too early.
+                _write(note, _started().encode("ascii"))
                 _write(new, _read(old))
                 os.chmod(new, os.stat(old).st_mode & 0o777)
-                _write(note, _started().encode("ascii"))
                 fresh = True
             elif os.path.basename(os.environ.get("BROWSER_LAUNCHER", "")) == LAUNCHER and \
                     (not os.path.exists(note) or _read(note).decode("ascii", "replace") != _started()):
