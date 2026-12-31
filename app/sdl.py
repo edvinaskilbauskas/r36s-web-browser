@@ -114,6 +114,7 @@ PauseAudio = _sig(sdl, "SDL_PauseAudioDevice", None, U32, I)
 QueueAudio = _sig(sdl, "SDL_QueueAudio", I, U32, C.c_char_p, U32)
 QueuedAudio = _sig(sdl, "SDL_GetQueuedAudioSize", U32, U32)
 ClearAudio = _sig(sdl, "SDL_ClearQueuedAudio", None, U32)
+MixAudio = _sig(sdl, "SDL_MixAudioFormat", None, C.c_char_p, C.c_char_p, C.c_uint16, U32, I)
 CloseAudio = _sig(sdl, "SDL_CloseAudioDevice", None, U32)
 if img:
     LoadImage = _sig(img, "IMG_Load_RW", C.POINTER(Surface), P, I)
@@ -136,6 +137,13 @@ ICONS = {n: chr(0xe000 + i) for i, n in enumerate("""
     circle-arrow-up right-from-bracket chevron-left chevron-right""".split())}
 CJK = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+
+
+def quieter(data, volume):
+    """16 bit sound at a volume from 0 to 1."""
+    out = C.create_string_buffer(len(data))
+    MixAudio(out, data, 0x8010, len(data), int(128 * volume))
+    return out.raw
 
 
 def open_audio(rate):

@@ -17,6 +17,7 @@ import { WRITTEN, touch, speedUpStyles, speedUpParser, speedUpClasses, speedUpDo
 import { addCanvas, contextOf } from './canvas.js';
 import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
+import { EVENTS, addMedia } from './media.js';
 import { addNewer, knownProperty, nameThings } from './newer.js';
 
 const host = globalThis.__host;
@@ -163,6 +164,14 @@ function local(url, script) {
     const text = decodeURIComponent(m[2].replace(/%(?![0-9a-f]{2})/gi, '%25'));
     return { type: m[1].replace(/;\s*base64\s*$/i, '') || 'text/plain', body: /;\s*base64\s*$/i.test(m[1]) ? utf8.decode(Uint8Array.from(G.atob(text), c => c.charCodeAt(0))) : text };
   } catch { return null; }
+}
+/** The bytes behind such an address, as base64. */
+function bytesOf(url) {
+  const b = blobs.get(String(url).split('#')[0]);
+  if (b) try { return btoa(binary(b._bytes())); } catch { return null; }
+  const m = /^data:([^,]*),([^#]*)/i.exec(url);
+  if (!m) return null;
+  try { const text = decodeURIComponent(m[2].replace(/%(?![0-9a-f]{2})/gi, '%25')); return /;\s*base64\s*$/i.test(m[1]) ? btoa(G.atob(text)) : btoa(binary(utf8.encode(text))); } catch { return null; }
 }
 class File extends Blob { constructor(p, name, o = {}) { super(p, o); this.name = String(name); this.lastModified = o.lastModified ?? Date.now(); this.webkitRelativePath = ''; } }
 /** A file from the card. Its contents only come along when it is small; engine.py has them in any case. */
@@ -849,7 +858,8 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   const image = proto('HTMLImageElement');
   define(image, 'complete', { get: () => true }); define(image, 'naturalWidth', { get: () => 64 }); define(image, 'naturalHeight', { get: () => 64 });
   method(image, 'decode', () => Promise.resolve());
-  for (const n of ['video', 'audio']) { const p = only(n); for (const k of ['textTracks', 'audioTracks', 'videoTracks']) { const none = { length: 0, addEventListener() {}, removeEventListener() {}, getTrackById: () => null, [Symbol.iterator]: () => [][Symbol.iterator]() }; define(p, k, { get: () => none }); } method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
+  media = addMedia(G, { only, define, method, send, later: G_setTimeout, fire, absolute, clock, bytesOf, used: () => used > 0, changed: e => { if (e.hasAttribute('controls')) { touch(e); dirty = true; } } });
+  for (const n of ['video', 'audio']) { const p = only(n); for (const k of ['textTracks', 'audioTracks', 'videoTracks']) { const none = { length: 0, addEventListener() {}, removeEventListener() {}, getTrackById: () => null, [Symbol.iterator]: () => [][Symbol.iterator]() }; define(p, k, { get: () => none }); } if (n === 'audio') continue; method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
 
   const raw = ET.dispatchEvent;
   method(ET, 'dispatchEvent', function (ev) {
@@ -858,7 +868,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
     if (this.nodeType && ev.bubbles && !ev.cancelBubble) listeners.dispatch(ev.type, ev);
     return ev.defaultPrevented ? false : result;
   });
-  for (const t of 'click dblclick mousedown mouseup mouseover mouseout mouseenter mouseleave mousemove pointerdown pointerup touchstart touchend keydown keyup keypress input change submit reset focus blur load error scroll wheel toggle beforetoggle command cancel close animationend transitionend readystatechange'.split(' '))
+  for (const t of 'click dblclick mousedown mouseup mouseover mouseout mouseenter mouseleave mousemove pointerdown pointerup touchstart touchend keydown keyup keypress input change submit reset focus blur load error scroll wheel toggle beforetoggle command cancel close animationend transitionend readystatechange'.split(' ').concat(EVENTS))
     define(N, 'on' + t, { get() { return handlers.get(this)?.set.get(t) ?? null; }, set(f) { bindHandler(this, t).set.set(t, typeof f === 'function' ? f : null); if (t === 'click' && f) { clickable.add(this); if (this.nodeType === 1) touch(this); dirty = true; } } });
 
   // Elements that listen for clicks can be focused with the d-pad.
@@ -899,6 +909,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
     } else if (!loaded) D.body.insertAdjacentHTML('beforeend', html);
   };
 }
+let media = null;
 let active = null, ready = 'loading';
 
 // onclick="..." and element.onclick = f. One real listener per node and event
@@ -940,6 +951,7 @@ function activate(node) {
   const box = node.localName === 'input' && (type === 'checkbox' || type === 'radio');
   const before = box && node.checked;
   if (box) node.checked = type === 'radio' ? true : !before;
+  if (node.localName === 'audio') { media.press(node); return; }
   if (!clickEvent(node)) { if (box) node.checked = before; return; }
   if (box) { fire(node, 'input'); fire(node, 'change'); return; }
   if (isFile(node)) {
@@ -1071,6 +1083,7 @@ function serialize() {
     if (type === 11) { eachChild(node, inside); return; }
     if (type !== 1) return;
     const name = node.localName;
+    if (name === 'audio' && node.hasAttribute('controls')) { odd++; out.push(`<button type="button" data-jsid="${idOf(node)}">${escapeText(media.label(node))}</button>`); return; }
     if (!goodName(name)) return;
     const kept = node[WRITTEN];
     if (kept) { out.push(kept[0]); size += kept[0].length; stored += kept[2]; for (const id of kept[1]) { seen.add(id); inOrder.push(id); } return; }
@@ -1194,7 +1207,7 @@ function install(o) {
     CSS: { supports: () => true, escape: s => String(s).replace(/[^\w-]/g, c => '\\' + c) },
     Image: function (w, h) { const e = document.createElement('img'); if (w) e.width = w; if (h) e.height = h; return e; },
     Option: function (t = '', v, _, s) { const e = document.createElement('option'); e.textContent = t; if (v !== undefined) e.setAttribute('value', v); if (s) e.setAttribute('selected', ''); return e; },
-    Audio: function () { return document.createElement('audio'); },
+    Audio: function (src) { const e = document.createElement('audio'); e.setAttribute('preload', 'auto'); if (src !== undefined) e.src = src; return e; },
   });
   const perf = G.performance || {}; const zero = clock();
   G.performance = { now: () => perf.now ? perf.now() : clock() - zero, timeOrigin: zero, mark() {}, measure() {}, getEntriesByType: () => [], getEntriesByName: () => [], getEntries: () => [], clearMarks() {}, clearMeasures() {}, timing: Object.assign({ toJSON() { return { ...this }; } }, ...'navigationStart fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart requestStart responseStart responseEnd domLoading domInteractive domContentLoadedEventStart domContentLoadedEventEnd domComplete loadEventStart loadEventEnd unloadEventStart unloadEventEnd redirectStart redirectEnd'.split(' ').map((k, i) => ({ [k]: zero + (i > 7 && i < 17 ? 1 : 0) }))), navigation: { type: 0 } };
@@ -1297,13 +1310,17 @@ function begin(o) {
   if (b) base = absolute(b.getAttribute('href')) || base;
   new G.MutationObserver(records => {
     dirty = true;
+    for (const r of records) if (r.type === 'attributes' && r.attributeName === 'src' && r.target.localName === 'audio') media.look(r.target);
     for (const r of records) for (const n of r.addedNodes || []) {
       grown = true;
       if (n.nodeType !== 1 && n.nodeType !== 11) continue;
       for (const s of isScript(n) ? [n] : n.querySelectorAll ? n.querySelectorAll('script') : []) if (created.has(s) && s.isConnected) runScript(s, false);
+      const sound = n.localName === 'source' ? n.parentNode : n;
+      if (sound && sound.localName === 'audio') media.look(sound); else if (n.querySelectorAll) for (const a of n.querySelectorAll('audio')) media.look(a);
       if (n.localName === 'link' && loaded_link(n)) G_setTimeout(() => fire(n, 'load', { bubbles: false }), 0);
     }
   }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  for (const a of document.querySelectorAll('audio')) media.look(a);
   const all = [...document.querySelectorAll('script')], now = [], later = [];
   for (const s of all) {
     if (s.getAttribute('type') === 'importmap') { try { Object.assign(imports, parse(s.textContent).imports); } catch {} continue; }
@@ -1481,6 +1498,7 @@ function handle(m) {
   if (m.id && waiting.has(m.id)) { const f = waiting.get(m.id); waiting.delete(m.id); guard(f, null, m); return; }
   if (m.t === 'load') begin(m);
   else if (m.t === 'line') { const line = lines.get(m.n); if (line) line._hear(m); }
+  else if (m.t === 'sound') media.hear(m);
   else if (m.t === 'took') reading = m.ms;
   else if (m.t === 'boxes') measured(m);
   else if (m.t === 'scroll') scrolled(m.y);

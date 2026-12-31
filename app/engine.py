@@ -24,6 +24,7 @@ import urllib.parse
 import cache
 import net
 import sockets
+import sound
 from page import Page, clean_url
 
 JS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "js")
@@ -117,6 +118,7 @@ class Engine:
         self.finished = 0
         self.build = build()
         self.lines = {}                 # number -> open WebSocket or EventSource
+        self.sounds = sound.Sounds(self)
         self.keys = set()               # names of scripts it may send back compiled
         self.jobs = queue.Queue()       # requests of the page
         self.letters = queue.Queue()    # messages to it; on their own, so a click never waits for a download
@@ -170,6 +172,7 @@ class Engine:
         self.alive = False
         for line in list(self.lines.values()):
             line.close()
+        self.sounds.stop()
         try:
             self.proc.kill()
         except OSError:
@@ -312,6 +315,9 @@ class Engine:
                 line.send(m)
             elif line and m.get("do") == "close":
                 line.close(m)
+        elif kind == "sound":
+            data = m.get("data")
+            self.sounds.receive(m, self.playable, None if data is None else base64.b64decode(str(data)))
         elif kind == "scroll":
             self.events.put((kind, float(m["y"])))
         elif kind in ("nav", "back"):
@@ -344,6 +350,10 @@ class Engine:
         if url.startswith("http:") and self.url.startswith("https:"):
             raise net.FetchError("blocked: insecure request from a secure page")
         return url
+
+    def playable(self, url):
+        """The address of a sound, checked. Like other browsers: http from a secure page becomes https."""
+        return self.check("https:" + url[5:] if url.startswith("http:") and self.url.startswith("https:") else url)
 
     def script(self, m):
         url = self.check(m["url"])
@@ -523,4 +533,4 @@ def available():
 def wanted(html):
     """Is there anything to run?"""
     low = html.lower()
-    return "<script" in low or " onclick=" in low or " onsubmit=" in low
+    return "<script" in low or "<audio" in low or " onclick=" in low or " onsubmit=" in low

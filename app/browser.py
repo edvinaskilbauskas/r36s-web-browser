@@ -1508,6 +1508,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             elif kind == "choose":
                 if time.time() - self.acted < 8:
                     self.choosing = (eng, m)    # see wanted_files
+            elif kind == "player":
+                self.unheard = eng              # see get_player
             elif kind == "dialog":
                 self.script_dialog(eng, m)
             elif kind == "loaded":
@@ -2723,6 +2725,28 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.past.visit("https://www.youtube.com/watch?v=" + number, film.title)
             self.watch(film.url, "https://www.youtube.com/", film)
 
+    def get_ffmpeg(self, why):
+        if not video.ffmpeg():
+            state = [None, why]
+            self.busy("Getting the video and music player",
+                      lambda cancelled: video.install(lambda text: state.__setitem__(1, text), cancelled), lambda: state)
+
+    unheard = None              # the engine whose page wants to play a sound, while there is no ffmpeg
+
+    def get_player(self):
+        eng, self.unheard = self.unheard, None
+        if eng is not self.engine:
+            return
+        try:
+            self.get_ffmpeg("Needed once, to play music")
+        except net.Cancelled:
+            pass
+        except Exception as exc:                # the network, the card, their server
+            print("no player:", type(exc).__name__, exc)
+            self.message("Music needs ffmpeg", str(exc) if isinstance(exc, video.CannotInstall) else net.explain(exc))
+        if not video.ffmpeg():
+            eng.sounds.refused()
+
     def watch(self, url, referer=None, film=None):
         """Play a video, full screen. Gets ffmpeg first, if the console has none."""
         referer = referer or (self.view.url if self.view else "")
@@ -2730,10 +2754,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.message("Could not play the video", "A website may not reach into your home network.")
             return
         try:
-            if not video.ffmpeg():
-                state = [None, "Needed once, to play videos"]
-                self.busy("Getting the video player",
-                          lambda cancelled: video.install(lambda text: state.__setitem__(1, text), cancelled), lambda: state)
+            if self.engine:
+                self.engine.sounds.hush()
+            self.get_ffmpeg("Needed once, to play videos")
             video.Player(self, url, referer, film).run()
         except net.Cancelled:
             pass
@@ -4273,6 +4296,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.past.save()
                 self.note_open()
                 self.logins.save()
+            if self.unheard:
+                self.get_player()
+                dirty = True
             if self.choosing:
                 self.wanted_files()
                 dirty = True
