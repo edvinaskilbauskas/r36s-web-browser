@@ -167,7 +167,8 @@ def main():
     stage()
     check("staging leaves the running app alone", version() == "1.0.0" and not os.path.exists(os.path.join(APP, "new.txt")))
     # Until it has shown a page: stopped before that, it would count as not starting.
-    code, log = start(lambda: version() == "2.0.0" and not os.path.exists(waiting) and not os.path.exists(previous))
+    code, log = start(lambda: version() == "2.0.0" and not os.path.exists(waiting) and not os.path.exists(previous)
+                      and os.path.exists(os.path.join(CARD, "ports", "EddieKBrowser.sh")))      # it gets its new name right after
     check("update is put in place at the start", version() == "2.0.0" and os.path.exists(os.path.join(APP, "new.txt")), log)
     check("launcher is updated, a removed one stays away", "2.0.0" in read("ports", "Web Browser.sh")
           and "2.0.0" in read("ports", "EddieKBrowser.sh")

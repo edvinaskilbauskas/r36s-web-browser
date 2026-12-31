@@ -245,7 +245,10 @@ class Engine:
             except Exception as exc:            # malformed on purpose, perhaps
                 print("js: bad message:", type(exc).__name__, exc)
         wanted = not self.alive
-        self.proc.kill()
+        try:
+            self.proc.kill()
+        except OSError:             # it ended by itself just now
+            pass
         code = self.proc.wait()
         if not wanted:                          # crashed, out of memory, or locked out
             print("js: engine stopped by itself, exit status", code)
