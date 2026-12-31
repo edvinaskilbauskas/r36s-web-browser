@@ -181,7 +181,7 @@ FRAMES = [(re.compile(r"(^|\.)(youtube(-nocookie)?\.com|youtu\.be)/(embed|live|s
           (re.compile(r"w\.soundcloud\.com/player|open\.spotify\.com/embed|bandcamp\.com/EmbeddedPlayer"), "Music"),
           (re.compile(r"docs\.google\.com/forms/"), "Form"), (re.compile(r"disqus\.com/embed/comments"), "Comments")]
 FILM = re.compile(r"\.(mp4|m4v|webm|m3u8)$", re.I)
-TOO_BIG = ("YouTube video", "Vimeo video", "Map")        # these players and maps need what only big browsers have
+TOO_BIG = ("Vimeo video", "Map")        # these players and maps need what only big browsers have
 FILM_NOTE = re.compile(r"""<meta\b(?=[^>]{0,2000}\b(?:property|name)\s*=\s*["']?(?:og:video(?::url|:secure_url)?|twitter:player:stream)["'\s])[^>]{0,2000}?\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
 TUBE = re.compile(r"youtube(?:-nocookie)?\.com/embed/([\w-]{11})(?:[?/]|$)")
 

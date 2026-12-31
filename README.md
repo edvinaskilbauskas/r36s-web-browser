@@ -140,9 +140,10 @@ Good for reading, searching, wikis, forums, project pages and downloads. This is
 browser on a small console, so some things are out of reach:
 
 - Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first one installs
-  `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space. **No** YouTube or other streaming sites
+  `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space. YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download: search, channels, playlists
+  and films up to 360p. **No** signing in, live broadcasts or other streaming sites
 - **No** browser games or file uploads
-- **No** big web apps such as YouTube or Google Docs
+- **No** big web apps such as Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
   search works, but asks for such a check after many searches in a short time; the browser then offers another search engine
 - GIF pictures move, and so do small things that keep turning, blinking or bouncing. Other animations show how they end.

@@ -8,6 +8,7 @@ the console.
 On a PC:  BROWSER_ROMS=~/browser-test python3 browser.py --window [address]
 """
 
+import tube
 import update
 
 if __name__ == "__main__":
@@ -153,6 +154,7 @@ class Browser:
         self.use_cache()
         self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
         self.icons = icons.Icons(os.path.join(os.path.dirname(DATA_FILE), "icons"))
+        self.tube = tube.Helper(os.path.join(os.path.dirname(DATA_FILE), "tube"))
         self.shots = icons.Shots(os.path.join(os.path.dirname(DATA_FILE), "shots"))
         self.icons.on = self.shots.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
@@ -883,6 +885,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if n.isdigit():
                 {"about:download": self.manage_download, "about:unpack": self.unpack_later, "about:unpacking": self.manage_unpacking}[what](int(n))
             return
+        asked = tube.wants(url) if data is None else None
+        if asked and asked[0] == "film":
+            self.watch_tube(url, asked[1])
+            return
         self.note_place()                       # before the start page lists it
         visit = Visit(url, data, referer)
         self.report_speed()
@@ -891,6 +897,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         for _ in range(4):                      # meta refresh, bounded
             if url.startswith("about:"):
                 visit.page = self.own_page(url)
+                break
+            if asked:
+                visit.page = self.tube_page(url, *asked)
+                if not visit.page:
+                    return
                 break
             try:
                 def work(cancelled, url=url, data=data):
@@ -908,6 +919,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
             if res.kind == "file":
                 self.save(res)
+                return
+            if tube.wants(res.url):             # a short address, or a click that is counted
+                self.go(res.url, referer=referer, replace=replace)
                 return
             visit.url = res.url
             if "#" in url and "#" not in res.url:
@@ -1715,7 +1729,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def paint_page(self, note=""):
         s, view = self.scr, self.view
         dark = self.data["dark"]
-        s.clear((13, 17, 25) if view and view.url.startswith("about:") and not self.plain else DARK_BG if dark else BG)
+        s.clear((13, 17, 25) if view and self.ours() and not self.plain else DARK_BG if dark else BG)
         if view:
             s.clip(0, TOP, s.w, self.body)
             off = TOP - view.scroll
@@ -1756,7 +1770,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             veil = self.fading() if self.data["lively"] else 0.0
             if veil > 0.01:
                 self.unsettled = True
-                s.fill(0, TOP, s.w, self.body, (13, 17, 25) if view.url.startswith("about:") else DARK_BG if dark else BG, int(255 * veil))
+                s.fill(0, TOP, s.w, self.body, (13, 17, 25) if self.ours() else DARK_BG if dark else BG, int(255 * veil))
             else:
                 self.appeared = 0
             s.clip()
@@ -2331,7 +2345,74 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif isinstance(target, Field):
             self.use_field(target)
 
-    def watch(self, url, referer=None):
+    # ------------------------------------------------------------ YouTube
+    def ours(self):
+        """Is the page on the screen one that we made?"""
+        return self.view.url.startswith("about:") or (tube.wants(self.view.url) or [""])[0] in ("home", "search", "list")
+
+    def tube_ready(self):
+        """Is the helper there that knows YouTube? Asks before it gets it."""
+        if self.tube.ready():
+            return True
+        if not self.tube.possible():
+            self.message("YouTube", "It needs a newer system: Python %d.%d or later, and this console has %d.%d." % (tube.OLDEST + sys.version_info[:2]))
+            return False
+        if self.menu("YouTube", ["Download it (3 MB)", "Not now"], "YouTube's website is too big for this console. A free program, yt-dlp, can find and open its films instead. "
+                     "It comes from its makers on GitHub, not from YouTube, and is not part of this browser.") != 0:
+            return False
+        return self.get_tube()
+
+    def get_tube(self):
+        state = [None, ""]
+        try:
+            self.busy("Getting the YouTube helper", lambda cancelled: self.tube.get(lambda *now: state.__setitem__(slice(None), now), cancelled), lambda: state)
+            return True
+        except net.Cancelled:
+            pass
+        except Exception as exc:                # the network, the card, their server
+            print("yt-dlp:", type(exc).__name__, exc)
+            self.message("Could not get the YouTube helper", net.explain(exc))
+        return False
+
+    def ask_tube(self, title, work):
+        """work(cancelled) with the helper. If that fails and it is not new, once more with a new one. None if it did not work."""
+        if not self.tube_ready():
+            return None
+        for again in (False, True):
+            try:
+                return self.busy(title, work, lambda: (None, "This takes a moment"))
+            except net.Cancelled:
+                return None
+            except Exception as exc:
+                print("YouTube:", type(exc).__name__, exc)
+                if again or not getattr(exc, "outdated", False) or self.tube.age() < 1 or not self.get_tube():
+                    self.message("YouTube", net.explain(exc))
+                    return None
+
+    def tube_page(self, url, kind, what):
+        films, found, title = tube.how_many(url), None, ""
+        if kind == "search":
+            found = self.ask_tube("Searching YouTube", lambda cancelled: self.tube.search(what, films, cancelled))
+            self.past.search(what)
+        elif kind == "list":
+            found = self.ask_tube("Asking YouTube", lambda cancelled: self.tube.ask(what, films, cancelled))
+            title = found and re.sub(r" - Videos$", "", str(found.get("title") or "YouTube"))
+        if kind != "home" and not found:
+            return None
+        seen = []
+        for v in self.past.visits if self.data["history"] else ():
+            asked = tube.wants(v["url"])
+            if asked and asked[0] == "film" and len(seen) < 10:
+                seen.append({"id": asked[1], "title": v["title"]})
+        return Page(url, tube.page(self.OWN_CSS, what if kind == "search" else "", found, url, films, title, seen))
+
+    def watch_tube(self, url, number):
+        film = self.ask_tube("Opening the film", lambda cancelled: self.tube.film(number, cancelled))
+        if film:
+            self.past.visit("https://www.youtube.com/watch?v=" + number, film.title)
+            self.watch(film.url, "https://www.youtube.com/", film)
+
+    def watch(self, url, referer=None, film=None):
         """Play a video, full screen. Gets ffmpeg first, if the console has none."""
         referer = referer or (self.view.url if self.view else "")
         if engine.private(url) and not engine.private(referer):
@@ -2342,7 +2423,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 state = [None, "Needed once, to play videos"]
                 self.busy("Getting the video player",
                           lambda cancelled: video.install(lambda text: state.__setitem__(1, text), cancelled), lambda: state)
-            video.Player(self, url, referer).run()
+            video.Player(self, url, referer, film).run()
         except net.Cancelled:
             pass
         except video.CannotInstall as exc:
@@ -2590,7 +2671,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def size(self):
         """Text size for the page on the screen."""
-        return max(OWN_ZOOM, self.data["zoom"]) if self.view.url.startswith("about:") else self.data["zoom"]
+        return max(OWN_ZOOM, self.data["zoom"]) if self.ours() else self.data["zoom"]
 
     def percent(self, size=None):
         return int(round((size or self.data["zoom"]) / 18.0 * 20)) * 5

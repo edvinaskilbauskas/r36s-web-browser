@@ -246,7 +246,7 @@ def frames():
     wrong = [h for h in none if boxes(h) or "x-frame" in Page("https://a.test/", h).styled_html()]
     check("frame: none for hidden ones, advertising or quoted text", not wrong, wrong)
     known = [boxes("<iframe src='https://%s'></iframe>" % u) for u in ("www.youtube-nocookie.com/embed/aqz-KE-bpKQ", "www.google.com/maps/embed?pb=1", "notyoutube.com/embed/x", "a.test/v.mp4")]
-    check("frame: known players and maps", [(b[0][1:]) for b in known] == [("YouTube video", False, False), ("Map", False, False), ("Embedded page", True, False), ("Video", True, True)], known)
+    check("frame: known players and maps", [(b[0][1:]) for b in known] == [("YouTube video", True, False), ("Map", False, False), ("Embedded page", True, False), ("Video", True, True)], known)
     check("frame: a lazy one", boxes("<iframe src=about:blank data-src=/late></iframe>")[0][0] == "https://a.test/late")
     odd = Page("https://a.test/", """<iframe src='x' title='"><script>' style='"><script>' class="'>"></iframe>""").styled_html()
     check("frame: nothing breaks out of it", "<script" not in odd, odd)

@@ -39,7 +39,7 @@ PAGES = {
               "<script>var evil = '<p>nothing</p>'</script><footer>Imprint</footer>",
     "/frames": "<title>Frames</title><style>body{margin:0}.w{position:relative;height:100px;width:200px}.w iframe{position:absolute;left:10px;top:20px;width:50%;height:60px}.no iframe{display:none}</style>"
                "<div class=w><iframe src=/story></iframe></div><div class=no><iframe src=/x></iframe></div><iframe src=/words width=120 height=90 style='display:block'>none</iframe>"
-               "<iframe src='https://www.youtube.com/embed/x' style='display:block'></iframe><p>end</p>",
+               "<iframe src='https://player.vimeo.com/video/7' style='display:block'></iframe><p>end</p>",
     "/long": "<title>Long</title><body><form><input name=q value=old></form>" + "".join("<div class=c%d><p>Paragraph <a href=/%d>%d</a> %s</p></div>" % (n % 7, n, n, "of some words " * 12) for n in range(450)) + "<h2 id=end>The end</h2>",
     "/film": "<title>Film</title><meta property=og:video content=/film.mp4>loading",
     "/made": "<title>Made</title><body><script>const f = document.createElement('iframe'); f.src = '/film'; f.title = 'made'; document.body.append(f)</script>",
@@ -247,16 +247,16 @@ def frames(app, base, how):
     shown = [(t.url.replace(base, ""), (min(b.x for b in boxes), min(b.y for b in boxes), max(b.x + b.w for b in boxes) - min(b.x for b in boxes),
               max(b.y + b.h for b in boxes) - min(b.y for b in boxes))) for t, boxes in app.layout.targets if getattr(t, "frame", None)]
     if how:
-        check(how + "embedded pages are links", [u for u, _ in shown] == ["/story", "/x", "/words", "https://www.youtube.com/embed/x"], shown)
+        check(how + "embedded pages are links", [u for u, _ in shown] == ["/story", "/x", "/words", "https://player.vimeo.com/video/7"], shown)
     else:
         k = app.size() / 16.0
-        want = [("/story", (10, 20, 100, 60)), ("/words", (0, 100, 120, 90)), ("https://www.youtube.com/embed/x", (0, 190, 300, 150))]
+        want = [("/story", (10, 20, 100, 60)), ("/words", (0, 100, 120, 90)), ("https://player.vimeo.com/video/7", (0, 190, 300, 150))]
         check("embedded pages are boxes where the page's styles put them", [(u, tuple(int(round(v / k)) for v in b)) for u, b in shown] == want, (shown, k))
     said, app.message = [], lambda title, text: said.append(title)
     pick = lambda url: next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "url", "").endswith(url))
-    app.view.focus = pick("embed/x")
+    app.view.focus = pick("video/7")
     app.activate()
-    check(how + "it says what does not work", said == ["YouTube video"] and app.view.url.endswith("/frames"), said)
+    check(how + "it says what does not work", said == ["Vimeo video"] and app.view.url.endswith("/frames"), said)
     app.view.focus = pick("/story")
     app.activate()
     settle(app)

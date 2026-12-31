@@ -78,7 +78,7 @@ def publish(number, extra=(), damage=False, small=False):
         for name in names:
             path = os.path.join(folder, name)
             inside = os.path.relpath(path, os.path.join(ROOT, "app"))
-            if not inside.startswith((".", "data.json", "log.txt", "compiled.bin")) and name != "EddieKBrowser.sh" \
+            if not inside.startswith((".", "data.json", "log.txt", "compiled.bin", "tube/")) and name != "EddieKBrowser.sh" \
                     and not (small and os.path.getsize(path) > 250000):
                 with open(path, "rb") as fh:
                     files["ports/webbrowser/" + inside] = fh.read()

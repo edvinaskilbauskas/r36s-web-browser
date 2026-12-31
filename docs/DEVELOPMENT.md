@@ -42,7 +42,7 @@ flowchart LR
     B --> K["logins.py<br>cookies kept on the card"]
     B --> U["update.py<br>online updates"]
     B --> V["video.py<br>videos, through ffmpeg"]
-    V --> H["hls.py<br>streams in pieces"]
+        V --> H["hls.py<br>streams in pieces"]
     E --> W["sockets.py<br>WebSocket, EventSource"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
     E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.bin"]

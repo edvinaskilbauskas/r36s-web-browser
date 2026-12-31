@@ -120,7 +120,7 @@ def clock(seconds):
 class Decoder:
     """One run of ffmpeg, from some place in the video on."""
 
-    def __init__(self, url, referer, start, size, rate, sound, stream=None):
+    def __init__(self, url, referer, start, size, rate, sound, stream=None, beside=None):
         self.start, self.rate = start, rate
         self.size = size[0] * size[1] * 3 // 2
         self.pictures = queue.Queue(AHEAD)      # (time, YUV bytes), then None
@@ -138,9 +138,11 @@ class Decoder:
             skip = ["-ss", "%.2f" % max(0, start - stream.begins(start))]
         else:
             cmd += source(url, referer) + (["-ss", "%.2f" % start] if start else []) + ["-i", url]
+            if beside:                          # its sound has an address of its own
+                cmd += source(beside, referer) + (["-ss", "%.2f" % start] if start else []) + ["-i", beside]
         cmd += skip + ["-map", "0:v:0", "-vf", fit, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:%d" % pipes[0][1]]
         if sound:
-            cmd += skip + ["-map", "%d:a:0" % (len(feeds) > 1), "-ac", "2", "-ar", str(RATE), "-f", "s16le", "pipe:%d" % pipes[1][1]]
+            cmd += skip + ["-map", "%d:a:0" % (len(feeds) > 1 or bool(beside)), "-ac", "2", "-ar", str(RATE), "-f", "s16le", "pipe:%d" % pipes[1][1]]
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.PIPE, pass_fds=[w for _, w in pipes] + [r for r, _ in feeds], cwd="/")
@@ -200,7 +202,9 @@ class Decoder:
 
 
 class Player:
-    def __init__(self, app, url, referer):
+    def __init__(self, app, url, referer, film=None):
+        """film: what is known about it already, with length, rate and maybe the address of its sound."""
+        self.film = film
         self.app, self.url, self.referer = app, url, referer
         self.size = (app.scr.w & ~1, app.scr.h & ~1)
         self.decoder = self.texture = self.speaker = None
@@ -211,6 +215,9 @@ class Player:
 
     def look(self, cancelled):
         """Ask ffmpeg what this is."""
+        if self.film and self.film.length and not self.stream:
+            self.length, self.rate = self.film.length, min(FASTEST, max(1.0, self.film.rate))
+            return True
         sample = None
         if self.stream:
             self.stream.open(cancelled)
@@ -256,7 +263,8 @@ class Player:
         if self.speaker:
             sdl.PauseAudio(self.speaker, 1)
             sdl.ClearAudio(self.speaker)
-        self.decoder = Decoder(self.url, self.referer, at, self.size, self.rate, bool(self.speaker), self.stream)
+        self.decoder = Decoder(self.url, self.referer, at, self.size, self.rate, bool(self.speaker), self.stream,
+                               self.film and self.film.sound)
         self.place, self.next, self.waiting, self.ended = at, None, True, False
         self.fed, self.silent, self.ticked = 0, not self.speaker, time.time()
         self.sounding = False
