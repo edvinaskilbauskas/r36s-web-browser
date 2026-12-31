@@ -1650,6 +1650,7 @@ class Container : public lh::document_container
 static Container box;
 static std::shared_ptr<lh::document> doc;
 static float laid_width, page_w, page_h;
+static int view_top = 0, view_height = 0;    // what is on the screen, see 'Y'
 static uint32_t load_serial;
 static std::unordered_map<int, lh::element::ptr> fields;
 static std::set<int> flows;             // pictures whose own size decides where things go
@@ -1714,9 +1715,95 @@ static bool reach_of(const lh::element::ptr& el, lh::position& out)
             x0 = min(x0, px_x); x1 = max(x1, px_x); y0 = min(y0, px_y); y1 = max(y1, px_y);
         }
     }
-    el->move_to((now_ms() - opened) / 1000);
+    if(el->motion_count() < 0) el->move_to((now_ms() - opened) / 1000);
     out.x = x0 - 2; out.y = y0 - 2; out.width = x1 - x0 + 4; out.height = y1 - y0 + 4;
     return x1 > x0 && y1 > y0;
+}
+
+/** Something that fades or slides in once, or that a script or the pointer changed. */
+struct Coming
+{
+    std::weak_ptr<lh::element> el;
+    lh::position box;
+    double start, takes;                // start below 0: when it is on the screen
+    double* began;                      // where to remember that, in began_at
+};
+constexpr uint32_t COMING = MOVERS + (1u << 20);
+static std::vector<Coming> coming;
+static double coming_due;               // when the next picture of them is needed, or 0
+static bool stand_still;                // the user does not want anything to move
+static std::map<std::string, std::vector<std::unique_ptr<double>>> began_at;    // survives when the page is built anew
+struct Looks { float opacity; lh::transform_vector transform; };
+static std::unordered_map<uint64_t, Looks> looked;      // elements that change slowly, by their place in the tree
+static bool same_transform(const lh::transform_vector& a, const lh::transform_vector& b)
+{
+    if(a.size() != b.size()) return false;
+    for(size_t i = 0; i < a.size(); i++)
+    {
+        const auto &p = a[i], &q = b[i];
+        if(p.type != q.type || p.a != q.a || p.b != q.b || p.c != q.c || p.d != q.d || p.e != q.e || p.f != q.f ||
+           p.tx.val() != q.tx.val() || p.ty.val() != q.ty.val() || p.tx.units() != q.tx.units() || p.ty.units() != q.ty.units()) return false;
+    }
+    return true;
+}
+static void find_coming(const lh::element::ptr& el, uint64_t place, std::unordered_map<uint64_t, Looks>& looks,
+                        std::map<std::string, size_t>& seen, std::vector<Coming>& out, bool apart = false, int depth = 0)
+{
+    if(depth > 500 || el->is_text() || el->css().get_display() == lh::display_none) return;
+    place = (place ^ uint64_t(el->tag())) * 1099511628211u;
+    if(!apart)
+        for(auto& b : bars) if(auto item = b.item.lock()) apart = apart || item->src_el() == el;
+    if(!stand_still && el->transition_time() >= 0.05f && looks.size() < 4000)
+    {
+        const auto rest = el->at_rest();
+        auto before = looked.find(place);
+        if(before != looked.end() && !el->is_animated() && !el->renders().empty() &&
+           (fabsf(before->second.opacity - rest.first) > 0.05f || !same_transform(before->second.transform, rest.second)))
+            el->start_transition(before->second.opacity, before->second.transform);
+        looks[place] = Looks{rest.first, rest.second};
+    }
+    if(el->is_animated() && el->motion_count() >= 0)
+    {
+        const auto time = el->motion_time();
+        Coming c{el, {}, -1, double(time.second) + double(time.first) * double(el->motion_count()), nullptr};
+        bool known = false;
+        if(!el->motion_name().empty())      // the same one may be here again, in a page that was built anew
+        {
+            const char *id = el->get_attr("id"), *cls = el->get_attr("class");
+            const std::string key = el->motion_name() + '\n' + el->get_tagName() + '\n' + (id ? id : "") + '\n' + (cls ? cls : "");
+            auto& times = began_at[key];
+            const size_t n = seen[key]++;
+            known = n < times.size();
+            if(!known) times.emplace_back(new double(-1));
+            c.began = times[n].get();
+            c.start = *c.began;
+        }
+        for(auto& old : coming) if(!c.began && old.el.lock() == el) c.start = old.start;
+        const double now = now_ms() / 1000;
+        size_t area = 0;
+        for(auto& o : out) area += size_t(o.box.width.value() * o.box.height.value() * box.zoom * box.zoom);
+        bool plays = !stand_still && !apart && out.size() < 24 && (c.start < 0 || now < c.start + c.takes) && reach_of(el, c.box);
+        if(plays)
+        {
+            const float right = min(c.box.right().value(), page_w);
+            c.box.x = max(c.box.x.value(), 0.f); c.box.width = right - c.box.x.value();
+            const float size = c.box.width.value() * c.box.height.value() * box.zoom * box.zoom, top = float(view_top) / box.zoom;
+            plays = c.box.width.value() > 1 && size < 135000 && size + float(area) < 270000 &&
+                    c.box.bottom().value() > top && c.box.y.value() < top + box.view_h;
+        }
+        if(plays)
+        {
+            el->move_to(c.start < 0 ? 0 : now - c.start);
+            out.push_back(c);
+        }
+        else
+        {
+            if(c.began && c.start < 0) *c.began = 0;
+            el->finish_motion();
+        }
+    }
+    uint64_t n = 0;
+    for(auto& c : el->children()) find_coming(c, (place + ++n) * 1099511628211u, looks, seen, out, apart, depth + 1);
 }
 
 struct Rects
@@ -1768,10 +1855,10 @@ struct Rects
                 if(id && *id) add(id);
                 else if(name && *name) add(name);
             }
-            if(el->is_animated() && movers.size() < 40)
+            if(el->is_animated() && el->motion_count() < 0 && movers.size() < 40)
             {
                 Mover m{el, {}};
-                if(reach_of(el, m.box) && cut(m.box, clip) && m.box.width.value() * m.box.height.value() * box.zoom * box.zoom < 40000) movers.push_back(m);
+                if(reach_of(el, m.box) && cut(m.box, clip) && m.box.width.value() * m.box.height.value() * box.zoom * box.zoom < 160000) movers.push_back(m);
             }
             for(auto& weak : el->renders())
             {
@@ -2225,6 +2312,13 @@ static void report()
     }
     say('b', m);
     m.clear();
+    std::unordered_map<uint64_t, Looks> looks;
+    std::map<std::string, size_t> seen;
+    std::vector<Coming> now_coming;
+    if(doc->root()) find_coming(doc->root(), 14695981039346656037u, looks, seen, now_coming);
+    looked.swap(looks);
+    coming.swap(now_coming);
+    coming_due = 0;             // goes on when the page is painted
     for(auto& s : sides)
         if(auto item = s.item.lock())
         {
@@ -2319,7 +2413,9 @@ static void open_page(const std::string& body, const std::string& master)
     hover_x = hover_y = -1;
     opened_as = as;
     typed_in = false;
-    if(box.base != base) slid.clear();
+    if(box.base != base) slid.clear(), began_at.clear(), looked.clear();
+    coming.clear();
+    coming_due = 0;
     box.base = base;
     box.zoom = zoom;
     box.view_w = width / zoom;
@@ -2550,6 +2646,40 @@ static void play(const std::string& body)
     put<uint32_t>(out, uint32_t(areas.size()));
     say('f', out + parts);
 }
+/** The next picture of what fades or slides in. */
+static void play_coming()
+{
+    const double began = now_ms();
+    bool going = false;
+    for(auto& c : coming)
+        if(auto el = c.el.lock())
+        {
+            if(c.start < 0) c.start = began / 1000;
+            if(c.began) *c.began = c.start;
+            if(began / 1000 < c.start + c.takes) el->move_to(began / 1000 - c.start), going = true;
+            else el->finish_motion();
+        }
+    if(!going)
+    {
+        coming.clear();
+        report();               // from now on it is part of the page
+        return;
+    }
+    for(size_t i = 0; i < coming.size(); i++)
+    {
+        const lh::position& b = coming[i].box;
+        const int x = int(floorf(b.x.value() * box.zoom)), y = max(int(floorf(b.y.value() * box.zoom)), 0);
+        const int w = int(ceilf(b.right().value() * box.zoom)) - x, h = int(ceilf(b.bottom().value() * box.zoom)) - y;
+        if(w < 1 || h < 1 || h > 1024 || !coming[i].el.lock()) continue;
+        std::string out;
+        put<uint32_t>(out, COMING + uint32_t(i)); put<int32_t>(out, 0); put<uint32_t>(out, 1);
+        put<int32_t>(out, x); put<int32_t>(out, y); put<int32_t>(out, w); put<int32_t>(out, h);
+        Surface& s = paint_part(x, y, w, h);
+        say('f', out, s.data.data(), s.data.size() * 4);
+    }
+    const double took = now_ms() - began;
+    coming_due = now_ms() + max(50., took * 1.5);
+}
 /** Move a part of the page sideways. */
 static void slide(const std::string& body)
 {
@@ -2684,7 +2814,6 @@ static void find_words(const std::string& body)
 
 namespace litehtml { extern bool dark_pages; }
 
-static int view_top = 0, view_height = 0;    // what is on the screen, see 'Y'
 
 // The next message to act on. What is quick and waited for goes before painting, and of what is to be painted
 // first what is nearest to the screen. Nothing goes past a message that changes the page.
@@ -2725,7 +2854,7 @@ static void next_message(char& type, std::string& body)
 int main(int argc, char** argv)
 {
     if(argc < 2 || FT_Init_FreeType(&ft)) return 2;
-    lh::dark_pages = argc > 2 && !strcmp(argv[2], "dark");
+    for(int i = 2; i < argc; i++) (!strcmp(argv[i], "dark") ? lh::dark_pages : stand_still) = true;
     std::string dir = std::string(argv[1]) + "/";
     const char* own[] = {"LiberationSans-Regular", "LiberationSans-Bold", "LiberationSans-Italic", "LiberationSans-BoldItalic",
                          "LiberationSerif-Regular", "LiberationSerif-Bold", "LiberationMono-Regular", "LiberationMono-Bold"};
@@ -2786,6 +2915,17 @@ int main(int argc, char** argv)
                 continue;
             }
         }
+        if(coming_due)
+        {
+            const double left = coming_due - now_ms();
+            pollfd p{0, POLLIN, 0};
+            if(box.later.empty() && (left <= 0 || poll(&p, 1, int(left) + 1) <= 0))
+            {
+                coming_due = 0;
+                play_coming();
+                continue;
+            }
+        }
         next_message(type, body);
         switch(type)
         {
@@ -2803,7 +2943,7 @@ int main(int argc, char** argv)
             if(!stale) first = last;
             stale = true;
             break;
-        case 'T': paint(body); break;
+        case 'T': paint(body); if(!coming.empty() && !coming_due) coming_due = now_ms() + 1; break;
         case 'B': paint_bar(body); break;
         case 'G': take_gif(body); break;
         case 'N': play(body); break;

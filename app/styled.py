@@ -174,7 +174,7 @@ class Painter:
         self.strips = OrderedDict()         # number -> (texture, h, epoch)
         self.asked = {}                     # number -> epoch
         self.pixels = 0
-        self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")] + ["dark"] * dark, stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")] + ["dark"] * dark + ["still"] * (not motion), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, close_fds=True, cwd="/")
         threading.Thread(target=self.writer, daemon=True).start()
         threading.Thread(target=self.reader, daemon=True).start()
