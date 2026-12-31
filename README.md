@@ -110,7 +110,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 
 | Button | Action |
 | --- | --- |
-| Left stick | mouse pointer; push it against the edge to scroll |
+| Left stick | mouse pointer, also for the bar at the top, menus and the keyboard; push it against the edge to scroll |
 | Right stick | scroll; to the side in wide tables, code and rows of pictures |
 | D-pad | jump between links, scroll |
 | A, left stick click | open, press, type into a field |

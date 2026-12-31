@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.18.0
+
+- The bar at the top works with the mouse pointer: back, forward, reload, start page, bookmark, open pages and the menu
+- One field for everything, as in other browsers: it shows the address, and a press on it lets you type a search or another address.
+  The present address is marked, so typing replaces it
+- You can go forward again after going back
+- Menus, settings and the on-screen keyboard work with the pointer too. The D-pad does what it did
+- To scroll up with the pointer, push it against the very top, over the bar
+
 ## 0.17.1
 
 - Fixed: the browser closed by itself on pages that take more than 4 seconds to lay out, such as YouTube, most of all while

@@ -97,7 +97,7 @@ DARK_BG, DARK_LINK, DARK_FOCUS_BG = (20, 22, 27), (130, 175, 255), (92, 62, 20) 
 DARK_COLORS = {"text": (222, 224, 230), "head": (160, 195, 255), "dim": (150, 154, 164), "accent": (240, 170, 120)}
 BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
 PANEL, PANEL_HI, KEY = (32, 38, 51), (56, 182, 255), (50, 58, 76)
-TOP, BOTTOM = 32, 26
+TOP, BOTTOM = 36, 26
 ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
@@ -150,6 +150,7 @@ class Browser:
         if root == "/roms" and os.path.ismount("/roms2"):
             self.roots.append("/roms2")
         self.history = []           # to go back through
+        self.ahead = []             # and to go forward to, after going back
         self.view = None            # current Visit
         self.others = []            # further open pages: [their history, their Visit]
         self.finding = None         # [words, places, number of the one shown], see find_words
@@ -273,6 +274,30 @@ class Browser:
         self.hints(hint, x + 16, y + h - 27, w - 32)
         return x + 18, y + 46, w - 36, h - 78
 
+    def pointed_at(self, spots):
+        """Which of [(x, y, w, h, value)] the pointer is on: its value, or None."""
+        px, py = self.pointer
+        return next((spot[4] for spot in spots if spot[0] <= px < spot[0] + spot[2] and spot[1] <= py < spot[1] + spot[3]), None)
+
+    def dialog(self):
+        """What was pressed in a dialog that is all painted, and whether the pointer moved meanwhile."""
+        steered = self.data["pointer"]
+        if steered and self.pointed and time.time() - self.pointed < 5:
+            self.scr.pointer(*self.pointer)
+        self.scr.show()
+        self.inp.pointing = steered
+        x, y = self.inp.left if steered else (0, 0)
+        began = time.time()
+        keys = self.events(16 if x or y else 60)
+        push = min(1.0, (x * x + y * y) ** 0.5)
+        if any(key in ("up", "down", "left", "right") for key in keys):
+            self.pointed = 0
+        elif push:
+            step = (70 + 530 * push ** 2.2) * min(0.05, max(0.016, time.time() - began)) / push
+            self.pointer = [max(2, min(self.scr.w - 4, self.pointer[0] + x * step)), max(2, min(self.scr.h - 4, self.pointer[1] + y * step))]
+            self.pointed = time.time()
+        return keys, bool(push and self.pointed)
+
     def hints(self, hint, x, y, width):
         """Button names on small badges: "A open   L1/R1 page"."""
         s = self.scr
@@ -293,14 +318,19 @@ class Browser:
         pos = min(start, max(0, len(options) - 1))
         lines = self.wrap(note, 16, min(self.scr.w - 24, 600) - 28)[:9] if note else []
         note_h = len(lines) * 20 + (8 if lines else 0)
+        first, steered, turned = -1, False, 0.0
         while True:
             x, y, w, h = self.panel(title, 80 + note_h + 30 * len(options), "A choose   B back")
             for i, line in enumerate(lines):
                 self.scr.text(x, y + i * 20, line, 16, BAR_FG)
             rows = max(1, (h - note_h) // 30)
-            first = min(max(0, pos - rows // 2), max(0, len(options) - rows))
+            last = max(0, len(options) - rows)
+            if not steered or first < 0:
+                first = min(max(0, pos - rows // 2), last)
+            spots = []
             for i in range(first, min(first + rows, len(options))):
                 top = y + note_h + (i - first) * 30
+                spots.append((x - 8, top, w + 16, 30, i))
                 if i == pos:
                     self.scr.round(x - 8, top, w + 16, 28, 8, PANEL_HI)
                 self.scr.text(x, top + 3, self.fit(options[i], 17, w), 17,
@@ -308,9 +338,24 @@ class Browser:
             if len(options) > rows:
                 self.scr.round(x + w + 11, y + note_h + (rows * 30 - 24) * pos // max(1, len(options) - 1),
                                4, 24, 2, BAR_DIM)
-            self.scr.show()
-            for key in self.events(60):
-                if key == "up":
+            keys, moved = self.dialog()
+            if moved:                           # the list stays where it is, and goes on at its ends
+                steered, over = True, self.pointed_at(spots)
+                if over is not None:
+                    pos = over
+                if time.time() - turned > 0.09 and rows < len(options):
+                    turned = time.time()
+                    if self.pointer[1] < y + note_h + 15 and self.inp.left[1] < 0:
+                        first = max(0, first - 1)
+                    elif self.pointer[1] > y + note_h + rows * 30 - 15 and self.inp.left[1] > 0:
+                        first = min(last, first + 1)
+            elif not self.pointed:
+                steered = False
+            for key in keys:
+                if key in ("a", "l3") and steered and self.pointed_at(spots) is None:
+                    if not (x - 18 <= self.pointer[0] <= x + w + 18 and y - 46 <= self.pointer[1] <= y + h + 32):
+                        return None             # beside it: closed, as everywhere
+                elif key == "up":
                     pos = (pos - 1) % len(options)
                 elif key == "down":
                     pos = (pos + 1) % len(options)
@@ -318,7 +363,7 @@ class Browser:
                     pos = max(0, pos - rows)
                 elif key in ("r1", "right"):
                     pos = min(len(options) - 1, pos + rows)
-                elif key == "a":
+                elif key in ("a", "l3"):
                     return pos
                 elif key == "b":
                     return None
@@ -328,13 +373,16 @@ class Browser:
 
         rows: (name, values, chosen number, set(number)), or (name, text, None, open()).
         """
-        pos = 0
+        pos, first, steered = 0, 0, False
         while True:
             lines = rows()
             x, y, w, h = self.panel(title, 80 + 34 * len(lines), "Left/Right change   A next   B done")
             fits = max(1, h // 34)
-            first = min(max(0, pos - fits // 2), max(0, len(lines) - fits))
+            if not steered:
+                first = min(max(0, pos - fits // 2), max(0, len(lines) - fits))
+            spots = []
             for i in range(first, min(first + fits, len(lines))):
+                spots.append((x - 8, y + (i - first) * 34, w + 16, 34, i))
                 name, values, chosen, _ = lines[i]
                 top, here = y + (i - first) * 34, i == pos
                 if here:
@@ -348,8 +396,22 @@ class Browser:
                 if chosen is not None:
                     self.scr.text(right + 9, top + 4, "\u203a", 19, soft, True)
                     self.scr.text(right - size - 17, top + 4, "\u2039", 19, soft, True)
-            self.scr.show()
-            for key in self.events(60):
+            keys, moved = self.dialog()
+            if moved:
+                steered, over = True, self.pointed_at(spots)
+                pos = pos if over is None else over
+                if self.pointer[1] > y + fits * 34 - 12 and self.inp.left[1] > 0:
+                    first = min(max(0, len(lines) - fits), first + 1)
+                elif self.pointer[1] < y + 12 and self.inp.left[1] < 0:
+                    first = max(0, first - 1)
+            elif not self.pointed:
+                steered = False
+            for key in keys:
+                if key in ("a", "l3") and steered and self.pointed_at(spots) is None:
+                    if x - 18 <= self.pointer[0] <= x + w + 18 and y - 46 <= self.pointer[1] <= y + h + 32:
+                        continue
+                    return
+                key = "a" if key == "l3" else key
                 if key in ("up", "down"):
                     pos = (pos + (1 if key == "down" else -1)) % len(lines)
                 elif key in ("left", "right", "a"):
@@ -370,8 +432,8 @@ class Browser:
     def confirm(self, title, text, yes="Yes", no="No"):
         return self.menu(title, [yes, no], text) == 0
 
-    def keyboard(self, title, value="", secret=False, suggest=None):
-        """On-screen keyboard. Returns the text, or None when cancelled.
+    def keyboard(self, title, value="", secret=False, suggest=None, whole=False):
+        """On-screen keyboard. Returns the text, or None when cancelled. whole: all of it is marked, and typing replaces it.
 
         suggest(text) offers [(shown, side note, text)]; they are above the keys.
         """
@@ -382,14 +444,17 @@ class Browser:
         shifted, following = {0: 1, 1: 0, 2: 1, 3: 4, 4: 3}, {0: 2, 1: 2, 2: 3, 3: 0, 4: 0}
         ends, end, ended = self.past.endings(), 0, False        # ended: one was just typed, the next takes its place
         mode, row, col, at = 0, 1, 0, len(value)                # at: where the next letter goes
-        offers, asked = [], None
+        offers, asked, steered = [], None, False
 
         def put(text):
-            nonlocal value, at
+            nonlocal value, at, whole
+            if whole:
+                value, at, whole = "", 0, False
             value, at = value[:at] + text + value[at:], at + len(text)
         while True:
-            if suggest and asked != value:
-                offers, asked = suggest(value)[::-1], value      # the best one next to the keys
+            typed = "" if whole else value
+            if suggest and asked != typed:
+                offers, asked = suggest(typed)[::-1], typed      # the best one next to the keys
             row = max(row, -len(offers))        # the offers are rows -1 and up, nearest the keys first
             x, y, w, h = self.panel(title, 330 + (96 if suggest else 0), "X delete   Y space   L1 shift   R1 !? ąé   L2/R2 move   Start done")
             s = self.scr
@@ -402,11 +467,15 @@ class Browser:
             shown = shown[first:first + 200]
             while shown and s.measure(shown, 18)[0] > w - 14:
                 shown = shown[:-max(1, len(shown) // 40)]
+            spots = [(x, y, w, 34, "text")]
+            if whole and value:
+                s.fill(x + 5, y + 5, s.measure(shown, 18)[0] + 2, 24, (170, 215, 255))
             s.text(x + 6, y + 6, shown, 18, FG)
             s.fill(x + 6 + before, y + 6, 2, 22, FOCUS)
             if suggest:
                 for n, (words, note, _) in enumerate(offers):
                     top, here = y + 42 + (3 - len(offers) + n) * 30, row == n - len(offers)
+                    spots.append((x, top, w, 30, (n - len(offers), col)))
                     s.round(x, top, w, 27, 8, PANEL_HI if here else (40, 47, 63))
                     side = s.measure(note, 13)[0]
                     s.text(x + w - side - 12, top + 6, note, 13, (10, 50, 80) if here else BAR_DIM)
@@ -419,6 +488,7 @@ class Browser:
                 for c, ch in enumerate(line):
                     kx, ky = x + c * cw, y + 44 + r * 38
                     here = (r, c) == (row, col)
+                    spots.append((kx, ky, cw, 38, (r, c)))
                     s.round(kx + 2, ky + 2, cw - 4, 34, 7, PANEL_HI if here else KEY)
                     tw = s.measure(ch, 19)[0]
                     s.text(kx + (cw - tw) / 2, ky + 7, ch, 19, (20, 20, 20) if here else BAR_FG)
@@ -426,12 +496,24 @@ class Browser:
             for c, name in enumerate(extra):
                 kw = w / 6.0
                 here = row == 4 and col * 6 // 10 == c
+                spots.append((x + c * kw, y + 44 + 4 * 38, kw, 38, (4, (0, 2, 4, 5, 7, 9)[c])))
                 s.round(x + c * kw + 2, y + 44 + 4 * 38 + 2, kw - 4, 34, 7, PANEL_HI if here else (42, 49, 65))
                 tw = s.measure(name, 16)[0]
                 s.text(x + c * kw + (kw - tw) / 2, y + 44 + 4 * 38 + 9, name, 16,
                        (20, 20, 20) if here else BAR_FG)
-            s.show()
-            batch = self.events(60)
+            batch, moved = self.dialog()
+            over = self.pointed_at(spots)
+            if moved:
+                steered = True
+                if over and over != "text":
+                    row, col = over
+            elif not self.pointed:
+                steered = False
+            batch = ["a" if key == "l3" else key for key in batch]
+            if steered and (over is None or over == "text") and "a" in batch:
+                batch = [key for key in batch if key != "a"]
+                if over:                        # into the text: go on there
+                    whole, at = False, first + next((n for n in range(len(shown)) if x + 6 + s.measure(shown[:n + 1], 18)[0] > self.pointer[0] + 4), len(shown))
             typed = [k for k in batch if isinstance(k, tuple)]
             for key in batch:
                 was, ended = ended, ended and key not in ("a", "x", "y", "erase") and not isinstance(key, tuple)
@@ -449,7 +531,9 @@ class Browser:
                 elif key == "r1":
                     mode = following[mode]
                 elif key in ("l2", "r2") and not typed:         # a PC's - and = are these too
-                    at = max(0, at - 1) if key == "l2" else min(len(value), at + 1)
+                    at, whole = 0 if whole and key == "l2" else max(0, at - 1) if key == "l2" else min(len(value), at + 1), False
+                elif key in ("x", "erase") and whole:
+                    value, at, whole = "", 0, False
                 elif key in ("x", "erase"):
                     value, at = value[:max(0, at - 1)] + value[at:], max(0, at - 1)
                 elif key == "y":
@@ -481,6 +565,8 @@ class Browser:
                             end = 0
                         put(ends[end])
                         ended = True
+                    elif pressed == 4 and whole:
+                        value, at, whole = "", 0, False
                     elif pressed == 4:
                         value, at = value[:max(0, at - 1)] + value[at:], max(0, at - 1)
                     else:
@@ -772,6 +858,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             break
         if self.view and not replace:
             self.history.append(self.view)
+            self.ahead = []
             for stale in self.history[:-8]:     # reloaded if you go back that far
                 if stale.data is None:
                     stale.page = stale.source = None
@@ -1247,8 +1334,26 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if not self.history:
             return False
         self.note_place()
+        left = self.view
         self.reopen(self.history.pop())
+        if self.view is not left:
+            self.ahead = self.ahead[-7:] + [left]
+            for stale in self.ahead[:-1]:       # these load again when they are needed
+                if stale.data is None and not getattr(stale, "raw", None) and not getattr(stale, "reading", False):
+                    stale.page = stale.source = None
         return True
+
+    def forward(self):
+        """To where Back came from."""
+        if not self.ahead:
+            return
+        self.note_place()
+        left, visit = self.view, self.ahead.pop()
+        self.reopen(visit)
+        if self.view is left:                   # it did not load
+            self.ahead.append(visit)
+        else:
+            self.history.append(left)
 
     def reopen(self, visit):
         """Show a page again that was left."""
@@ -1278,6 +1383,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.history = left[0]
             return
         self.others.append(left)
+        self.ahead = []
         self.spare()
         self.toast = ("%d pages are open, see the menu" % (len(self.others) + 1), time.time() + 2.5)
 
@@ -1289,9 +1395,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.view is left[1]:                # could not be loaded again
             self.others.insert(n, [self.history, visit])
             self.history = left[0]
-        elif not close:
-            self.others.append(left)
-            self.spare()
+        else:
+            self.ahead = []
+            if not close:
+                self.others.append(left)
+                self.spare()
 
     def spare(self):
         """Pages in the background load again when they are needed; only the last one is kept ready."""
@@ -1385,6 +1493,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         visit = Visit(view.url, None, view.referer)
         visit.page, visit.reading = Page(view.url, text), True
         self.history.append(view)
+        self.ahead = []
         self.report_speed()
         self.stats, self.times = dict(net.STATS), {"began": time.time()}
         self.open_visit(visit)
@@ -1531,8 +1640,6 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                         self.draw_field(b, y, hot)
             if self.finding and self.finding[1]:
                 self.draw_found(off)
-            if self.pointed and self.inp.pointing and time.time() - self.pointed < 5:
-                s.pointer(*self.pointer)
             s.clip()
             if self.layout.height > self.body:
                 bar = max(16, self.body * self.body // self.layout.height)
@@ -1545,22 +1652,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             share = 1 - 1 / (1 + max(0.0, time.time() - began) / 2.5)
             s.fill(0, TOP - 3, int(s.w * (share * 0.4 if note else 0.4 + share * 0.55)), 3, PANEL_HI)
         if view:
-            secure = view.url.startswith("https:")
-            host = urllib.parse.urlsplit(view.url).hostname or ""
-            tag = ("" if secure else "not secure  ") + host if host else ""
-            tw = s.measure(tag, 14)[0] if tag else 0
-            right = s.w - 10
-            if note or self.loading():
-                s.spinner(right - 18, 7, 18, PANEL_HI, time.time())
-                right -= 26
-            s.text(right - tw, 8, tag, 14, BAR_DIM if secure else (240, 170, 90))
-            s.text(10, 6, self.fit(view.page.title or view.url, 16, right - tw - 26, True), 16, BAR_FG, True)
+            over = self.over
+            self.draw_bar(note, over)
             room = s.w - self.draw_downloads()
             if note:
                 self.hints("B cancel", 8, s.h - BOTTOM + 4, room)
                 s.text(96, s.h - BOTTOM + 5, self.fit(note + "...", 13, room - 110), 13, BAR_DIM)
             elif self.finding and self.finding[1]:
                 self.hints("A next   X previous   B done   %d of %d" % (self.finding[2] + 1, len(self.finding[1])), 8, s.h - BOTTOM + 4, room)
+            elif over:
+                s.text(10, s.h - BOTTOM + 5, self.fit(self.explain(over), 13, room - 20), 13, BAR_DIM)
             elif focus is not None and isinstance(focus, Link):
                 s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
             else:
@@ -1570,6 +1671,104 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             tw = s.measure(text, 18, True)[0]
             s.round((s.w - tw) // 2 - 20, s.h - BOTTOM - 58, tw + 40, 40, 20, BAR, 235)
             s.text((s.w - tw) // 2, s.h - BOTTOM - 49, text, 18, BAR_FG, True)
+        if view and self.pointed and self.inp.pointing and time.time() - self.pointed < 5:
+            s.pointer(*self.pointer)
+
+    # ------------------------------------------------------------ the bar at the top
+    def tools(self):
+        """What is in the bar: [(x, y, w, h, name)]."""
+        w, h, out = 32, TOP - 6, []
+        for n, name in enumerate(("back", "forward", "reload", "home")):
+            out.append((4 + n * (w + 1), 3, w, h, name))
+        left, right = 4 + 4 * (w + 1) + 3, self.scr.w - 2 * (w + 1) - 6
+        if self.view.url.startswith("http"):
+            out.append((right - w, 3, w, h, "mark"))        # inside the field, at its end
+        out.append((left, 3, right - left, h, "address"))
+        out.append((right + 3, 3, w, h, "pages"))
+        out.append((right + 4 + w, 3, w, h, "menu"))
+        return out
+
+    @property
+    def over(self):
+        """The part of the bar the pointer is on, or None."""
+        if not self.pointed or not self.data["pointer"] or self.pointer[1] >= TOP or not self.view:
+            return None
+        return self.pointed_at([(x, 0, w + 1, TOP, name) for x, _, w, _, name in self.tools()])
+
+    def can(self, tool):
+        return bool(self.history or self.engine and self.engine.depth > 0) if tool == "back" else bool(self.ahead) if tool == "forward" else True
+
+    def explain(self, tool):
+        view = self.view
+        title = view.page.title if view.page else ""
+        marked = any(b[1] == view.url for b in self.data["bookmarks"])
+        return {"back": "Back" if self.can("back") else "Back: nothing before this page", "forward": "Forward" if self.can("forward") else "Forward: nothing after this page",
+                "reload": "Load this page again", "home": "Start page", "mark": "Remove bookmark" if marked else "Bookmark this page",
+                "address": title or "Search or type an address", "pages": "Open pages: %d" % (len(self.others) + 1), "menu": "Menu"}[tool]
+
+    def draw_bar(self, note, over):
+        s, view = self.scr, self.view
+        web = view.url.startswith("http")
+        for x, y, w, h, name in reversed(self.tools()):         # the star lies on the field
+            hot = name == over and self.can(name)
+            if name == "address":
+                s.round(x, y, w, h, h // 2, (62, 72, 94) if hot else (42, 49, 65))
+                room, at = w - 24 - (32 if web else 0), x + 13
+                if not web:
+                    text = "" if view.url == "about:home" else view.page.title if view.page else ""
+                    s.text(at, y + 6, self.fit(text or "Search or type an address", 15, room), 15, BAR_FG if text else BAR_DIM)
+                    continue
+                scheme, _, rest = view.url.partition("://")
+                host, slash, path = rest.partition("/")
+                if scheme != "https":
+                    s.text(at, y + 7, "Not secure", 13, (240, 170, 90))
+                    size = s.measure("Not secure", 13)[0] + 9
+                    at, room = at + size, room - size
+                host = self.fit(host[4:] if host.startswith("www.") else host, 15, room)
+                s.text(at, y + 6, host, 15, BAR_FG)
+                size = s.measure(host, 15)[0]
+                if path and room - size > 30:
+                    s.text(at + size, y + 6, self.fit(slash + path, 15, room - size), 15, BAR_DIM)
+                continue
+            if hot:
+                s.round(x, y, w, h, 8, (90, 102, 130) if name == "mark" else (62, 72, 94))
+            color = BAR_FG if self.can(name) else (84, 92, 110)
+            if name == "reload" and (note or self.loading()):
+                s.spinner(x + 7, y + 6, 18, PANEL_HI, time.time())
+            elif name == "pages":
+                s.outline(x + 6, y + 5, 20, 20, color)
+                text = str(len(self.others) + 1)
+                s.text(x + 16 - s.measure(text, 12, True)[0] / 2.0, y + 8, text, 12, color, True)
+            elif name == "menu":
+                for n in range(3):
+                    s.fill(x + 8, y + 8 + n * 6, 16, 2, color)
+            else:
+                marked = name == "mark" and any(b[1] == view.url for b in self.data["bookmarks"])
+                sign = {"back": "\u2190", "forward": "\u2192", "reload": "\u21bb", "home": "\u2302", "mark": "\u2605" if marked else "\u2606"}[name]
+                wide, high = s.measure(sign, 20)
+                s.text(x + (w - wide) / 2.0, y + (h - high) / 2.0, sign, 20, PANEL_HI if marked else color)
+
+    def use(self, tool):
+        """A press on the bar."""
+        view = self.view
+        if tool == "back":
+            self.back()
+        elif tool == "forward":
+            self.forward()
+        elif tool == "reload":
+            self.go(view.url, view.data, view.referer, replace=True)
+        elif tool == "home":
+            if view.url != "about:home":
+                self.go("about:home")
+        elif tool == "address":
+            self.address()
+        elif tool == "mark":
+            self.toggle_bookmark()
+            self.toast = ("Bookmarked" if any(b[1] == view.url for b in self.data["bookmarks"]) else "Bookmark removed", time.time() + 2)
+        elif tool == "pages":
+            self.open_pages()
+        elif tool == "menu":
+            self.main_menu()
 
     def draw_downloads(self):
         """What comes in meanwhile: name and progress in the bottom right corner. Returns the width it takes."""
@@ -1857,7 +2056,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def aim(self):
         """Choose what the pointer is on. pagehost knows what lies on top there, and answers in a moment."""
         p = self.painter
-        if not p or self.plain or not self.layout.ready:
+        if self.over:
+            self.view.focus = None
+            if p:
+                p.leave()
+        elif not p or self.plain or not self.layout.ready:
             self.view.focus = self.target_at(*self.pointer)
         elif p.asking:
             self.aim_again = True
@@ -1879,12 +2082,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         answer = p.under
         if answer and answer[1] == question:
             p.asking = None
+            if self.over:                       # it went on to the bar meanwhile
+                return False
             if self.pointed and not self.plain and answer[0] == self.layout.serial:
                 wanted = self.layout.page.targets[answer[2]] if 0 <= answer[2] < len(self.layout.page.targets) else None
                 view.focus = next((n for n, (t, _) in enumerate(self.layout.targets) if t is wanted), None)
             if self.pointed and self.aim_again:
                 self.aim()
-        elif self.pointed and time.time() - since > 0.3:    # it is busy: a guess is better than nothing
+        elif self.pointed and not self.over and time.time() - since > 0.3:    # it is busy: a guess is better than nothing
             view.focus = self.target_at(*self.pointer)
         return view.focus != before
 
@@ -1919,11 +2124,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.pointed = time.time()
             # Small tilts are for aiming, big ones for crossing the screen. Slower over links.
             speed = 70 + 630 * push ** 2.2
-            if self.view.focus is not None:
+            if self.view.focus is not None or self.over:
                 speed *= 0.6
             self.pointer[0] = max(2, min(self.scr.w - 4, self.pointer[0] + x / push * speed * seconds))
             down = self.pointer[1] + y / push * speed * seconds
-            self.pointer[1] = max(TOP + 4, min(self.scr.h - BOTTOM - 6, down))
+            self.pointer[1] = max(4, min(self.scr.h - BOTTOM - 6, down))
             if down != self.pointer[1]:         # pushing against the edge scrolls
                 self.view_y += (down - self.pointer[1]) * 1.6
         if abs(self.view_y) >= 1:
@@ -2043,7 +2248,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return dict(ENGINES).get(self.data["engine"], ENGINES[0][1])
 
     def address(self):
-        self.open_text(self.keyboard("Address or search words", suggest=self.suggest))
+        here = self.view.url if self.view.url.startswith("http") else ""
+        self.open_text(self.keyboard("Search or type an address", here, suggest=self.suggest, whole=True))
 
     def from_phone(self):
         """A code to scan with a phone, which then can send an address or words."""
@@ -2295,7 +2501,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def help(self):
         self.message("Buttons",
-                     "Left stick: mouse pointer; push it against the edge to scroll\nRight stick: scroll\n"
+                     "Left stick: mouse pointer, also for the bar at the top and in menus\nPush it against the edge, or use the right stick: scroll\n"
                      "D-pad: jump between links\nA or left stick click: open     B: back\n"
                      "L1 / R1: page up / down     L2 / R2: zoom out / in\n"
                      "Right stick click: top or end of the page\nX: next link     Y: address or search\n"
@@ -2938,6 +3144,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     # ------------------------------------------------------------ main loop
     def handle(self, key):
         view = self.view
+        if key in ("a", "l3") and self.over:
+            self.pointed = time.time()
+            self.use(self.over)
+            return
         if self.finding and self.finding[1] and key in ("a", "x", "b"):
             if key == "b":
                 self.finding = None

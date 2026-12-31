@@ -493,6 +493,140 @@ def stumble(app, base):
     app.collect, app.downloads.all, app.stumbled = real, [], 0
 
 
+def bar(app, base):
+    """The bar at the top, menus and the keyboard, all with the pointer."""
+    def at(x, y):
+        app.pointer, app.pointed = [float(x), float(y)], time.time()
+        app.aim()
+
+    def tool(name):
+        x, y, w, h = next(t[:4] for t in app.tools() if t[4] == name)
+        at(x + (w / 2 if name != "address" else 30), y + h / 2)
+        return app.over
+
+    def press(name):
+        tool(name)
+        app.handle("a")
+        settle(app)
+    app.history, app.ahead, app.others = [], [], []
+    app.data["bookmarks"] = []
+    app.go(base + "/words")
+    settle(app)
+    names = ["back", "forward", "reload", "home", "mark", "address", "pages", "menu"]
+    check("bar: every part can be pointed at", [tool(n) for n in names] == names, [tool(n) for n in names])
+    app.draw_page()
+    check("bar: no link is chosen meanwhile", app.view.focus is None)
+    x, y, w, h = [t[:4] for t in app.tools() if t[4] == "address"][0]
+    check("bar: it fits", x > 130 and w > 200 and all(t[0] + t[2] <= app.scr.w for t in app.tools()), app.tools())
+    app.go(base + "/story")
+    settle(app)
+    check("bar: back, and nothing to go forward to", app.can("back") and not app.can("forward"))
+    press("back")
+    check("bar: back works", app.view.url.endswith("/words") and app.can("forward"), app.view.url)
+    press("forward")
+    check("bar: and forward", app.view.url.endswith("/story") and not app.can("forward") and app.can("back"), app.view.url)
+    press("back")
+    app.go(base + "/keep")
+    settle(app)
+    check("bar: a new page ends going forward", not app.can("forward"))
+    view = app.view
+    press("reload")
+    check("bar: reload", app.view is not view and app.view.url == view.url and len(app.history) == 2, len(app.history))
+    press("mark")
+    check("bar: bookmark", [b[1] for b in app.data["bookmarks"]] == [app.view.url])
+    press("mark")
+    check("bar: and not", app.data["bookmarks"] == [])
+    app.questions = []
+    press("pages")
+    press("menu")
+    check("bar: open pages and the menu", [q[0] for q in app.questions] == ["Open pages", "Menu"], app.questions)
+    asked = []
+    keys, app.keyboard = app.keyboard, lambda title, value="", **more: asked.append((value, more.get("whole"))) or base + "/story"
+    press("address")
+    app.keyboard = keys
+    check("bar: the address, to change or to type over", asked == [(base + "/keep", True)] and app.view.url.endswith("/story"), asked)
+    press("home")
+    check("bar: home", app.view.url == "about:home" and not any(t[4] == "mark" for t in app.tools()))
+    app.pointed = 0
+    check("bar: the directions leave it", app.over is None)
+
+    # menus and the keyboard: the stick is pushed until the pointer is there
+    del app.menu, app.keyboard
+    real, wanted = app.events, []
+
+    def events(wait=0):
+        out = [k for k in real(1) if False]
+        if not wanted:
+            return out + ["b"]
+        goal = wanted[0]
+        if isinstance(goal, str):
+            app.inp.left = [0.0, 0.0]
+            return [wanted.pop(0)]
+        dx, dy = goal[0] - app.pointer[0], goal[1] - app.pointer[1]
+        far = max(abs(dx), abs(dy))
+        if far < 6:
+            app.inp.left = [0.0, 0.0]
+            wanted.pop(0)
+        else:
+            size = min(1.0, max(0.25, far / 60.0))
+            app.inp.left = [dx / far * size, dy / far * size]
+        return out
+    app.events = events
+    options = ["Number %d" % n for n in range(30)]
+    middle = app.scr.w / 2.0
+    try:
+        app.pointer, app.pointed = [middle, 300.0], time.time()
+        wanted[:] = [(middle, 8 + 46 + 30 * 2 + 14), "a"]
+        got = app.menu("Many", options)
+        check("menu: the row under the pointer", got == 2, got)
+        wanted[:] = [(3, 200), "a"]
+        check("menu: a press beside it closes it", app.menu("Many", options) is None and not wanted)
+        wanted[:] = ["down", "down", "a"]
+        check("menu: the directions still work", app.menu("Many", options) == 2)
+        app.pointer = [middle, 300.0]
+        wanted[:] = [(middle, app.scr.h - 2)] + ["none"] * 1 + ["a"]
+        push = time.time() + 20
+        real_events = events
+
+        def down(wait=0):               # held at the lower end, the list goes on
+            app.inp.left = [0.0, 1.0] if app.pointer[1] < app.scr.h - 95 else [0.0, 0.02]
+            time.sleep(0.01)
+            if time.time() > push or seen and seen[-1] == "Number 29":
+                app.inp.left = [0.0, 0.0]
+                return ["b"]
+            return []
+        seen, text = [], app.scr.text
+
+        def note(x, y, words, *more):
+            if str(words).startswith("Number "):
+                seen.append(words)
+            return text(x, y, words, *more)
+        app.scr.text, app.events = note, down
+        app.menu("Many", options)
+        del app.scr.text
+        check("menu: a long one moves on at its end", seen[-1] == "Number 29", seen[-1])
+        app.events = events
+        x = (app.scr.w - 600) / 2.0 + 18 if app.scr.w > 624 else 30
+        w = min(app.scr.w - 24, 600) - 36
+        top = (app.scr.h - 330) // 2 + 46 + 44
+        wanted[:] = [(x + w * 0.05, top + 38 + 19), "a", (x + w * 0.95, top + 38 + 19), "a", (x + w * 0.95, top + 4 * 38 + 19), "a"]
+        got = app.keyboard("Type", "old", whole=True)
+        check("keyboard: keys under the pointer, typed over what was marked", got == "qp", got)
+        wanted[:] = ["x", "start"]
+        check("keyboard: delete takes all that is marked", app.keyboard("Type", "old", whole=True) == "")
+        wanted[:] = ["r2", "x", "start"]
+        check("keyboard: moving on keeps it", app.keyboard("Type", "old", whole=True) == "ol")
+        wanted[:] = ["start"]
+        check("keyboard: nothing typed, nothing changed", app.keyboard("Type", "old", whole=True) == "old")
+        flip = [0]
+        wanted[:] = [(middle, app.scr.h / 2.0 - 74 + 46 + 34 + 16), "a", "b"]
+        app.switches("Two", lambda: [("one", ["off", "on"], 0, lambda v: flip.append("one")), ("two", ["off", "on"], flip[0], lambda v: flip.__setitem__(0, v))])
+        check("settings: a press changes the row under the pointer", flip == [1], flip)
+    finally:
+        del app.events
+        app.inp.left = [0.0, 0.0]
+
+
 def articles():
     check("no article in a list of links", reader.article("<ul>" + "<li><a href=/x>A long name for a link in a list</a></li>" * 50 + "</ul>") is None)
     check("no article in nothing", reader.article("") is None)
@@ -525,6 +659,7 @@ def main():
             late(app, base)
             endless(app, base)
             stumble(app, base)
+            bar(app, base)
         app.stop_engine()
         app.stop_painter()
     print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall checks passed")
