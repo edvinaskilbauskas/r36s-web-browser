@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.21.0
+
+- When Google turns a search away to check for robots, the browser can use your other search engine from then on without asking:
+  choose "Always do that", or Start > Settings > If Google refuses. A note says where the results are from
+
 ## 0.20.0
 
 - YouTube: search it, look through channels and playlists, and watch films and live broadcasts full screen, with sound. Links to YouTube on other pages

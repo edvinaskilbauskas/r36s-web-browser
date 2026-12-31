@@ -145,7 +145,7 @@ browser on a small console, so some things are out of reach:
 - **No** browser games or file uploads
 - **No** big web apps such as Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
-  search works, but asks for such a check after many searches in a short time; the browser then offers another search engine
+  often asks for such a check before it shows results; the browser then searches with another engine, if you like without asking each time
 - GIF pictures move, and so do small things that keep turning, blinking or bouncing. Other animations show how they end.
   Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Small headers, bars at the bottom and menus beside the text stay on the screen; larger parts that would stick to it scroll along
 

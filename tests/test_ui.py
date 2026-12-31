@@ -320,6 +320,17 @@ def recent(app, base, play, check, script):
     script.append("a")
     check("not with Google again", app.turned_away(sorry) and app.view.url.endswith("/find?q=red+panda"), app.view.url)
     app.data["engine"] = "DuckDuckGo"
+    play()
+    script.extend(["down", "a"])                # Always do that
+    check("it can be told to do so always", app.turned_away(sorry) and app.view.url.endswith("/find?q=red+panda") and app.load_data()["elsewhere"], app.view.url)
+    play()
+    asked, menu = [], app.menu
+    app.menu = lambda title, *_, **__: asked.append(title)
+    check("then without a question, but it says so", app.turned_away(sorry.replace("panda", "fox")) and app.view.url.endswith("/find?q=red+fox")
+          and not asked and "DuckDuckGo" in app.toast[0], (app.view.url, asked, app.toast))
+    check("without words it asks", not app.turned_away("https://www.google.com/sorry/index") and len(asked) == 1)
+    app.menu, app.data["elsewhere"] = menu, False
+    play()
     kept = []
     for value in ("CAAaBgiAk9HZ", "CAESHAgBEhIaAB"):
         browser.net.set_page_cookie(browser.GOOGLE, "SOCS=%s; Domain=.google.com; Path=/; Secure" % value)

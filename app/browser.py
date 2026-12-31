@@ -82,6 +82,7 @@ DEFAULTS = {
     "styled": True,             # pages as their makers meant them, not just text
     "engine": "DuckDuckGo",     # one of ENGINES
     "google": "",               # the answer to its question about cookies, the only cookie that is kept
+    "elsewhere": False,         # when Google turns a search away, ask the other engine without a question
     "stay": False,              # keep logins on the card
     "placing": False,           # games go to their folder without a question
     "history": True,            # remember visited pages and searches
@@ -1040,13 +1041,20 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         asked = urllib.parse.parse_qs(parts.query).get("continue", [""])[0]
         words = urllib.parse.parse_qs(urllib.parse.urlsplit(asked).query).get("q", [""])[0].strip()
         name = self.data["engine"] if self.data["engine"] != "Google" else ENGINES[0][0]
-        if self.menu("Google wants a bigger browser",
-                     [("Search with " + name) if words else "Open " + name, "Show Google's page"],
-                     "Google asks this browser to prove that it is not a robot, with a test that does not run here. "
-                     "It does so after many searches in a short time; later it may work again." +
-                     ("\nYour search: " + words if words else "")) != 0:
-            return False
+        always = bool(words) and self.data["elsewhere"]
+        if not always:
+            options = [("Search with " + name) if words else "Open " + name] + ["Always do that"] * bool(words) + ["Show Google's page"]
+            pick = self.menu("Google wants a bigger browser", options,
+                             "Google asks this browser to prove that it is not a robot, with a test that does not run here. "
+                             "Later it may work again." + ("\nYour search: " + words if words else ""))
+            if pick is None or pick == len(options) - 1:
+                return False
+            if pick == 1:
+                self.data["elsewhere"] = True
+                self.save_data()
         self.go(dict(ENGINES).get(name, ENGINES[0][1]) + urllib.parse.quote_plus(words))
+        if always:
+            self.toast = ("Google turned this away. These results are from %s." % name, time.time() + 4)
         return True
 
     def open_visit(self, visit):
@@ -2625,6 +2633,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     switch("Ads and trackers", "ads", "skipped", "allowed"),
                     ("Search with", names, names.index(d["engine"]) if d["engine"] in names else 0,
                      lambda n: d.update(engine=names[n])),
+                    switch("If Google refuses", "elsewhere", "ask", "use %s" % (d["engine"] if d["engine"] != "Google" else names[0])),
                     switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
                     ("Website logins", "kept on the card" if d["stay"] else "until you close the browser", None, self.login_settings),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
