@@ -44,6 +44,7 @@ flowchart LR
     B --> K["logins.py<br>cookies kept on the card"]
     B --> U["update.py<br>online updates"]
     B --> V["video.py<br>videos, through ffmpeg"]
+    E --> O["sound.py<br>music in a page, through ffmpeg"]
     V --> H["hls.py<br>streams in pieces"]
     B --> T["tube.py<br>YouTube, through yt-dlp"]
     E --> W["sockets.py<br>WebSocket, EventSource"]
@@ -76,6 +77,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_speed.py` | kept connections, files and compiled scripts kept on the card, order of the pictures |
 | `test_tube.py` | YouTube's addresses, pages and films, with a stand-in for yt-dlp; never asks YouTube |
 | `test_video.py` | moving pictures, videos, and installing ffmpeg with a made-up `apt-get`; plays only if ffmpeg is there |
+| `test_sound.py` | `<audio>` and `new Audio()` as scripts see them, with a made-up speaker; only if ffmpeg is there |
 | `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers, bars and menus that stay, parts that scroll sideways, what the pointer is on and what changes under it, site icons |
 | `test_frames.py` | embedded pages shown in place: which ones, that nothing in them gets out of its box, their styles and forms |
 | `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |

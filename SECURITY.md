@@ -14,8 +14,8 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   events: at most six per page, closed when you leave it.
 - Fonts that websites bring along are unpacked and drawn inside `pagehost`, behind its lock. They are limited to
   600 KB each, and can be turned off.
-- Videos are played by `ffmpeg`, which is **not** sandboxed: it reads the file from the network itself. Only for streams in pieces (HLS) does the browser fetch them, with its usual checks. It starts
-  only when you press play, is limited to web addresses, and has certificates checked. If the console has no
+- Videos and music are played by `ffmpeg`, which is **not** sandboxed: it reads the file from the network itself. Only for streams in pieces (HLS) does the browser fetch them, with its usual checks. It starts
+  only when you press play (for music: not before you have pressed something on the page), is limited to web addresses, and has certificates checked. If the console has no
   `ffmpeg`, the browser installs it with `apt-get` as root, from the servers the system is set up with. It stops if
   that would replace or remove any other package.
 - Updates come only from this repository's releases, over a checked connection, and have to

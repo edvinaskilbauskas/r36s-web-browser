@@ -21,7 +21,7 @@ import downloads  # noqa: E402
 import history  # noqa: E402
 import net  # noqa: E402
 import phone  # noqa: E402
-from page import Field, Layout, Link, Page, Style, form_request, resolve  # noqa: E402
+from page import Field, Layout, Link, Page, Style, fitting, form_request, resolve  # noqa: E402
 
 SLOW = float(os.environ.get("SLOW", "1"))
 FAILS = []
@@ -225,6 +225,18 @@ def resuming():
     server.shutdown()
 
 
+def pictures():
+    """Which of several sizes of a picture is taken."""
+    several = "/a.png 100w, /b,c.png 480w , /d.png 2000w"
+    for name, sizes, want in (("small", "44px", "/a.png"), ("by the screen", "(max-width: 600px) 100vw, 50vw", "/b,c.png"), ("whole", "", "/d.png"), ("odd", "calc(1px + 2vw)", "/d.png")):
+        check("srcset: " + name, fitting(several, sizes) == want, fitting(several, sizes))
+    check("srcset: only for sharper screens", fitting("/a.png 1x, /b.png 2x", "") is None)
+    shown = Page("https://a.test/", '<img src="/big.png" srcset="/a.png 100w, /big.png 900w" sizes="50px">')
+    check("srcset: in the page", shown.items[0][1] == "https://a.test/a.png" and 'src="/a.png"' in shown.styled_html(), shown.styled_html())
+    field = Page("https://a.test/", "<form><input type=range min=2 max=x step=.5 value=3></form>").targets[0]
+    check("slider: its ends", field.scale == (2.0, 100.0, 0.5), field.scale)
+
+
 def frames():
     """What stands in for an <iframe>."""
     boxes = lambda html, **more: [(t.url, t.frame[0], t.frame[1], t.video) for t in Page("https://a.test/b/", html, **more).targets if isinstance(t, Link) and t.frame]
@@ -276,6 +288,7 @@ def main():
     for broken in ("</ul></ul></b><li>x", "<a href='http://[bad'>x</a>", "<table><tr><td>", "<p" * 50):
         Page("https://a.test/", broken)
 
+    pictures()
     frames()
     resuming()
 

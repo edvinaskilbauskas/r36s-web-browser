@@ -497,6 +497,18 @@ def main():
           [shell.at(300, y) for y in range(5, 930, 100)])
     check("and what is fixed to the bottom comes last", 1000 <= ends <= 1030 and shell.at(300, int(ends) - 10) == (255, 0, 0), ends)
     shell.p.stop()
+    bar = """<style>body{margin:0}#bar{position:fixed;left:0;width:200px;bottom:0;background:#fff}.list{overflow-y:auto}.list div{height:30px;background:#f00}
+      input{position:absolute;left:300px;top:20px;appearance:none;background:none;width:100px;height:20px;margin:0;border:0;padding:0;color:#f00}</style><input type=range min=0 max=10 value=10>
+      <div id=bar><div style="%s"><div class=list style="%s">%s<a href="/last">last</a></div></div><div style="height:40px;background:#00f"></div></div>"""
+    held = Shown(here, "<body style='background:#000'>" + bar % ("height:100px;overflow:hidden;display:flex;flex-direction:column", "flex:1;min-height:0", "<div></div>" * 6), height=422)
+    total = int(held.layout.height)
+    check("a list in a player at the bottom ends above its buttons", held.at(100, 20) != (255, 0, 0) and [held.at(100, y) for y in (total - 60, total - 20)] == [(255, 0, 0), (0, 0, 255)]
+          and not any(isinstance(t, Link) for t, _ in held.layout.targets), (total, [held.at(100, y) for y in range(5, min(total, 420), 20)]))
+    check("a slider has a knob and no words", held.at(392, 30) == (255, 255, 255) and not any(held.at(x, y) == (255, 0, 0) for x in range(300, 380, 2) for y in range(20, 40, 2)), held.at(392, 30))
+    held.p.stop()
+    held = Shown(here, bar % ("", "max-height:100px", "<div></div>" * 6), height=422)
+    check("... but a banner with its button in there shows all of it", any(isinstance(t, Link) for t, _ in held.layout.targets), held.layout.height)
+    held.p.stop()
     shell = Shown(here, """<html><head><style>body{margin:0;background:#102030} .row{height:100px}
       #main{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;flex-direction:column;overflow:hidden}
       #in{flex:1 1 auto;overflow:auto} #few{height:50px;overflow:hidden}</style></head><body>

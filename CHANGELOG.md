@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.31.0
+
+- Music plays in websites, such as on eddiekmusic.lt, and goes on while you scroll and move around in the site. It needs `ffmpeg` like videos do,
+  and the browser gets that the first time. Leaving the site ends it
+- Fixed: many websites made with Next.js showed up, but nothing in them worked
+- Sliders look like sliders and can be moved: press A on one, then left and right. That is also how to get to another place in a song
+- Pictures that a website offers in several sizes are loaded in the one that fits this screen, which is faster
+- Lists in a player at the bottom of the screen no longer cover its buttons
+
 ## 0.30.0
 
 - Pages move: parts that fade or slide in once do so, and so does what a click, the pointer or a script changes. Larger things may keep moving too.

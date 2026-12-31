@@ -1,12 +1,12 @@
-.PHONY: build test test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places test_frames test_sockets test_pages test_changes test_follow test_kept test_ports test_homebrew test_uploads test_tube package run
+.PHONY: build test test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places test_frames test_sockets test_pages test_changes test_follow test_kept test_ports test_homebrew test_uploads test_tube test_sound package run
 GAMES ?= $(HOME)/browser-test
 
 build:
 	native/build.sh
 
-test: test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places test_frames test_sockets test_games test_pages test_changes test_follow test_kept test_ports test_homebrew test_uploads test_tube
+test: test_core test_scripts test_render test_ui test_simple test_update test_speed test_video test_places test_frames test_sockets test_games test_pages test_changes test_follow test_kept test_ports test_homebrew test_uploads test_tube test_sound
 
-test_core test_scripts test_render test_ui test_update test_speed test_video test_places test_frames test_sockets test_games test_pages test_changes test_follow test_kept test_ports test_homebrew test_uploads test_tube:
+test_core test_scripts test_render test_ui test_update test_speed test_video test_places test_frames test_sockets test_games test_pages test_changes test_follow test_kept test_ports test_homebrew test_uploads test_tube test_sound:
 	python3 tests/$@.py
 
 test_simple:

@@ -58,6 +58,7 @@ and it is built for 1 GB of memory.
 
 **YouTube and video**
 
+- **Music:** songs that websites play, while you go on reading there
 - **YouTube:** search, channels, playlists, films and live broadcasts, full screen with sound
 - **MP4, WebM and HLS** videos and live streams on other websites
 
@@ -174,7 +175,8 @@ It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built
 Good for reading, searching, wikis, forums, project pages and downloads. This is a small
 browser on a small console, so some things are out of reach:
 
-- Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first one installs
+- Music from websites stops when you leave the site
+- Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first video or song installs
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space
 - YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download, with films up to
   360p. **No** signing in, and no other streaming sites

@@ -106,7 +106,10 @@ def main():
         + button("blob", "a.src=URL.createObjectURL(new Blob([Uint8Array.from(atob('%s'),c=>c.charCodeAt(0))],{type:'audio/wav'}));a.play().then(()=>say('blob '+a.duration.toFixed(1)))" % base64.b64encode(song(0.6)).decode())
         + "<script>a.src='/short.wav';a.play().catch(e=>say(e.name))</script>"))
     waits(tab, "nothing plays before the reader pressed something", ["said: NotAllowedError"])
-    waits(tab, "the length is known before", ["loadedmetadata"])
+    tab.settle(1)
+    check("... nor is its sound looked at", "/short.wav" not in ASKED, ASKED)
+    press(tab, "quiet")
+    waits(tab, "then the length is known", ["loadedmetadata"])
     press(tab, "short")
     waits(tab, "a sound plays to its end", ["said: resolved false 1.2", "emptied play loadedmetadata playing pause ended"])
     press(tab, "long")
@@ -154,6 +157,13 @@ def main():
     check("http becomes https in a secure page", tab.eng.playable("http://example.com/a.mp3") == "https://example.com/a.mp3")
     tab.eng.stop()
     engine.private = was
+
+    # Next.js wants document.currentScript in what a promise does right after a script.
+    tab = Tab(here + "/", "<p id=o></p><script id=first>Promise.resolve().then(()=>{o.textContent='in: '+(document.currentScript&&document.currentScript.id)})</script>"
+              "<p id=p></p><script>addEventListener('unhandledrejection',e=>{p.textContent='reason: '+e.reason.message});Promise.reject(new Error('nobody'));Promise.reject(1).catch(()=>{})</script>")
+    waits(tab, "a script counts as running while its promises go on", ["in: first"])
+    waits(tab, "a promise that failed is reported", ["reason: nobody"])
+    tab.eng.stop()
 
     check("volume", struct.unpack("<2h", sdl.quieter(struct.pack("<2h", 10000, -10000), 0.5)) == (5000, -5000))
     print("\n%d failed" % len(FAILS) if FAILS else "\nall passed")

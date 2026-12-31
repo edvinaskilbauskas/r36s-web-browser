@@ -17,7 +17,7 @@ import video
 RATE, SECOND = video.RATE, video.SECOND
 PIECE = SECOND // 20            # bytes handed on at a time
 AHEAD = 200                     # pieces kept ready, so a slow network is not heard
-QUEUED = SECOND * 3 // 10       # with the speaker; as long as a new volume takes to be heard
+QUEUED = SECOND                 # with the speaker, so that a busy page does not interrupt it
 ENOUGH = 8                      # pieces to begin with
 MOST = 3                        # sounds that are looked at before anybody plays them
 TELL = 0.5                      # seconds between two messages about the time
@@ -100,7 +100,7 @@ class Sound:
         self.where, self.referer, self.own = where, referer, own
         self.wanted, self.begun, self.alive = False, bool(m.get("look")), True     # wanted: play
         self.place, self.length, self.rate = 0.0, None, 1.0
-        self.volume = 1.0
+        self.volume = self.loud = 1.0           # wanted, and how the speaker got it
         self.jump = None                        # seconds to go to
         self.flow = self.speaker = None
         self.tail = b""                         # what the speaker got last
@@ -140,7 +140,7 @@ class Sound:
     def run(self):
         try:
             while self.alive:
-                self.bell.wait(0.03 if self.running else 0.05 if self.begun and (self.wanted or not self.known()) else 1.0)
+                self.bell.wait(0.03 if self.running else 0.05 if self.begun and self.owner.engine.seq and (self.wanted or not self.known()) else 0.5)
                 self.bell.clear()
                 if self.alive:
                     self.step()
@@ -183,7 +183,7 @@ class Sound:
             self.end_flow()
             self.place = min(at, self.length) if self.length else at
             self.tell("seeked", at=self.place)
-        if not self.begun:
+        if not self.begun or not self.owner.engine.seq:     # ffmpeg sees nothing of a page before the reader has pressed something there
             return
         if not self.wanted:
             if self.speaker:
@@ -240,6 +240,13 @@ class Sound:
             if self.again:
                 self.give(self.again)
                 self.again = b""
+        if self.volume != self.loud:            # at once, not when what is waiting has been heard
+            left = sdl.QueuedAudio(self.speaker)
+            sdl.ClearAudio(self.speaker)
+            if left:
+                waiting, self.tail = self.tail[-left:], self.tail[:-left]
+                self.give(waiting)
+            self.loud = self.volume
         while sdl.QueuedAudio(self.speaker) < QUEUED:
             data = flow.take()
             if data is None:
