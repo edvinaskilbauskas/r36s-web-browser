@@ -1,6 +1,7 @@
-"""Icons of visited sites, for the start page. Kept on the card, and deleted with the history."""
+"""Icons of visited sites and small pictures of their pages, for the start page. Kept on the card, and deleted with the history."""
 
 import base64
+import hashlib
 import os
 import re
 import shutil
@@ -99,4 +100,53 @@ class Icons:
     def clear(self):
         self.held.clear()
         self.busy.clear()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+class Shots:
+    """What pages looked like."""
+
+    W, H, MOST = 168, 110, 60
+
+    def __init__(self, folder):
+        self.folder, self.on, self.held = folder, True, {}
+
+    def path(self, url):
+        return os.path.join(self.folder, hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:24] + ".png")
+
+    def get(self, url):
+        """A data: address, or ""."""
+        if url not in self.held:
+            try:
+                with open(self.path(url), "rb") as fh:
+                    self.held[url] = "data:image/png;base64," + base64.b64encode(fh.read(LARGEST)).decode()
+            except OSError:
+                self.held[url] = ""
+        return self.held[url]
+
+    def keep(self, url, bgra):
+        """In the background: packing and the card take their time."""
+        if self.on:
+            threading.Thread(target=self.write, args=(url, bgra), daemon=True).start()
+
+    def write(self, url, bgra):
+        try:
+            # Fewer shades: hardly seen at this size, and a third of the bytes.
+            raw = png(self.W, self.H, bytearray(bgra).translate(bytes(min(255, n + 4) & 0xF8 | min(255, n + 4) >> 5 for n in range(256))))
+            os.makedirs(self.folder, exist_ok=True)
+            path = self.path(url)
+            with open(path + ".tmp", "wb") as fh:
+                fh.write(raw)
+            os.replace(path + ".tmp", path)
+            self.held.pop(url, None)
+            have = sorted((os.path.join(self.folder, f) for f in os.listdir(self.folder)), key=os.path.getmtime)
+            for old in have[:max(0, len(have) - self.MOST)]:
+                os.remove(old)
+            if not self.on:             # cleared meanwhile
+                self.clear()
+        except OSError as exc:
+            print("no picture of the page kept:", exc)
+
+    def clear(self):
+        self.held.clear()
         shutil.rmtree(self.folder, ignore_errors=True)

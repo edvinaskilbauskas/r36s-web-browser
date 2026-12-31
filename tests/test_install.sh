@@ -44,18 +44,21 @@ refuses "refuses a broken zip" "not a working zip" "$CARD" install "$WORK/junk.z
 check "nothing was left behind" gone "$CARD/ports/webbrowser"
 
 run "$CARD" install "$ZIP"
-for f in "ports/Web Browser.sh" "tools/Web Browser.sh" ports/webbrowser/{browser.py,VERSION,js/jshost-aarch64,render/pagehost-aarch64}; do
+for f in ports/EddieKBrowser.sh tools/EddieKBrowser.sh ports/webbrowser/{browser.py,VERSION,js/jshost-aarch64,render/pagehost-aarch64}; do
   check "installed $f" test -s "$CARD/$f"
 done
-check "launcher has Unix line ends" unix_file "$CARD/ports/Web Browser.sh"
+check "launcher has Unix line ends" unix_file "$CARD/ports/EddieKBrowser.sh"
+check "no second launcher under the old name" gone "$CARD/ports/Web Browser.sh" "$CARD/tools/Web Browser.sh"
 
+echo old > "$CARD/ports/Web Browser.sh"         # as versions up to 0.12.0 left it
 echo bookmarks > "$CARD/ports/webbrowser/data.json"
 echo damaged > "$CARD/ports/webbrowser/browser.py"
 run "$CARD" install "$ZIP" > /dev/null
 check "installing again repairs files" grep -q import "$CARD/ports/webbrowser/browser.py"
+check "the launcher of an older version goes" gone "$CARD/ports/Web Browser.sh"
 check "bookmarks are kept" grep -q bookmarks "$CARD/ports/webbrowser/data.json"
 
 run "$CARD" remove
-check "removed" gone "$CARD/ports/webbrowser" "$CARD/ports/Web Browser.sh" "$CARD/tools/Web Browser.sh"
+check "removed" gone "$CARD/ports/webbrowser" "$CARD/ports/EddieKBrowser.sh" "$CARD/tools/EddieKBrowser.sh"
 check "games and other ports are untouched" cmp <(cat "$CARD/gb/game.sav" "$CARD/ports/othergame/data" "$CARD/ports/Other Game.sh") <(printf 'save\nother\nother\n')
 echo; echo "all checks passed"

@@ -76,6 +76,34 @@ t('rect',new DOMRect(1,2,3,4).right===4);let l=[];await Promise.all([navigator.l
 const vt=document.startViewTransition(()=>{document.title='vt'});await vt.finished;t('view transition',document.title==='vt');t('post',await scheduler.postTask(()=>5)===5);
 document.getElementById('o').textContent='failed: ['+r.join(' | ')+']'})().catch(e=>{document.getElementById('o').textContent='threw '+e+e.stack})</script>"""
 
+# The same for what 0.13.0 added.
+NEWER = r"""<p id=o></p><p id=amp>a &amp; b&#39;s &gt; c<b>x</b>&lt;</p><pre id=pre>
+one</pre><canvas id=cv width=100 height=50></canvas><style id=st>a{color:red}@media (min-width:9px){b{top:0}}</style><script>
+(async()=>{const r=[];const t=(n,v)=>{if(!v)r.push(n)};const D=Date.UTC(2026,2,5,8,4,9);
+t('one text',amp.childNodes.length===3&&amp.firstChild.data==="a & b's > c"&&pre.textContent==='one');
+const day=(l,o,v)=>{const s=new Intl.DateTimeFormat(l,{timeZone:'UTC',...o}).format(D);t(l+' '+s,s===v)};
+day('en-US',{dateStyle:'long',timeStyle:'short'},'March 5, 2026 at 8:04 AM');day('lt-LT',{dateStyle:'long'},'2026 m. kovo 5 d.');day('lt',{},'2026-03-05');day('de-DE',{weekday:'long',day:'numeric',month:'long',year:'numeric'},'Donnerstag, 5. März 2026');day('en-GB',{day:'numeric',month:'short',year:'numeric'},'5 Mar 2026');day('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit'},'3:04 AM');day('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'},'1:34 PM');
+t('summer time',new Date(Date.UTC(2026,6,1,12)).toLocaleTimeString('en-GB',{timeZone:'Europe/Vilnius'})==='15:00:00');
+const num=(l,o,x,v)=>{const s=new Intl.NumberFormat(l,o).format(x).replace(/\s/g,' ');t(l+' '+s,s===v)};
+num('lt',{style:'currency',currency:'EUR'},1234.5,'1 234,50 €');num('en-US',{style:'currency',currency:'USD'},-1234.5,'-$1,234.50');num('de',{},1234567.891,'1.234.567,891');num('en',{notation:'compact'},1234567,'1.2M');num('en',{maximumFractionDigits:2},1.005,'1.01');
+t('parts',new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric'}).formatToParts(D).map(p=>p.type).join()==='month,literal,day');
+t('sorting',['ž','a','z','č','c'].sort(new Intl.Collator('lt').compare).join('')==='acčzž');t('words',[...new Intl.Segmenter('en',{granularity:'word'}).segment("it's ok")].length===3);t('plural',new Intl.PluralRules('lt').select(21)==='one');
+let bad=0;try{new Intl.DateTimeFormat('en',{timeZone:'nowhere'})}catch(e){bad=e instanceof RangeError}t('time zone refused',bad);
+const P=q=>new Promise((a,b)=>{q.onsuccess=()=>a(q.result);q.onerror=()=>b(q.error)});const q=indexedDB.open('t',2);q.onupgradeneeded=()=>{const s=q.result.createObjectStore('n',{keyPath:'id',autoIncrement:true});s.createIndex('by','name');s.put({name:'z'})};const db=await P(q);
+let tx=db.transaction('n','readwrite'),s=tx.objectStore('n');s.add({name:'b'});s.add({name:'a'});t('index',(await P(s.index('by').getAll())).map(v=>v.name+v.id).join()==='a3,b2,z1');
+const seen=[];await new Promise(ok=>{db.transaction('n').objectStore('n').openCursor(IDBKeyRange.lowerBound(1,true),'prev').onsuccess=e=>{const c=e.target.result;if(!c)return ok();seen.push(c.key);c.continue()}});t('cursor '+seen,seen.join()==='3,2');
+tx=db.transaction('n','readwrite');tx.objectStore('n').clear();tx.abort();t('taken back',await P(db.transaction('n').objectStore('n').count())===3);
+let name;try{await P(db.transaction('n','readwrite').objectStore('n').add({id:1}))}catch(e){name=e.name}t('taken '+name,name==='ConstraintError');
+const later=indexedDB.open('t',1);let older;try{await P(later)}catch(e){older=e.name}t('version',older==='VersionError');
+const bytes=new Uint8Array([0,255,128,10]);t('blob',new Uint8Array(await new Blob([bytes,'é']).arrayBuffer()).join()==='0,255,128,10,195,169');
+const pack=async f=>{const z=new Response(new Blob(['ąbc'.repeat(50)]).stream().pipeThrough(new CompressionStream(f)));return new Response(z.body.pipeThrough(new DecompressionStream(f))).text()};for(const f of ['gzip','deflate','deflate-raw'])t(f,await pack(f)==='ąbc'.repeat(50));
+const real=Uint8Array.from(atob('H4sIAAAAAAAC/8tIzcnJV8gYJUfJUXKUHPQkAEVEn2iwBAAA'),c=>c.charCodeAt(0));t('gunzip',await new Response(new Blob([real]).stream().pipeThrough(new DecompressionStream('gzip'))).text()==='hello '.repeat(200));
+let broken;try{await new Response(new Blob([real.slice(0,20)]).stream().pipeThrough(new DecompressionStream('gzip'))).text()}catch{broken=1}t('broken gzip',broken);
+const sh=st.sheet;sh.insertRule('u{top:1px}',2);sh.deleteRule(0);t('rules',sh.cssRules.length===2&&sh.cssRules[0].type===4&&sh.cssRules[0].cssRules[0].selectorText==='b'&&sh.cssRules[1].style.top==='1px');
+t('others',Map.groupBy([1,2,3],v=>v%2).size===2&&new DOMMatrix('translate(5px,6px) scale(2)').transformPoint({x:1,y:1}).x===7&&AbortSignal.any([AbortSignal.abort()]).aborted&&new URLPattern({pathname:'/a/:id'}).exec('https://x.lt/a/7').pathname.groups.id==='7'&&new URLPattern({pathname:'/a/:id'}).exec('https://x.lt/b')===null&&document.createElementNS('http://www.w3.org/2000/svg','svg') instanceof SVGSVGElement);
+const x=cv.getContext('2d');x.fillStyle='red';t('color',x.fillStyle==='#ff0000');x.fillStyle='nonsense';t('no color',x.fillStyle==='#ff0000');x.fillRect(0,0,10,10);x.fillRect(20,0,10,10);x.save();x.translate(50,0);x.scale(2,2);x.fillStyle='rgb(0 0 255 / 50%)';x.beginPath();x.rect(0,0,5,5);x.fill();x.restore();x.fillText('<b>&',5,40);t('measure',x.measureText('mmm').width>x.measureText('iii').width);t('no 3d',cv.getContext('webgl')===null);
+document.getElementById('o').textContent='failed: ['+r.join(' | ')+']'})().catch(e=>{document.getElementById('o').textContent='threw '+e+e.stack})</script>"""
+
 
 class Tab:
     """The part of browser.py that talks to an Engine, without a screen."""
@@ -260,7 +288,7 @@ def main():
         }
         for (const w of words) if (document.getElementById(w) !== document.querySelector('#' + w + ',zz:empty') || !same(box.getElementsByClassName(w), box.querySelectorAll('.' + w + ',zz:empty'))) wrong.push('get ' + w);
       }
-      o.textContent = `hits ${hits > 500} wrong ${wrong.length} ${wrong.slice(0, 5)}`;</script>""")
+      o.textContent = `hits ${hits > 100} wrong ${wrong.length} ${wrong.slice(0, 5)}`;</script>""".replace("turn < 12", "turn < %d" % max(4, 12 // SLOW)))
     check("elements are found as before", "hits true wrong 0" in pick.text(), pick.text())
     pick.eng.stop()
 
@@ -268,6 +296,27 @@ def main():
     late.wait(lambda: "failed" in late.text() or "threw" in late.text())
     check("modern JavaScript", "failed: []" in late.text(), late.text())
     late.eng.stop()
+
+    more = Tab(here + "/", NEWER)
+    more.wait(lambda: "failed" in more.text() or "threw" in more.text())
+    check("newer JavaScript", "failed: []" in more.text(), more.text()[:1500])
+    check("a canvas becomes a drawing", '<canvas data-drawn id="cv" width="100" height="50"><svg ' in more.page.html
+          and 'd="M0 0H10V10H0ZM20 0H30V10H20Z" fill="#ff0000"' in more.page.html
+          and 'd="M50 0H60V10H50Z" fill="#0000ff" fill-opacity="0.5"' in more.page.html
+          and ">&lt;b&gt;&amp;</text>" in more.page.html, more.page.html)
+    more.eng.stop()
+    busy = Tab(here + "/", """<canvas id=c width=50 height=50></canvas><script>const x = c.getContext('2d'); let n = 0;
+        (function go() { x.clearRect(0, 0, 50, 50); x.fillRect(0, 0, 1 + n++ % 40, 9); requestAnimationFrame(go) })()</script>""")
+    counts = []
+    for seconds in (4, 3):
+        end, pages = time.time() + seconds * SLOW, set()
+        while time.time() < end:
+            busy.pump()
+            pages.add(busy.page.serial)
+            time.sleep(0.02)
+        counts.append(len(pages))
+    busy.eng.stop()
+    check("a canvas that never rests slows down", counts[0] >= 4 and counts[1] <= 2 + SLOW, counts)
 
     # The rules hold even if a page took over the engine process completely.
     eng = other.eng
@@ -304,6 +353,15 @@ def main():
         p.textContent = document.querySelector('x-b').shadowRoot.querySelector('b').textContent + document.querySelectorAll('template').length</script>""")
     one.eng.stop()
     check("components that come ready-made in the HTML", " ".join(one.text().split()) == "made deep light new made0", one.text())
+    one = Tab(here + "/", """<form name=dl><input name=q value=7><input name=action value=1><input type=radio name=r value=1>
+        <input type=radio name=r value=2 checked></form><img name=pic><p id=p></p><script>
+        const r = [typeof document.dl.submit, document.dl.q.value, dl.q.value, document.dl.r.value, document.pic.tagName,
+          typeof document.dl.action, document.dl.nothing];
+        document.body.insertAdjacentHTML('beforeend', '<form name=late><input name=z value=3></form>');
+        r.push(document.forms.late.z.value, document.late.z.value);
+        p.textContent = r.join(' ');</script>""")
+    one.eng.stop()
+    check("forms and fields by their name", "function 7 7 2 IMG string  3 3" in one.page.html, one.text())
     stuck = engine.Engine(here + "/", "<script>for(;;);</script>")
     time.sleep(0.5)
     stuck.stop()

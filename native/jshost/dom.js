@@ -14,6 +14,8 @@ import 'core-js/actual/btoa';
 import { parseHTML } from 'linkedom';
 import { NEXT, VALUE } from 'linkedom-symbols';
 import { speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
+import { addCanvas, contextOf } from './canvas.js';
+import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark } from './modern.js';
 
 const host = globalThis.__host;
@@ -120,14 +122,23 @@ class TextEncoder { get encoding() { return 'utf-8'; } encode(s = '') { return u
 class TextDecoder { constructor(e = 'utf-8') { this.encoding = String(e).toLowerCase(); } decode(d) { return utf8.decode(d); } }
 
 class Blob {
+  #parts; #bytes; #text;
   constructor(parts = [], o = {}) {
     this.type = o.type || '';
-    this._s = parts.map(p => typeof p === 'string' ? p : p instanceof Blob ? p._s : p && p.byteLength !== undefined ? utf8.decode(p) : String(p)).join('');
-    this.size = utf8.encode(this._s).length;
+    this.#parts = [...parts].map(p => typeof p === 'string' || p instanceof Blob ? p : p instanceof ArrayBuffer ? new Uint8Array(p.slice(0)) : ArrayBuffer.isView(p) ? new Uint8Array(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength)) : String(p));
   }
+  get _s() { return this.#text ??= this.#parts.every(p => typeof p === 'string') ? this.#parts.join('') : utf8.decode(this._bytes()); }
+  _bytes() {
+    if (this.#bytes) return this.#bytes;
+    const all = this.#parts.map(p => typeof p === 'string' ? utf8.encode(p) : p instanceof Blob ? p._bytes() : p), out = new Uint8Array(all.reduce((n, b) => n + b.length, 0));
+    let at = 0; for (const b of all) { out.set(b, at); at += b.length; }
+    return this.#bytes = out;
+  }
+  get size() { return this._bytes().length; }
   text() { return Promise.resolve(this._s); }
-  arrayBuffer() { return Promise.resolve(utf8.encode(this._s).buffer); }
-  slice(a, b, type) { return new Blob([this._s.slice(a, b)], { type }); }
+  arrayBuffer() { return Promise.resolve(this._bytes().slice().buffer); } bytes() { return Promise.resolve(this._bytes().slice()); }
+  stream() { return new ReadableStream({ start: c => { if (this.size) c.enqueue(this._bytes().slice()); c.close(); } }); }
+  slice(a, b, type) { return new Blob([this._bytes().slice(a, b)], { type }); }
 }
 /** Addresses that need no network: blob: ones that the page made itself, and data: ones. */
 const blobs = new Map(), leaving = new Map();   // leaving: taken back, but a script added just before may still need it
@@ -203,9 +214,10 @@ class Response {
     return this._stream;
   }
   text() { return this.#take().then(b => b == null ? '' : typeof b === 'string' ? b : b instanceof Blob ? b._s : utf8.decode(b)); }
+  bytes() { return this.arrayBuffer().then(b => new Uint8Array(b)); }
   json() { return this.text().then(parse); }
-  blob() { return this.text().then(s => new Blob([s], { type: this.headers.get('content-type') || '' })); }
-  arrayBuffer() { return this.#take().then(b => b == null ? new ArrayBuffer(0) : typeof b === 'string' ? utf8.encode(b).buffer : b.buffer || b); }
+  blob() { return this.#take().then(b => new Blob(b == null ? [] : [b], { type: this.headers.get('content-type') || '' })); }
+  arrayBuffer() { return this.#take().then(b => b == null ? new ArrayBuffer(0) : typeof b === 'string' ? utf8.encode(b).buffer : b instanceof Blob ? b.arrayBuffer() : b.buffer || b); }
   clone() { const r = new Response(this._b, this); r.url = this.url; return r; }
   static json(v, o) { return new Response(stringify(v), o); }
   static error() { return new Response(null, { status: 0 }); }
@@ -706,7 +718,6 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   const image = proto('HTMLImageElement');
   define(image, 'complete', { get: () => true }); define(image, 'naturalWidth', { get: () => 64 }); define(image, 'naturalHeight', { get: () => 64 });
   method(image, 'decode', () => Promise.resolve());
-  const canvas = proto('HTMLCanvasElement'); method(canvas, 'getContext', () => null); method(canvas, 'toDataURL', () => 'data:,');
   for (const n of ['video', 'audio']) { const p = only(n); method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
 
   const raw = ET.dispatchEvent;
@@ -731,7 +742,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   D.createElement = function (name, o) { const e = make.call(D, String(name).toLowerCase(), o); if (isScript(e)) created.add(e); return e; };
   const own = (k, d) => Object.defineProperty(D, k, { configurable: true, ...d });
   for (const [k, sel] of [['forms', 'form'], ['images', 'img'], ['links', 'a[href],area[href]'], ['scripts', 'script'], ['anchors', 'a[name]'], ['embeds', 'embed']])
-    own(k, { get() { const l = [...D.querySelectorAll(sel)]; for (const e of l) for (const n of [e.getAttribute('name'), e.id]) if (n && !(n in l)) l[n] = e; l.item = i => l[i] || null; l.namedItem = n => l[n] || null; return l; } });
+    own(k, { get() { const l = [...D.querySelectorAll(sel)]; if (k === 'forms' && !naming) nameForms(l); for (const e of l) for (const n of [e.getAttribute('name'), e.id]) if (n && !(n in l)) l[n] = e; l.item = i => l[i] || null; l.namedItem = n => l[n] || null; return l; } });
   own('location', { get: () => location, set: v => navigate(v) });
   own('URL', { get: () => docURL.href }); own('documentURI', { get: () => docURL.href }); own('baseURI', { get: () => base });
   own('domain', { get: () => docURL.hostname, set() {} }); own('referrer', { value: '' });
@@ -837,7 +848,7 @@ function userInput(node, value, enter) {
 }
 
 // ------------------------------------------------------------------ sending the page
-const DROP = new Set(['script', 'template', 'iframe', 'object', 'embed', 'audio', 'canvas', 'math', 'noscript', 'meta']);
+const DROP = new Set(['script', 'template', 'iframe', 'object', 'embed', 'audio', 'math', 'noscript', 'meta']);
 const VOID = new Set(['br', 'hr', 'img', 'input', 'wbr', 'source', 'area', 'col', 'base', 'link']);
 const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src']);
 const NAMES = new Map(), ATTRIBUTES = new Map();     // is it fit for the page we send?
@@ -845,16 +856,43 @@ const goodName = k => { let v = NAMES.get(k); if (v === undefined) NAMES.set(k, 
 const goodAttribute = k => { let v = ATTRIBUTES.get(k); if (v === undefined) ATTRIBUTES.set(k, v = /^[a-zA-Z_][\w:.-]*$/.test(k) && !/^(on|data-t$|data-js)/.test(k)); return v; };
 const CONTROL = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary']);
 
+const binary = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; };
+const rule = (text, sheet) => {
+  const at = /^@([\w-]+)\s*([^{;]*)/.exec(text), cut = text.indexOf('{'), head = text.slice(0, cut < 0 ? text.length : cut).trim(), type = !at ? 1 : { import: 3, media: 4, 'font-face': 5, keyframes: 7, '-webkit-keyframes': 7, supports: 12 }[at[1]] || 0;
+  const r = { cssText: text, type, parentStyleSheet: sheet, parentRule: null };
+  if (type === 4 || type === 12) { r.conditionText = at[2].trim(); if (type === 4) r.media = { mediaText: r.conditionText, length: 1 }; let inner; Object.defineProperty(r, 'cssRules', { get: () => inner ||= rulesOf(text.slice(cut + 1, -1), sheet) }); }
+  else if (type === 7) { r.name = at[2].trim(); r.cssRules = []; }
+  else { r.selectorText = head; let style; Object.defineProperty(r, 'style', { get: () => { if (!style) { style = document.createElement('i').style; style.cssText = text.slice(cut + 1, -1); } return style; } }); }
+  return r;
+};
+function rulesOf(t, sheet) {
+  const out = []; t = t.replace(/\/\*[^]*?\*\//g, '');
+  if (t.length < 200000) for (let i = 0, depth = 0, from = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === '"' || c === "'") { while (++i < t.length && t[i] !== c) if (t[i] === '\\') i++; }
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth <= 0 || c === ';' && !depth) { out.push(rule(t.slice(from, i + 1).trim(), sheet)); from = i + 1; depth = 0; }
+  }
+  return out;
+}
 /** style.sheet and new CSSStyleSheet(): enough for libraries that write CSS from scripts. */
 const sheets = new WeakMap();
 class Sheet {
-  cssRules = []; disabled = false; ownerNode = null; type = 'text/css'; href = null; #text = '';
+  #rules = []; #seen = ''; #text = ''; #added = new Set(); #cut = false;       // #cut: a rule of the text is gone
+  disabled = false; ownerNode = null; type = 'text/css'; href = null;
+  /** What the page wrote, a rule at a time; only looked at when asked for. */
+  get cssRules() {
+    const t = this.ownerNode && this.ownerNode.localName === 'style' ? this.ownerNode.textContent : this.#text;
+    if (t !== this.#seen) { this.#seen = t; this.#cut = false; this.#rules = [...rulesOf(t, this), ...this.#rules.filter(r => this.#added.has(r))]; }
+    return this.#rules;
+  }
   get rules() { return this.cssRules; }
-  insertRule(r, i = 0) { this.cssRules.splice(i, 0, { cssText: String(r), type: 1, style: {}, selectorText: String(r).split('{')[0].trim() }); dirty = true; return i; }
+  insertRule(r, i = 0) { r = rule(String(r), this); this.#added.add(r); this.cssRules.splice(i, 0, r); dirty = true; return i; }
   addRule(sel, css, i = this.cssRules.length) { this.insertRule(`${sel}{${css}}`, i); return -1; }
-  deleteRule(i) { this.cssRules.splice(i, 1); dirty = true; } removeRule(i) { this.deleteRule(i); }
-  replaceSync(t) { this.#text = String(t); this.cssRules = []; dirty = true; } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
-  css() { return this.disabled ? '' : this.#text + '\n' + this.cssRules.map(r => r.cssText).join('\n'); }
+  deleteRule(i) { const [r] = this.cssRules.splice(i, 1); if (r && !this.#added.delete(r)) this.#cut = true; dirty = true; } removeRule(i) { this.deleteRule(i); }
+  replaceSync(t) { this.#text = String(t); this.#rules = []; this.#seen = ''; this.#added.clear(); this.#cut = false; dirty = true; } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
+  /** The styles in force; own is the text of the <style> element, if it has one. */
+  css(own = this.#text) { return this.disabled ? '' : (this.#cut ? '' : own + '\n') + (this.#added.size || this.#cut ? this.#rules.filter(r => this.#cut || this.#added.has(r)).map(r => r.cssText).join('\n') : ''); }
 }
 const sheetOf = n => { let s = sheets.get(n); if (!s) { sheets.set(n, s = new Sheet()); s.ownerNode = n; } return s; };
 
@@ -864,11 +902,23 @@ const scoped = (css, id) => `:where([data-scope~="${id}"]){` + css.replace(/:hos
   .replace(/([\w\])*]?)::slotted\(/g, (_, on) => (on || 'slot') + '>:is(') + '}';
 function stylesIn(root) {
   const all = [...root.querySelectorAll('style')].map(n => {
-    const css = n.textContent + (sheets.has(n) ? sheets.get(n).css() : ''), media = n.getAttribute('media');
+    const css = (sheets.has(n) ? sheets.get(n).css(n.textContent) : n.textContent), media = n.getAttribute('media');
     return media ? `@media ${media}{${css}}` : css;
   });
   for (const x of root.adoptedStyleSheets || []) if (x.css) all.push(x.css());
   return all.filter(css => css.trim()).map(css => { if (!scopes.has(css)) scopes.set(css, scopes.size + 1); return [scopes.get(css), css]; });
+}
+
+// A canvas that never stops moving would keep the console busy: after some pictures it gets one now and then, until it is used again.
+const paints = new WeakMap();
+let used = 0;           // counts what the user did
+function painted(el) {
+  let p = paints.get(el);
+  if (!p) paints.set(el, p = { waits: false, shown: 0, used });
+  if (p.used !== used) { p.used = used; p.shown = 0; }
+  if (p.waits || !el.isConnected) return;
+  p.waits = true;
+  if (p.shown++ < 12) dirty = true; else G_setTimeout(() => { dirty = true; }, 4000);
 }
 
 function serialize() {
@@ -882,17 +932,20 @@ function serialize() {
     if (type !== 1) return;
     const name = node.localName;
     if (!goodName(name)) return;
-    if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(node.textContent + (sheets.has(node) ? sheets.get(node).css() : ''), node.getAttribute('media')); return; }
+    if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(sheets.has(node) ? sheets.get(node).css(node.textContent) : node.textContent, node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
     if (name === 'dialog' && !node.hasAttribute('open')) return;
-    let s = '<' + name, gone = false, listens = false;
+    const drawn = name === 'canvas' ? contextOf(node) : null, behind = drawn ? drawn._style() : '';
+    if (name === 'canvas' && !behind && !(drawn && drawn._svg())) return;
+    let s = '<' + name + (name === 'canvas' ? ' data-drawn' : ''), gone = false, listens = false;
     eachAttribute(node, (k, v) => {
       if (k === 'style') { v = node.getAttribute(k) || ''; if (v && /display\s*:\s*none/i.test(v)) gone = true; }
       else if (k === 'onclick') listens = true;
       else if (k === 'role' && /^(button|link|tab|menuitem)$/.test(v)) listens = true;
-      if (goodAttribute(k) && (v.length < 400 || LONG.has(k) && v.length < 60000)) s += ` ${k}="${escapeAttribute(v)}"`;
+      if (goodAttribute(k) && (v.length < 400 || LONG.has(k) && v.length < (v.startsWith('data:image') ? 400000 : 60000))) s += ` ${k}="${escapeAttribute(v)}"`;
     });
     if (gone) return;
+    if (behind) { const own = node.getAttribute('style') || ''; s = s.replace(/ style="[^"]*"/, '') + ` style="${escapeAttribute((own ? own + ';' : '') + behind)}"`; }
     // page.py makes a link of it, which plays full screen.
     if (name === 'video' && !node.hasAttribute('src') && typeof node.src === 'string' && node.src) s += ` src="${escapeAttribute(node.src)}"`;
     const own = node.shadowRoot ? stylesIn(node.shadowRoot) : [];
@@ -906,6 +959,7 @@ function serialize() {
       s += ` data-jsid="${idOf(node)}"` + (control && name !== 'summary' ? '' : ' data-jsclick');
     out.push(s + '>'); size += s.length;
     if (VOID.has(name)) return;
+    if (name === 'canvas') { if (paints.has(node)) paints.get(node).waits = false; const svg = drawn ? drawn._svg() : ''; out.push(svg, '</canvas>'); size += svg.length; return; }
     for (const [n, css] of own) if (!written.has(n)) { written.add(n); style(scoped(css, n)); }
     if (name === 'details' && !node.hasAttribute('open')) { const sum = node.querySelector('summary'); if (sum) walk(sum, depth + 1); }
     else if (node.shadowRoot) eachChild(node.shadowRoot, inside);
@@ -927,7 +981,8 @@ function serialize() {
 }
 let lastHtml = null, lastTitle = null, cost = 0, reading = 0;     // ms it takes to write a page, and browser.py to read it
 function push(force) {
-  dirty = false;
+  if (grown) nameForms();
+  dirty = grown = false;
   const began = clock(), [html, seen] = serialize(), title = document.title;
   if (force || html !== lastHtml || title !== lastTitle) { batches.set(++batch, seen); send({ t: 'dom', n: batch, html: lastHtml = html, title: lastTitle = title, base }); }
   lastSent = clock(); cost = lastSent - began;
@@ -1006,7 +1061,7 @@ function install(o) {
   G.MessageChannel = class { constructor() { const port = () => ({ onmessage: null, start() {}, close() {}, addEventListener(_, f) { this.onmessage = f; } }); const a = port(), b = port();
     const link = (x, y) => { x.postMessage = d => G_setTimeout(() => y.onmessage && guard(y.onmessage, y, { data: d, target: y }), 0); }; link(a, b); link(b, a); this.port1 = a; this.port2 = b; } };
   // Present, so that feature checks and top-level references do not blow up, but unusable.
-  for (const n of ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'Worker', 'SharedWorker', 'RTCPeerConnection', 'MediaRecorder', 'SpeechSynthesisUtterance', 'Notification', 'OffscreenCanvas', 'Path2D', 'ImageData', 'MediaSource'])
+  for (const n of ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'Worker', 'SharedWorker', 'RTCPeerConnection', 'MediaRecorder', 'SpeechSynthesisUtterance', 'Notification', 'MediaSource'])
     if (!(n in G)) { G[n] = class { constructor() { const e = new Error(n + ' is not available'); e.name = 'NotSupportedError'; throw e; } }; Object.defineProperty(G[n], 'name', { value: n }); }
   G.NodeFilter = G.NodeFilter || { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
   G.HTMLDocument = G.HTMLDocument || G.Document;
@@ -1014,7 +1069,10 @@ function install(o) {
   for (const [n, C] of Object.entries({ WebSocket, EventSource, CloseEvent })) G[n] = C;
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
-  G.FileReader = class { readAsText(b) { b.text().then(s => { this.result = s; this.onload && guard(this.onload, this, { target: this }); }); } addEventListener(t, f) { this['on' + t] = f; } };
+  G.FileReader = class FileReader { result = null; readyState = 0; #l = [];
+    #read(p) { p.then(v => { this.result = v; this.readyState = 2; for (const t of ['load', 'loadend']) { const e = { type: t, target: this, currentTarget: this }; if (this['on' + t]) guard(this['on' + t], this, e); for (const [k, f] of this.#l) if (k === t) guard(f, this, e); } }); }
+    readAsText(b) { this.#read(b.text()); } readAsArrayBuffer(b) { this.#read(b.arrayBuffer()); } readAsBinaryString(b) { this.#read(b.bytes().then(binary)); } readAsDataURL(b) { this.#read(b.bytes().then(x => `data:${b.type || 'application/octet-stream'};base64,${btoa(binary(x))}`)); } abort() {}
+    addEventListener(t, f) { this.#l.push([t, f]); } removeEventListener(t, f) { this.#l = this.#l.filter(x => x[1] !== f); } };
   G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { u = String(u); if (blobs.has(u)) { leaving.set(u, blobs.get(u)); blobs.delete(u); G_setTimeout(() => leaving.delete(u), 1000); } };
 
   G.XMLHttpRequestEventTarget = class XMLHttpRequestEventTarget {}; G.XMLHttpRequestUpload = class XMLHttpRequestUpload extends G.XMLHttpRequestEventTarget {};
@@ -1049,6 +1107,8 @@ function install(o) {
   speedUpDom(window, document, host.scan);
   addModern(G, window, document, { parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
   G.CSSStyleSheet = Sheet;
+  addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
+  addExtras(G, window, document, { later: G_setTimeout, absolute });
 }
 
 // ------------------------------------------------------------------ life of a page
@@ -1082,6 +1142,7 @@ function begin(o) {
   new G.MutationObserver(records => {
     dirty = true;
     for (const r of records) for (const n of r.addedNodes || []) {
+      grown = true;
       if (n.nodeType !== 1 && n.nodeType !== 11) continue;
       for (const s of isScript(n) ? [n] : n.querySelectorAll ? n.querySelectorAll('script') : []) if (created.has(s) && s.isConnected) runScript(s, false);
       if (n.localName === 'link' && loaded_link(n)) G_setTimeout(() => fire(n, 'load', { bubbles: false }), 0);
@@ -1123,14 +1184,40 @@ function complete(doc) {
   for (const n of lead.reverse()) body.insertBefore(n, body.firstChild);
   if (html.lastChild !== body) html.appendChild(body);
 }
-/** Old pages use elements as globals, by id. */
+/** Old pages use elements as globals, by id: logo.src. */
 function nameGlobals() {
-  for (const e of document.querySelectorAll('[id]')) {
-    const id = e.getAttribute('id');
-    if (!/^[A-Za-z_$][\w$]*$/.test(id) || id in G) continue;
-    Object.defineProperty(G, id, { configurable: true, get: () => document.getElementById(id) || undefined,
-      set: v => Object.defineProperty(G, id, { value: v, writable: true, configurable: true, enumerable: true }) });
+  for (const e of document.querySelectorAll('[id]')) nameOn(G, e.getAttribute('id'), id => document.getElementById(id));
+  nameForms();
+  for (const e of document.querySelectorAll('img[name],iframe[name],embed[name],object[name]')) {
+    const find = n => document.querySelector(e.localName + '[name="' + n + '"]');
+    nameOn(document, e.getAttribute('name'), find); nameOn(G, e.getAttribute('name'), find);
   }
+}
+/** ... and forms and their fields by name: document.login.user.value. What is there already stays. */
+let naming = false, grown = false;
+function nameForms(forms = document.querySelectorAll('form')) {
+  naming = true;
+  for (const f of forms) {
+    for (const n of [f.getAttribute('name'), f.getAttribute('id')]) {
+      const find = n => document.forms.namedItem(n);
+      nameOn(document, n, find); nameOn(G, n, find);
+    }
+    for (const e of f.querySelectorAll('input,select,textarea,button'))
+      for (const n of [e.getAttribute('name'), e.getAttribute('id')]) nameOn(f, n, n => fieldOf(f, n));
+  }
+  naming = false;
+}
+function fieldOf(form, name) {
+  const all = [...form.elements].filter(e => e.getAttribute('name') === name || e.id === name);
+  if (all.length < 2) return all[0];
+  Object.defineProperty(all, 'value', { get: () => (all.find(e => e.checked) || { value: '' }).value,
+    set: v => { for (const e of all) e.checked = e.value === String(v); } });
+  return all;
+}
+function nameOn(where, name, find) {
+  if (!name || !/^[A-Za-z_$][\w$]*$/.test(name) || name in where) return;
+  Object.defineProperty(where, name, { configurable: true, get: () => find(name) || undefined,
+    set: v => Object.defineProperty(where, name, { value: v, writable: true, configurable: true, enumerable: true }) });
 }
 const loaded_link = n => /stylesheet|preload/.test(n.getAttribute('rel') || '');
 
@@ -1241,10 +1328,10 @@ function handle(m) {
   else if (m.t === 'took') reading = m.ms;
   else if (m.t === 'boxes') measured(m);
   else if (m.t === 'scroll') scrolled(m.y);
-  else if (m.t === 'goback') { gesture = clock(); history.go(-1); }
+  else if (m.t === 'goback') { used++; gesture = clock(); history.go(-1); }
   else if (m.t === 'click' || m.t === 'input') {
     const ref = byId.get(m.node), node = ref && ref.deref();
-    gesture = clock();
+    gesture = clock(); used++;
     if (node && node.isConnected) { if (m.t === 'click') guard(activate, null, node); else guard(userInput, null, node, m.value, m.enter); }
     // Promises first, then tell the browser we are through with this one.
     G_setTimeout(() => { push(true); send({ t: 'done', seq: m.seq }); }, 0);

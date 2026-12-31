@@ -2,6 +2,25 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.13.0
+
+- A new name: EddieKBrowser. Updates bring it along. The games menu lists it after the next restart of the console, and the
+  old entry goes after that. Everything else stays where it was, also this address
+- The start page shows small pictures of the pages you visited. They stay on the card, and go with the history
+- Start > Send from phone: scan the code, paste an address on the phone, and it opens on the console
+- Keyboard: letters with marks (ą, č, é, ü, ...), L2 and R2 move within the text, the .com key goes on to other endings when
+  pressed again, and well-known websites are suggested while you type
+- Drawings that scripts make on a canvas show, such as charts and codes to scan. No 3D
+- Things that keep turning, blinking or bouncing move. Other animations now show how they end, so parts of a page that
+  fade in no longer stay invisible
+- Gradient letters, blur, shadows and other filters, blurred backgrounds, shapes cut out with clip-path, turned and slanted
+  boxes, texts shortened to some lines, progress bars, sliders, and words inside drawings
+- Scripts of older pages find forms and their fields by name
+- Pages with scripts start a little sooner on the console, also when memory is short
+- Pages made with React no longer start over because of an `&` in their text
+- Dates, numbers, prices and sorting follow the page's language, in 13 languages, and time zones with their summer time
+- For scripts: databases (gone when the page closes), packed streams, rules of style sheets, and many smaller features
+
 ## 0.12.0
 
 - Reading view, in the Start menu: just the article, in large letters. B goes back to the full page

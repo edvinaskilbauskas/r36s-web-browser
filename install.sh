@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Puts the R36S Web Browser onto the console's memory card. Linux and macOS.
+# Puts EddieKBrowser, the web browser for the R36S, onto the console's memory card. Linux and macOS.
 #
 #   ./install.sh                     find the card, ask, download, install
 #   ./install.sh /path/to/EASYROMS   use this games partition
@@ -8,7 +8,8 @@
 #   ./install.sh --uninstall         remove the browser again
 #   ./install.sh --yes               do not ask
 #
-# It only touches ports/webbrowser, ports/Web Browser.sh and tools/Web Browser.sh.
+# It only touches ports/webbrowser, and EddieKBrowser.sh in ports and tools (called
+# Web Browser.sh before version 0.13.0).
 # Your games, saves, bookmarks and downloads stay as they are.
 #
 # Everything is in functions and main runs last, so a download that breaks off
@@ -19,6 +20,7 @@ set -euo pipefail
 REPO="edvinaskilbauskas/r36s-web-browser"
 URL="https://github.com/$REPO/releases/latest/download/r36s-web-browser.zip"
 TMP=""
+NAME="EddieKBrowser.sh" WAS="Web Browser.sh"
 
 say() { printf '%s\n' "$*"; }
 die() { printf '\nError: %s\n' "$*" >&2; exit 1; }
@@ -97,17 +99,19 @@ checksum() {
 }
 
 uninstall() {
-  [ -d "$CARD/ports/webbrowser" ] || [ -f "$CARD/ports/Web Browser.sh" ] || die "the browser is not installed on $CARD"
+  local d
+  [ -d "$CARD/ports/webbrowser" ] || [ -f "$CARD/ports/$NAME" ] || [ -f "$CARD/ports/$WAS" ] || die "the browser is not installed on $CARD"
   ask "Remove the browser, with its bookmarks and settings, from $CARD?" || { say "Nothing changed."; exit 0; }
   rm -rf "$CARD/ports/webbrowser"
-  rm -f "$CARD/ports/Web Browser.sh" "$CARD/tools/Web Browser.sh" \
-    "$CARD/ports/._Web Browser.sh" "$CARD/tools/._Web Browser.sh"
+  for d in ports tools; do
+    rm -f "$CARD/$d/$NAME" "$CARD/$d/$WAS" "$CARD/$d/._$NAME" "$CARD/$d/._$WAS"
+  done
   sync
   say "Removed. Games you downloaded are still there."
 }
 
 install() {
-  local zip="$ZIP" want got list new old
+  local zip="$ZIP" want got list new old d
   command -v unzip > /dev/null || die "unzip is missing. Install it first (for example: sudo apt install unzip)"
   new="unknown"; old="none"
   if [ -f "$CARD/ports/webbrowser/VERSION" ]; then old="$(cat "$CARD/ports/webbrowser/VERSION")"
@@ -134,6 +138,10 @@ install() {
   say ""
   ask "Install?" || { say "Nothing changed."; exit 0; }
 
+  # Releases carry the launcher under its old name, which older versions need to update.
+  for d in ports tools; do
+    if [ -f "$TMP/files/$d/$WAS" ]; then mv "$TMP/files/$d/$WAS" "$TMP/files/$d/$NAME"; fi
+  done
   list="$(cd "$TMP/files" && find . -type f)"
   printf '%s\n' "$list" | while IFS= read -r f; do
     mkdir -p "$CARD/$(dirname "$f")"
@@ -141,6 +149,7 @@ install() {
     # macOS may leave a "._name" file next to it, which the console would list.
     rm -f "$CARD/$(dirname "$f")/._$(basename "$f")"
   done || die "copying failed. Is the card full?"
+  for d in ports tools; do rm -f "$CARD/$d/$WAS" "$CARD/$d/._$WAS"; done
   sync
   printf '%s\n' "$list" | while IFS= read -r f; do
     cmp -s "$TMP/files/$f" "$CARD/$f" || exit 1
@@ -150,10 +159,10 @@ install() {
   say ""
   say "  1. Eject the card in your file manager, then put it back in the console."
   say "  2. Connect: Options > Wifi"
-  say "  3. Open:    Ports > Web Browser"
+  say "  3. Open:    Ports > EddieKBrowser"
 }
 
-usage() { sed -n '3,12s/^# \{0,1\}//p' "$0" 2> /dev/null || say "See https://github.com/$REPO"; }
+usage() { sed -n '3,13s/^# \{0,1\}//p' "$0" 2> /dev/null || say "See https://github.com/$REPO"; }
 
 main() {
   CARD="" ZIP="" YES=0 REMOVE=0

@@ -8,6 +8,7 @@
  */
 import { NEXT, END, VALUE, CLASS_LIST } from 'linkedom-symbols';
 import Tokenizer from 'html-tokenizer';
+import { Parser } from 'htmlparser2';
 
 const ELEMENT = 1, ATTRIBUTE = 2;
 
@@ -67,6 +68,27 @@ export function speedUpParser() {
     this.index = this.offset + (at < 0 ? this.buffer.length - 1 : at);
     return at >= 0;
   };
+  // "a &amp; b" comes in three pieces, but is one text: React compares them and starts over if they differ.
+  const P = Parser.prototype, { ontext, ontextentity } = P;
+  const hold = f => function (a, b) {
+    const own = this.cbs; let text = '';
+    this.cbs = { ontext(s) { text = s; } };
+    f.call(this, a, b); this.cbs = own;
+    this.held = this.held === undefined ? text : this.held + text;
+  };
+  P.ontext = hold(ontext); P.ontextentity = hold(ontextentity);
+  for (const k of ['onopentagname', 'onclosetag', 'ondeclaration', 'onprocessinginstruction', 'oncomment', 'oncdata', 'onend']) {
+    const f = P[k];
+    P[k] = function (a, b, c) {
+      if (this.held !== undefined) {
+        let s = this.held; this.held = undefined;
+        if (this.first && s[0] === '\n') s = s.slice(1);          // the one after <pre> does not count
+        if (s) this.cbs.ontext(s);
+      }
+      this.first = k === 'onopentagname' && b - a < 9 && /^(pre|textarea)$/i.test(this.getSlice(a, b));
+      return f.call(this, a, b, c);
+    };
+  }
 }
 
 // ------------------------------------------------------------------ attributes

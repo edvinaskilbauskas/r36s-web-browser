@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-  Puts the R36S Web Browser onto the console's memory card.
+  Puts EddieKBrowser, the web browser for the R36S, onto the console's memory card.
 .DESCRIPTION
   Finds the games partition (EASYROMS), downloads the latest release, checks it
-  and copies it. Only ports\webbrowser, ports\Web Browser.sh and
-  tools\Web Browser.sh are touched. Games, saves and bookmarks stay as they are.
+  and copies it. Only ports\webbrowser, and EddieKBrowser.sh in ports and tools
+  (Web Browser.sh before version 0.13.0), are touched. Games, saves and bookmarks
+  stay as they are.
 .EXAMPLE
   .\install.ps1
 .EXAMPLE
@@ -81,6 +82,12 @@ function Install-Browser([string]$Root) {
         catch { throw "$source is not a working zip file." }
         if ((Get-Version $files) -eq 'none') { throw "$source is not a release of this browser." }
 
+        # Releases carry the launcher under its old name, which older versions need to update.
+        foreach ($folder in 'ports', 'tools') {
+            $old = Join-Path (Join-Path $files $folder) 'Web Browser.sh'
+            if (Test-Path -LiteralPath $old) { Rename-Item -LiteralPath $old -NewName 'EddieKBrowser.sh' }
+        }
+
         Write-Host ''
         Write-Host "  Card:       $Root"
         Write-Host "  Installed:  $(Get-Version $Root)"
@@ -97,22 +104,32 @@ function Install-Browser([string]$Root) {
                 throw "The card did not store $target correctly. It may be failing: back up your saves."
             }
         }
+        Remove-Launchers $Root @('Web Browser.sh')
         Write-Host "Done. $(Get-Version $Root) is on the card, and every file was checked."
         Write-Host ''
         Write-Host '  1. Right-click the drive, choose Eject, then put the card back in the console.'
         Write-Host '  2. Connect: Options > Wifi'
-        Write-Host '  3. Open:    Ports > Web Browser'
+        Write-Host '  3. Open:    Ports > EddieKBrowser'
     }
     finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Remove-Launchers([string]$Root, [string[]]$Names) {
+    foreach ($folder in 'ports', 'tools') {
+        foreach ($name in $Names) {
+            $path = Join-Path (Join-Path $Root $folder) $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        }
+    }
 }
 
 function Uninstall-Browser([string]$Root) {
     if ((Get-Version $Root) -eq 'none') { throw "The browser is not installed on $Root" }
     if (-not (Confirm-Step "Remove the browser, with its bookmarks and settings, from ${Root}?")) { Write-Host 'Nothing changed.'; return }
     $ports = Join-Path $Root 'ports'
-    foreach ($path in (Join-Path $ports 'webbrowser'), (Join-Path $ports 'Web Browser.sh'), (Join-Path (Join-Path $Root 'tools') 'Web Browser.sh')) {
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
-    }
+    $app = Join-Path $ports 'webbrowser'
+    if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+    Remove-Launchers $Root @('EddieKBrowser.sh', 'Web Browser.sh')
     Write-Host 'Removed. Games you downloaded are still there.'
 }
 

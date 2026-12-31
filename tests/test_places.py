@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
 import browser  # noqa: E402
 import icons  # noqa: E402
+import sdl  # noqa: E402
 import styled  # noqa: E402
 
 SLOW = float(os.environ.get("SLOW", "1"))
@@ -163,7 +164,22 @@ def main():
     app.go(here + "/named")
     spin(lambda: False, 0.7)
     check("none without a history", not os.path.exists(app.icons.folder))
-    app.icons.on = True
+    app.icons.on = app.shots.on = True
+    app.shots.clear()
+    app.go(here + "/named")
+    path = app.shots.path(here + "/named")
+    spin(lambda: os.path.exists(path), 12)
+    with open(path, "rb") as fh:
+        tex, seen = 0, sdl.decode_image(fh.read(), 400, 400)
+    check("a small picture of a page is kept", seen and tuple(seen[:2]) == (app.shots.W, app.shots.H) and seen[4][:4] == b"\xff" * 4, seen and seen[:4])
+    app.shots.held.clear()
+    check("and shown on the start page", '<div class="shot"><img src="data:image/png' in app.home_html())
+    app.view.shot = False
+    app.shots.on = False
+    app.shots.clear()
+    spin(lambda: False, 1)
+    check("not without a history", not os.path.exists(app.shots.folder))
+    app.shots.on = True
 
     loads = [0]
     load = styled.Painter.load

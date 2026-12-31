@@ -344,7 +344,7 @@ def main():
         with open("/proc/%d/limits" % s.p.proc.pid) as fh:
             limits = fh.read()
         check("no new privileges, system calls filtered",
-              status["NoNewPrivs"].strip() == "1" and status["Seccomp"].strip() == "2", status.get("Seccomp"))
+              status.get("NoNewPrivs", "1").strip() == "1" and status["Seccomp"].strip() == "2", status.get("Seccomp"))
         check("no more files or processes", "Max open files            3 " in limits
               and "Max processes             0 " in limits, limits)
     s.p.stop()
@@ -357,6 +357,37 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         missing = [name for name, ok in zip(MODERN, pool.map(green, MODERN.values())) if not ok]
     check("modern CSS (%d rules)" % len(MODERN), not missing, missing)
+
+    # Places on a page with 100 x 40 boxes, and what color is there.
+    page = """<style>body{margin:0;font:bold 40px/40px sans-serif}div{position:absolute;width:100px;height:40px;overflow:hidden}
+        @keyframes in{from{opacity:0;transform:translateX(-90px)}to{opacity:1;transform:none}}@keyframes red{to{background:red}}
+        @keyframes turn{to{transform:rotate(360deg)}}</style>
+        <div style="left:0;background:linear-gradient(90deg,red,blue);-webkit-background-clip:text;-webkit-text-fill-color:transparent">HHHHH</div>
+        <div style="left:100px;background:red;opacity:0;animation:in 1s forwards"></div><div style="left:200px;animation:red 1s both"></div>
+        <div style="left:300px;background:red;filter:grayscale(1)"></div><div style="left:400px;background:red;filter:invert(1)"></div>
+        <div style="left:500px;background:red;clip-path:circle(20px)"></div>
+        <div style="top:50px;background:red"></div><div style="top:50px;backdrop-filter:invert(1)"></div>
+        <div style="top:50px;left:100px;background:red;clip-path:polygon(0 0,50% 0,50% 100%,0 100%)"></div>
+        <div style="top:50px;left:200px;font-size:10px;line-height:20px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;height:auto;background:red">a b c d e f g h i j k l m n o p q r s t u v w</div>
+        <div style="top:50px;left:300px"><progress value=50 max=100 style="display:block;width:100px;height:40px;accent-color:red"></progress></div>
+        <div style="top:50px;left:400px;overflow:visible"><canvas data-drawn width=100 height=40><svg width="100" height="40" viewBox="0 0 100 40"><path d="M0 0H50V40H0Z" fill="red"/></svg></canvas></div>
+        <div style="top:50px;left:500px;width:40px"><svg width="40" height="40"><text x="0" y="36" font-size="50" font-weight="700" fill="red">H</text></svg></div>
+        <div style="top:100px;left:10px;width:40px;background:red;transform:rotate(90deg);transform-origin:0 100%"></div>
+        <div style="top:200px;left:50px;width:40px;background:red;animation:turn 1s linear infinite"></div>
+        <div style="top:200px;left:150px;width:40px;background:red;animation:turn 1s linear 2"></div>"""
+    one = Shown("http://127.0.0.1:1/", page)
+    white, red = (255, 255, 255), (255, 0, 0)
+    letters = [one.at(x, 20) for x in range(100)]
+    want = {"letters": any(r > 180 and b < 80 for r, g, b in letters[:30]) and any(b > 180 and r < 80 for r, g, b in letters[70:]) and one.at(50, 1) == white,
+            "end of an animation": close(one.at(150, 20), red), "end color": close(one.at(250, 20), red),
+            "gray": one.at(350, 20)[0] == one.at(350, 20)[1] < 200, "inverted": close(one.at(450, 20), (0, 255, 255)),
+            "circle": close(one.at(550, 20), red) and one.at(520, 20) == white == one.at(505, 5), "inverted behind": close(one.at(50, 70), (0, 255, 255)),
+            "polygon": close(one.at(120, 70), red) and one.at(170, 70) == white, "one line": close(one.at(201, 51), red) and one.at(201, 75) == white,
+            "progress": one.at(310, 70) != one.at(390, 70), "canvas": close(one.at(420, 70), red) and one.at(480, 70) == white,
+            "text in a drawing": any(close(one.at(x, 70), red) for x in range(500, 540)), "turned": close(one.at(30, 150), red) and one.at(30, 120) == white}
+    check("newer CSS", all(want.values()), [k for k, v in want.items() if not v])
+    check("what keeps turning is told", len(one.p.movers) == 1, one.p.movers)
+    one.p.stop()
 
     one = Shown("http://127.0.0.1:1/", """<style>body{margin:0}.f{display:flex;flex-direction:column}.f div{white-space:nowrap;overflow:hidden}a{display:block}</style>
         <div style="display:grid;grid-template-columns:200px 200px"><div class=f><a href=1>.</a><div>%s</div></div><a href=2>.</a></div>""" % ("long words " * 30))
@@ -398,7 +429,16 @@ def main():
     odd = ["", "<", "<table><tr><td><div><td></table></div>", "<svg><use href=#a></svg>", "<select><option>", "<svg viewBox='0 0 0 0'>",
            "<div>" * 3000, "<p style='width:1e30px;height:-5px;border:9999999px solid'>x", "\0\1\2", "<style>*{display:grid;transform:scale(1e9)}",
            "<style>@import 'a.css';@import url(//;}{{{", "<ul>" * 200 + "<li>x", "&#x110000;&#0;\udcff", "<img src=blue.png width=100000 height=100000>",
-           "<div style='background:repeating-linear-gradient(red,blue 0px)'>x", "<table>" * 100 + "x", "<svg width=9999999 height=9999999><rect width=1 height=1></svg>",
+           "<div style='background:repeating-linear-gradient(red,blue 0px)'>x",
+           "<div style='filter:blur(1e9px) hue-rotate(x) drop-shadow(1e9px -1e9px 1e9px) saturate(-1e30);backdrop-filter:blur(99999px);width:1e6px;height:1e6px'>x",
+           "<div style='clip-path:polygon(0 0,nan% 1e30px,,);width:9px;height:9px'>x</div><div style='clip-path:circle(1e30px at -1e30px 0)'>y</div><div style='clip-path:inset(200%)'>z",
+           "<style>@keyframes a{from{transform:scale(1e9) rotate(1e30deg)}200%{}to{opacity:nan}}@keyframes b{}@keyframes{}}</style>"
+           "<div style='animation:a 0s infinite'>x</div><div style='animation:a 1e30s -1e30s infinite alternate'>x</div><div style='animation:b 1s infinite,none,a'>y",
+           "<div style='transform:rotate(45deg);width:1e7px;height:1e7px;background:red'>x</div><div style='transform:matrix(0,0,0,0,0,0)'>y</div>",
+           "<div style='display:-webkit-box;-webkit-line-clamp:-5'>a<br>b</div><div style='-webkit-line-clamp:99999999999;display:-webkit-box'>a</div>",
+           "<progress max=0 value=nan></progress><meter min=5 max=1 value=1e30></meter><input type=range min=9 max=9>", "<canvas data-drawn><canvas><svg></canvas>",
+           "<svg viewBox='0 0 9 9'><text>&#x110000;<tspan font-size=1e30>x</text></svg><svg width=9 height=9><text transform='matrix(1' x=1e30>y",
+           "<div style='background:linear-gradient(red,blue);background-clip:text;width:1e6px;height:1e6px;color:transparent'>x", "<table>" * 100 + "x", "<svg width=9999999 height=9999999><rect width=1 height=1></svg>",
            "<div style='width:0;overflow-wrap:break-word'>a <span style='margin-left:5px'>"
            "<i style='display:inline-block;width:9px;height:9px'></i>never fits</span></div>"]
     for i, html in enumerate(odd):

@@ -48,9 +48,9 @@ checksum, shows what it found and asks before writing. Then it compares every fi
 the card with the original. It writes only these:
 
 ```
-ports/Web Browser.sh
+ports/EddieKBrowser.sh
 ports/webbrowser/
-tools/Web Browser.sh
+tools/EddieKBrowser.sh
 ```
 
 ### Options
@@ -71,7 +71,8 @@ If Windows refuses to run the script: `powershell -ExecutionPolicy Bypass -File 
 1. Download [`r36s-web-browser.zip`](https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest/download/r36s-web-browser.zip).
 2. Unpack it **onto the EASYROMS drive itself**, not into a new folder. Let it merge
    with the `ports` and `tools` folders that are already there.
-3. Check that `ports/Web Browser.sh` and `ports/webbrowser/browser.py` exist.
+3. Check that `ports/Web Browser.sh` and `ports/webbrowser/browser.py` exist. The first one is still named as it was
+   before version 0.13.0. The browser renames it to `EddieKBrowser.sh` itself, see below.
 
 ## First start
 
@@ -79,14 +80,17 @@ If Windows refuses to run the script: `powershell -ExecutionPolicy Bypass -File 
    Skipping this is the most common way these cards get damaged.
 2. Start the console and connect under **Options > Wifi**. Many R36S models have no
    built-in Wi-Fi and need a USB adapter in the OTG port.
-3. Open **Ports > Web Browser**. It is also under **Options > Tools**.
+3. Open **Ports > EddieKBrowser** (**Web Browser** if you unpacked the zip by hand). It is also under **Options > Tools**.
 
 ## Updating and removing
 
 Update on the console: **Start > Updates > Look for a new version**. Or run the installer
 again on your computer. Either way, bookmarks and settings are kept.
 
+Up to version 0.12.0 it was called Web Browser. After the update, the games menu lists both names once the console was
+restarted. Open **EddieKBrowser**, and the old entry is gone after the next restart.
+
 To remove the browser, use the uninstall option above, or delete the two
-`Web Browser.sh` files and the folder `ports/webbrowser`. Games you downloaded stay.
+`EddieKBrowser.sh` files (or `Web Browser.sh`) and the folder `ports/webbrowser`. Games you downloaded stay.
 
 Something not working? See [troubleshooting](TROUBLESHOOTING.md).

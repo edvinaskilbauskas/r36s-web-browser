@@ -133,10 +133,11 @@ export class TransformStream {
     let out;
     this.readable = new ReadableStream({ start(c) { out = c; } });
     const c = { enqueue: v => out.enqueue(v), error: e => out.error(e), terminate: () => out.close(), get desiredSize() { return out.desiredSize; } };
+    const told = f => async v => { try { return await f(v); } catch (e) { out.error(e); throw e; } };       // whoever reads hears of it too
     this.writable = new WritableStream({
       start: () => t.start && t.start(c),
-      write: v => t.transform ? t.transform(v, c) : c.enqueue(v),
-      close: async () => { if (t.flush) await t.flush(c); out.close(); },
+      write: told(v => t.transform ? t.transform(v, c) : c.enqueue(v)),
+      close: told(async () => { if (t.flush) await t.flush(c); out.close(); }),
       abort: e => out.error(e),
     });
   }
@@ -355,7 +356,6 @@ export function addModern(G, window, document, { parseHTML, declared, later, wid
   forTags(['input'], 'files', { get() { return this.getAttribute('type') === 'file' ? [] : null; } });
   forTags(['input'], 'showPicker', { value() {} });
   forTags(['select'], 'add', { value(option, before) { this.insertBefore(option, typeof before === 'number' ? this.options[before] || null : before || null); } });
-  forTags(['canvas'], 'toBlob', { value(f) { later(() => f(null), 0); } });
 
   // ---- frames: they are not shown, but pages use empty ones as a scratch pad
   const frames = new WeakMap();

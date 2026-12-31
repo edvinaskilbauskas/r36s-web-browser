@@ -4,6 +4,7 @@
 Run: python3 tests/test_core.py
 """
 
+import hashlib
 import http.server
 import os
 import re
@@ -16,6 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
 import history  # noqa: E402
 import net  # noqa: E402
+import phone  # noqa: E402
 from page import Field, Layout, Link, Page, Style, form_request, resolve  # noqa: E402
 
 FAILS = []
@@ -180,7 +182,15 @@ def main():
         check("history: place in the page", past.find("https://gbdev.io/")["place"] == 0.5)
         check("history: searches", past.searches == ["tetris", "Game Boy Color"], past.searches)
         offers = [o[2] for o in past.suggest("ga")]
-        check("suggestions", offers == ["Game Boy Color", "https://en.wikipedia.org/wiki/Game_Boy"], offers)
+        check("suggestions", offers == ["Game Boy Color", "https://en.wikipedia.org/wiki/Game_Boy", "https://gamefaqs.gamespot.com/"], offers)
+        grid = phone.code("http://192.168.178.123:54321/abcdefghijkl")
+        rows = ["".join("#" if d else "." for d in row) for row in grid]
+        # Checked with a reader when it was written; any change would have to be again.
+        check("the code to scan", len(rows) == 29 and all(len(r) == 29 for r in rows) and
+              hashlib.sha256("".join(rows).encode()).hexdigest()[:16] == "5abdb07dacb9a194", hashlib.sha256("".join(rows).encode()).hexdigest()[:16])
+        check("well-known addresses", [o[2] for o in past.suggest("wikip")] == ["https://en.wikipedia.org/wiki/Game_Boy", "https://wikipedia.org/"]
+              and past.suggest("delf") == [("delfi.lt", "website", "https://delfi.lt/")] and not past.suggest("delf", pages=False), past.suggest("wikip"))
+        check("ends of addresses", past.endings()[:3] == [".com", ".org", ".io"] or past.endings()[:3] == [".com", ".io", ".org"], past.endings())
         check("no pages in a site's own search", [o[2] for o in past.suggest("g", pages=False)] == ["Game Boy Color"])
         check("nothing typed: latest searches", [o[2] for o in past.suggest("")] == ["tetris", "Game Boy Color"])
         check("site names", [history.site("https://%s/" % h) for h in ("en.wikipedia.org", "itch.io", "www.bbc.co.uk")]

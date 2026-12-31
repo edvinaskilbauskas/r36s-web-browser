@@ -11,8 +11,10 @@ python3 - dist/r36s-web-browser.zip <<'PY'
 import glob, os, sys, zipfile
 
 files = {}
+# Under its old name: versions up to 0.12.0 refuse an update with any other. The browser gives
+# it the new one once it runs (update.settle_name), and the installers do so right away.
 for launcher in ("ports", "tools"):         # Ports, and Options > Tools
-    files[launcher + "/Web Browser.sh"] = "app/Web Browser.sh"
+    files[launcher + "/Web Browser.sh"] = "app/EddieKBrowser.sh"
 home = "ports/webbrowser/"
 for path in glob.glob("app/*.py") + glob.glob("app/fonts/*") + [
         "app/js/dom.bin", "app/js/jshost-aarch64", "app/js/LICENSES.txt",

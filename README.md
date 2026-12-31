@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="docs/images/hero.png" alt="Open source web browser for the R36S. Drawing of a handheld with a real screenshot of the browser on its screen." width="100%">
+  <img src="docs/images/hero.png" alt="EddieKBrowser, an open source web browser for the R36S. Drawing of a handheld with a real screenshot of the browser on its screen." width="100%">
 </p>
 
-<h1 align="center">Open Source Web Browser for R36S</h1>
+<h1 align="center">EddieKBrowser</h1>
+<h3 align="center">Open Source Web Browser for R36S</h3>
 
 <p align="center">
   Browse the web and download homebrew games on your R36S, straight from the couch.<br>
@@ -10,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest"><img src="https://img.shields.io/github/v/release/edvinaskilbauskas/r36s-web-browser?label=download&color=eb8c14" alt="Latest release"></a>
+  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest"><img src="https://img.shields.io/github/v/release/edvinaskilbauskas/r36s-web-browser?label=download&color=38b6ff" alt="Latest release"></a>
   <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/actions/workflows/build.yml"><img src="https://github.com/edvinaskilbauskas/r36s-web-browser/actions/workflows/build.yml/badge.svg?branch=main" alt="Build and test"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edvinaskilbauskas/r36s-web-browser" alt="MIT license"></a>
 </p>
@@ -30,12 +31,14 @@
 ## Why you may like it
 
 - **Pages look like pages.** Colors, columns, flexbox, grid and icons, through a real CSS engine.
-- **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery.
+- **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery. Charts drawn on a canvas show too.
 - **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked, and
   discs are looked into to find their console. Several discs get a playlist. **Games on this card** moves, renames and
   deletes games together with their saves
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
+- **Less typing.** Scan a code with your phone and paste the address there. Or type on the console, with suggestions, letters such as
+  ą, é and ü, and one key for `.com` and other endings.
 - **Made for reading.** The reading view shows just the article, in large letters. Find words on a page, and keep
   several pages open.
 - **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
@@ -50,7 +53,7 @@
 | :---: | :---: |
 | <img src="docs/images/wikipedia.png" alt="Wikipedia article about the Game Boy" width="400"><br>Wikipedia | <img src="docs/images/github.png" alt="A GitHub project page" width="400"><br>GitHub |
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
-| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, and recently visited sites" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, history, downloads, zoom, settings and updates" width="400"><br>Menu |
+| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, and pictures of recently visited sites" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, history, downloads, zoom, settings and updates" width="400"><br>Menu |
 
 <sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
@@ -85,7 +88,9 @@ Then, on the console:
 
 1. Eject the card on the computer and put it back in the console.
 2. Connect under **Options > Wifi**.
-3. Open **Ports > Web Browser**.
+3. Open **Ports > EddieKBrowser**.
+
+If you unpacked the zip by hand, it is called **Web Browser** at first, as before version 0.13.0. It takes its new name once it ran.
 
 The [step by step guide](docs/INSTALL.md) has more detail, and covers removing it.
 
@@ -116,7 +121,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | next link |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, find on this page, reading view, open pages, history, downloads, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, find on this page, reading view, open pages, send from phone, history, downloads, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on
@@ -140,7 +145,8 @@ browser on a small console, so some things are out of reach:
 - **No** big web apps such as YouTube or Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
   search works, but asks for such a check after many searches in a short time; the browser then offers another search engine
-- GIF pictures move, but other animations are not shown. Headers stay at the top if they are small; other parts that would stick to the screen scroll along
+- GIF pictures move, and so do small things that keep turning, blinking or bouncing. Other animations show how they end.
+  Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Headers stay at the top if they are small; other parts that would stick to the screen scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.
 The settings can allow them, but ads themselves are never shown, so a site that insists on

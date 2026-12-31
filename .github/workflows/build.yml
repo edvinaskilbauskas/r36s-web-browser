@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check scripts
-        run: shellcheck install.sh native/build.sh scripts/package.sh scripts/release.sh tests/test_install.sh "app/Web Browser.sh"
+        run: shellcheck install.sh native/build.sh scripts/package.sh scripts/release.sh tests/test_install.sh app/EddieKBrowser.sh
       - uses: actions/setup-node@v7
         with:
           node-version: 22

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Web Browser launcher for dArkOS / ArkOS handhelds.
+# EddieKBrowser launcher for dArkOS / ArkOS handhelds.
 # Goes in <games partition>/ports/, with the app in ports/webbrowser/. A copy in
 # tools/ works too and shows up under Options > Tools.
 #
@@ -17,6 +17,7 @@ fi
 # Anything that goes wrong ends up in log.txt, readable from a PC.
 # In braces, so that bash has read it all: an update may replace this file meanwhile.
 {
+  export BROWSER_LAUNCHER="$0"
   python3 -u -B "$APP_DIR/browser.py" > "$APP_DIR/log.txt" 2>&1
   RET=$?
   printf "\033c" 2>/dev/null > /dev/tty1

@@ -78,13 +78,13 @@ def publish(number, extra=(), damage=False, small=False):
         for name in names:
             path = os.path.join(folder, name)
             inside = os.path.relpath(path, os.path.join(ROOT, "app"))
-            if not inside.startswith((".", "data.json", "log.txt")) and name != "Web Browser.sh" \
+            if not inside.startswith((".", "data.json", "log.txt")) and name != "EddieKBrowser.sh" \
                     and not (small and os.path.getsize(path) > 250000):
                 with open(path, "rb") as fh:
                     files["ports/webbrowser/" + inside] = fh.read()
     files["ports/webbrowser/VERSION"] = number.encode()
     files["ports/webbrowser/new.txt"] = b"new in " + number.encode()
-    files["ports/Web Browser.sh"] = files["tools/Web Browser.sh"] = b"#!/bin/bash\n# " + number.encode()
+    files["ports/Web Browser.sh"] = files["tools/Web Browser.sh"] = b"#!/bin/bash\n# webbrowser " + number.encode()
     files.update(extra)
     blob = io.BytesIO()
     with zipfile.ZipFile(blob, "w", zipfile.ZIP_STORED) as zf:
@@ -170,11 +170,32 @@ def main():
     code, log = start(lambda: version() == "2.0.0" and not os.path.exists(waiting) and not os.path.exists(previous))
     check("update is put in place at the start", version() == "2.0.0" and os.path.exists(os.path.join(APP, "new.txt")), log)
     check("launcher is updated, a removed one stays away", "2.0.0" in read("ports", "Web Browser.sh")
+          and "2.0.0" in read("ports", "EddieKBrowser.sh")
           and not os.listdir(os.path.join(CARD, "tools")))
     check("settings are kept", json.loads(read("ports", "webbrowser", "data.json"))["zoom"] == 22)
     check("helpers can still be started", all(os.access(os.path.join(APP, d, f), os.X_OK)
           for d in ("js", "render") for f in os.listdir(os.path.join(APP, d)) if "host-" in f))
     check("the old version is dropped once the new one runs", version() == "2.0.0" and not os.path.exists(previous))
+
+    # Its new name: both launchers work until the console was restarted, then the old one goes.
+    ports, really = os.path.join(CARD, "ports"), update._started
+    names = lambda: sorted(n for n in os.listdir(ports) if n.endswith(".sh"))  # noqa: E731
+    both = ["EddieKBrowser.sh", "Web Browser.sh"]
+    os.environ["BROWSER_LAUNCHER"] = os.path.join(ports, both[0])
+    check("the old launcher stays while the games menu lists it", not update.settle_name() and names() == both, names())
+    update._started = lambda: "another"
+    os.environ["BROWSER_LAUNCHER"] = os.path.join(ports, both[1])
+    check("and while it is used", not update.settle_name() and names() == both, names())
+    os.environ["BROWSER_LAUNCHER"] = os.path.join(ports, both[0])
+    check("then only the new one is left", not update.settle_name() and names() == both[:1], names())
+    update._started = really
+    check("an update finds it", update._place("ports/Web Browser.sh") == os.path.join(ports, both[0])
+          and update._place("tools/Web Browser.sh") is None)
+    with open(os.path.join(ports, both[1]), "w") as fh:
+        fh.write("someone else's\n")
+    check("another program of that name is left alone", not update.settle_name() and names() == both)
+    os.remove(os.path.join(ports, both[1]))
+    del os.environ["BROWSER_LAUNCHER"]
 
     # A release that crashes: started once, then the next start goes back.
     crash = b"import update\nif __name__ == '__main__':\n    update.finish()\n1 / 0\n"

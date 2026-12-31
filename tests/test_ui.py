@@ -13,6 +13,9 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 TMP = tempfile.mkdtemp(prefix="browser-ui-")
@@ -25,6 +28,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "app"))
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import browser  # noqa: E402
+import phone  # noqa: E402
 import sdl  # noqa: E402
 import test_games  # noqa: E402
 
@@ -352,7 +356,7 @@ def background(app, base, play, check, script):
 
         def events(wait=30):
             out = real(wait)
-            return out + [keys.pop(0)] if keys and time.time() - began > start and app.working else out
+            return out + [keys.pop(0)] if keys and time.time() - began > start * SLOW and app.working else out
         app.events = events
         return lambda: setattr(app, "events", real)
 
@@ -578,14 +582,21 @@ def main(styled):
     app = browser.Browser(True)
     fails = []
     script = []
-    real_get = app.inp.get
+    real_get, stuck = app.inp.get, [time.time()]
 
     def get(wait=0):
-        """One scripted press per poll, but only once nothing is loading."""
-        if script and not busy():
+        """One scripted press per poll, but only once nothing is loading.
+
+        On a slow computer a layout may come while a dialog is open, which leaves it waiting: not for ever, then."""
+        if not busy():
+            stuck[0] = time.time()
+        if script and (not busy() or time.time() - stuck[0] > 5 * SLOW):
             key = script.pop(0)
             if isinstance(key, tuple):
                 push(0x303, key[1].encode())
+            elif key in ("l2", "r2"):           # these are axes
+                for value in (30000, 0):
+                    push(0x650, struct.pack("<BBBBh", 4 if key == "l2" else 5, 0, 0, 0, value))
             else:
                 push(0x651, struct.pack("<BB", BUTTONS[key], 1))
                 push(0x652, struct.pack("<BB", BUTTONS[key], 0))
@@ -632,6 +643,15 @@ def main(styled):
     check("zip is unpacked into the right folder", os.listdir(ROMS + "/nes") == ["homebrew.nes"],
           os.listdir(ROMS + "/nes"))
     check("the zip is gone afterwards", os.listdir(ROMS + "/downloads") == [])
+    def typing(value, *keys):
+        script.extend(keys)
+        return app.keyboard("Test", value)
+    check("the keyboard: capitals, once", typing("", "l1", "a", "a", "start") == "Qq")
+    check("the keyboard: letters with marks", typing("", "r1", "r1", "up", "a", "l1", "right", "a", "a", "start") == "ąČč")
+    check("the keyboard: in the middle", typing("vim.net", "l2", "l2", "l2", "l2", "a", "r2", "x", "start") == "vimqnet")
+    check("the keyboard: ends of an address", typing("lrt", "up", "up", "right", "right", "right", "a", "a", "start").startswith("lrt.")
+          and typing("lrt", "up", "up", "right", "right", "right", "a", "start") == "lrt.com" and typing("a", "up", "up", "right", "right", "a", "a", "start") == "a  ")
+    check("the keyboard: cancel", typing("a", "b") is None)
     # a, Space, a on the on-screen keyboard: row 2 is asdf...
     play("down", "a", "down", "a", "y", "a", "start")
     check("typed form is submitted", app.view.url.endswith("/find?q=a+a"), app.view.url)
@@ -644,6 +664,33 @@ def main(styled):
     check("d-pad reaches the last link", getattr(end, "url", "").endswith("/end"), end)
     play("start", "down", "down", "down", "a")
     check("bookmark saved", any(b[1] == base for b in app.load_data()["bookmarks"]))
+    opened, own = [], phone.own_address
+    phone.own_address = lambda: "127.0.0.1"
+    real_box, boxes, really = phone.Mailbox, [], app.open_text
+
+    def mailbox(address):
+        box = real_box(address)
+        boxes.append(box)
+
+        def ask(path="", data=None, **headers):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(box.url + path, data, headers), timeout=5) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as exc:
+                return exc.code
+        box.seen = [ask(), ask("x"), ask(Host="evil.test"), ask(data=b"text=+"), box.text, ask(data=b"text=" + b"x" * 20000), box.text,
+                    ask(data=b"text=" + urllib.parse.quote(base + "find?phone").encode())]
+        return box
+    phone.Mailbox, app.open_text = mailbox, lambda text: opened.append(text) or really(text)
+    app.from_phone()
+    check("an address from a phone", opened == [base + "find?phone"] and app.view.url.endswith("/find?phone"), opened)
+    check("only for who scanned the code", boxes[0].seen == [200, 404, 404, 200, None, 413, None, 200], boxes[0].seen)
+    play()
+    script.append("b")
+    phone.Mailbox = real_box
+    app.from_phone()
+    phone.own_address, app.open_text = own, really
+    check("or cancelled", len(opened) == 1)
     typed = base + "find?typed"             # SDL hands text over 31 bytes at a time
     play("y", *([("text", typed[i:i + 20]) for i in range(0, len(typed), 20)] + ["start"]))
     check("address bar", app.view.url.endswith("/find?typed"), app.view.url)

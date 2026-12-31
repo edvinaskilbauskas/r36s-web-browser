@@ -47,6 +47,7 @@
 #define NANOSVGRAST_IMPLEMENTATION
 #include "nanosvgrast.h"
 #include "gif.h"
+#include <css_parser.h>
 #include "../sandbox.h"
 #include "pool.h"
 
@@ -205,6 +206,8 @@ struct Clip
         return c;
     }
 };
+
+#include "effects.h"
 
 // ---------------------------------------------------------------- fonts
 struct Face
@@ -493,6 +496,44 @@ static const Glyph& get_glyph(Face* face, uint32_t g, int size, int sub, bool bo
     return out;
 }
 
+static void draw_letters(Surface& out, const char* s, const Font& f, float x, float base_y, float size, float ratio, Px color, const Clip& c)
+{
+    int size26 = max(64, min(int(size * 64 + 0.5f), 400 * 64));
+    int by = int(roundf(base_y));
+    if(by - size * 1.5f > float(c.y1) || by + size < float(c.y0)) return;
+    bool whole = c.rounds.empty();
+    if(nameless(s, f)) return;
+    while(*s)
+    {
+        uint32_t cp = next_cp(s), g;
+        if(cp == '\t') { x += 4 * size * 0.28f; continue; }
+        if(skipped(f, cp)) continue;
+        if(cp == 0xa0) cp = ' ';
+        Face* face = pick_face(f, cp, g);
+        if(!face) continue;
+        join(face, s, g);
+        float step = face->advance(g) * size * ratio;
+        if(cp != ' ' && x < float(c.x1) && x + step + size > float(c.x0))
+        {
+            float whole_x = floorf(x);
+            const Glyph& q = get_glyph(face, g, size26, int((x - whole_x) * 4), f.bold, f.italic);
+            int gx = int(whole_x) + q.left, gy = by - q.top;
+            for(int y = max(gy, c.y0); y < min(gy + q.h, c.y1); y++)
+            {
+                const uint8_t* a = &q.a[size_t((y - gy) * q.w)];
+                Px* row = out.row(y);
+                for(int xx = max(gx, c.x0); xx < min(gx + q.w, c.x1); xx++)
+                    if(unsigned k = a[xx - gx])
+                    {
+                        if(!whole) k = unsigned(float(k) * c.cover(float(xx) + 0.5f, float(y) + 0.5f));
+                        over(row[xx], k == 255 ? color : scale(color, k + 1));
+                    }
+            }
+        }
+        x += step;
+    }
+}
+
 // ---------------------------------------------------------------- pictures
 struct Picture
 {
@@ -609,6 +650,7 @@ static std::string svg_prepare(std::string s, const std::string& color, const st
     return s;
 }
 static NSVGrasterizer* rasterizer;
+static void draw_svg_words(const std::string& text, Surface& out);
 
 static Surface* picture_at(Picture& p, int w, int h, const std::string& color = "#000000", const std::string& fill = "")
 {
@@ -622,6 +664,7 @@ static Surface* picture_at(Picture& p, int w, int h, const std::string& color = 
     if(!p.svg.empty())
     {
         std::string text = svg_prepare(p.svg, color, fill);
+        const std::string words = text.find("<text") != std::string::npos ? text : "";     // parsing eats it
         NSVGimage* im = nsvgParse(&text[0], "px", 96);
         if(!im) return p.scaled.get();
         if(im->width > 0 && im->height > 0)
@@ -633,6 +676,7 @@ static Surface* picture_at(Picture& p, int w, int h, const std::string& color = 
             for(Px& q : out.data) q = px(q & 255, q >> 8 & 255, q >> 16 & 255, q >> 24);
         }
         nsvgDelete(im);
+        if(!words.empty()) draw_svg_words(words, out);
         return &out;
     }
     // Averages when shrinking, interpolates when growing; one axis at a time.
@@ -661,6 +705,113 @@ static Surface* picture_at(Picture& p, int w, int h, const std::string& color = 
     return &out;
 }
 
+/** What nanosvg leaves out: <text>, over the shapes. Turned text stands upright where it begins. */
+static void draw_svg_words(const std::string& text, Surface& out)
+{
+    struct State { Affine m; std::string fill = "#000"; float size = 16, opacity = 1; int anchor = 0; bool bold = false, mono = false, serif = false, middle = false; };
+    std::string top = svg_tag(text), vb = attribute(top, "viewBox");
+    std::replace(vb.begin(), vb.end(), ',', ' ');
+    float vx = 0, vy = 0, vw = 0, vh = 0;
+    if(sscanf(vb.c_str(), "%f %f %f %f", &vx, &vy, &vw, &vh) != 4 || vw <= 0 || vh <= 0)
+        vx = vy = 0, vw = float(atof(attribute(top, "width").c_str())), vh = float(atof(attribute(top, "height").c_str()));
+    if(vw <= 0 || vh <= 0) return;
+    const float k = min(float(out.w) / vw, float(out.h) / vh);
+    std::vector<State> stack(1);
+    stack[0].m = Affine{k, 0, 0, k, (float(out.w) - vw * k) / 2 - vx * k, (float(out.h) - vh * k) / 2 - vy * k};
+    auto read = [&](const std::string& tag, State& st) {
+        auto value = [&](const char* name) {
+            std::string v = attribute(tag, name), style = attribute(tag, "style");
+            size_t i = 0, n = strlen(name);
+            while((i = style.find(name, i)) != std::string::npos)
+            {
+                size_t e = i + n;
+                while(e < style.size() && style[e] == ' ') e++;
+                if((!i || style[i - 1] == ';' || style[i - 1] == ' ') && e < style.size() && style[e] == ':')
+                {
+                    size_t end = style.find(';', e);
+                    return strip(style.substr(e + 1, end == std::string::npos ? end : end - e - 1));
+                }
+                i = e;
+            }
+            return v;
+        };
+        std::string v;
+        if(!(v = value("fill")).empty()) st.fill = v;
+        if(!(v = value("font-size")).empty()) st.size = float(atof(v.c_str()));
+        if(!(v = value("font-weight")).empty()) st.bold = v.find("bold") != std::string::npos || atoi(v.c_str()) >= 600;
+        if(!(v = value("font-family")).empty())
+            st.mono = v.find("mono") != std::string::npos || v.find("ourier") != std::string::npos,
+            st.serif = v.find("serif") == 0 || v.find("Georgia") != std::string::npos || v.find("Times") != std::string::npos;
+        if(!(v = value("text-anchor")).empty()) st.anchor = v == "middle" ? 1 : v == "end" ? 2 : 0;
+        if(!(v = value("dominant-baseline")).empty()) st.middle = v == "middle" || v == "central";
+        if(!(v = value("opacity")).empty()) st.opacity *= float(atof(v.c_str()));
+        if(!(v = value("fill-opacity")).empty()) st.opacity *= float(atof(v.c_str()));
+        if(!(v = attribute(tag, "transform")).empty()) st.m = st.m.after(svg_transform(v));
+    };
+    int hidden = 0;
+    float x = 0, y = 0;
+    for(size_t i = 0; i < text.size();)
+    {
+        size_t a = text.find('<', i);
+        std::string words = text.substr(i, a == std::string::npos ? a : a - i);
+        bool writes = stack.size() > 1 && stack.back().size > 0 && !hidden && x > -1e8f;
+        if(writes && words.find_first_not_of(" \n\t\r") != std::string::npos)
+        {
+            words = plain_words(words);
+            const State& st = stack.back();
+            Font f;
+            f.base = st.mono ? MONO + st.bold : st.serif ? SERIF + st.bold : SANS + st.bold;
+            f.bold = st.bold;
+            f.size = st.size * sqrtf(fabsf(st.m.a * st.m.d - st.m.b * st.m.c));
+            lh::web_color c;
+            unsigned r, g, b;
+            float wide = text_width(words.c_str(), f), px_x, px_y;
+            st.m.move(x, y, px_x, px_y);
+            if(st.anchor) px_x -= st.anchor == 1 ? wide / 2 : wide;
+            if(st.middle) px_y += f.size * 0.35f;
+            if(st.fill != "none" && f.size >= 1 && f.size < 400 && read_color(st.fill, c))
+            {
+                r = c.red, g = c.green, b = c.blue;
+                draw_letters(out, words.c_str(), f, px_x, px_y, f.size, 1, px(r, g, b, unsigned(float(c.alpha) * min(1.f, st.opacity))), Clip{0, 0, out.w, out.h, {}});
+            }
+            x += wide / max(k, 1e-3f);
+        }
+        if(a == std::string::npos) break;
+        size_t e = text.find('>', a);
+        if(e == std::string::npos) break;
+        std::string tag = text.substr(a, e - a + 1);
+        i = e + 1;
+        const bool closes = tag[1] == '/', alone = tag[tag.size() - 2] == '/';
+        size_t name_end = tag.find_first_of(" \t\r\n/>", closes ? 2 : 1);
+        std::string name = tag.substr(closes ? 2 : 1, name_end - (closes ? 2 : 1));
+        if(name == "defs" || name == "title" || name == "desc" || name == "style" || name == "symbol" || name == "clipPath" || name == "mask")
+        {
+            if(!alone) hidden += closes ? -1 : 1;
+            continue;
+        }
+        const bool line = name == "text" || name == "tspan";
+        if(name != "g" && !line) { if(!closes && !line) continue; }
+        if(closes) { if((name == "g" || line) && stack.size() > 1) stack.pop_back(); if(name == "text") x = -1e9f; continue; }
+        if(alone) continue;
+        State st = stack.back();
+        read(tag, st);
+        if(line)
+        {
+            if(name == "text") x = y = 0;
+            std::string v;
+            const float em = st.size;
+            auto length = [em](const std::string& t) { return float(atof(t.c_str())) * (t.find("em") != std::string::npos ? em : 1.f); };
+            if(!(v = attribute(tag, "x")).empty()) x = length(v);
+            if(!(v = attribute(tag, "y")).empty()) y = length(v);
+            if(!(v = attribute(tag, "dx")).empty()) x += length(v);
+            if(!(v = attribute(tag, "dy")).empty()) y += length(v);
+        }
+        else if(stack.size() == 1) x = -1e9f;
+        stack.push_back(st);
+        if(stack.size() > 200) return;
+    }
+}
+
 // ---------------------------------------------------------------- the page
 static std::string hex(const lh::web_color& c)
 {
@@ -687,6 +838,76 @@ class Container : public lh::document_container
     std::vector<std::vector<lh::mask_layer>> masks;
     std::vector<Matrix> matrices{Matrix()};
     std::string shape_color = "#000000";
+    struct Aside                            // a part that is painted by itself first, then put on the page
+    {
+        int x = 0, y = 0;                   // its corner on the surface below
+        std::vector<Matrix> matrices;       // to go back to
+        Clip clip;                          // for the surface below
+        size_t fences = 0;
+        bool turned = false;
+        Affine back;                        // from there to here
+        Affine there;
+        std::vector<Filter> filters;
+        Shape shape;
+    };
+    std::vector<Aside> asides;
+    std::vector<const lh::clipping*> fences;        // clips that are left to the surface below
+    bool only_letters = false;              // painting what shows a background through its text
+
+    /** Region is in pixels of the current surface; reach is how much further things have to be painted. */
+    void open_aside(Box region, const Clip& clip, float reach = 0)
+    {
+        Aside a;
+        a.clip = clip;
+        a.x = int(max(floorf(region.x0 - reach), float(clip.x0) - reach));
+        a.y = int(max(floorf(region.y0 - reach), float(clip.y0) - reach));
+        int x1 = int(min(ceilf(region.x1 + reach), float(clip.x1) + reach)), y1 = int(min(ceilf(region.y1 + reach), float(clip.y1) + reach));
+        start_aside(std::move(a), x1 - int(max(floorf(region.x0 - reach), float(clip.x0) - reach)), y1 - int(max(floorf(region.y0 - reach), float(clip.y0) - reach)));
+        for(Matrix& m : matrices) m.x -= float(asides.back().x), m.y -= float(asides.back().y);
+    }
+    void start_aside(Aside a, int w, int h)
+    {
+        if(w < 1 || h < 1 || size_t(w) * size_t(h) > 5u << 20) w = h = 1;      // out of sight, or too much
+        a.matrices = matrices;
+        a.fences = fences.size();
+        layers.emplace_back(new Surface(w, h));
+        asides.push_back(std::move(a));
+    }
+    void fence(const lh::clipping* chain) { for(; chain; chain = chain->parent()) fences.push_back(chain); }
+    std::unique_ptr<Surface> take_layer()
+    {
+        std::unique_ptr<Surface> top = std::move(layers.back());
+        layers.pop_back();
+        return top;
+    }
+    /** Puts the top layer on the one below, k: 0..256. */
+    void close_aside(unsigned k = 256, Surface* mask = nullptr)
+    {
+        std::unique_ptr<Surface> top = take_layer();
+        Aside a = std::move(asides.back());
+        asides.pop_back();
+        matrices = std::move(a.matrices);
+        fences.resize(min(a.fences, fences.size()));
+        Surface& to = surface();
+        const Clip& c = a.clip;
+        if(a.turned) { put_turned(*top, to, a.there, a.back, c); return; }
+        int x0 = max(max(a.x, c.x0), 0), x1 = min(min(a.x + top->w, c.x1), to.w), y0 = max(max(a.y, c.y0), 0), y1 = min(min(a.y + top->h, c.y1), to.h);
+        for(int y = y0; y < y1; y++)
+        {
+            const Px* from = top->row(y - a.y) - a.x;
+            const Px* by = mask ? mask->row(y - a.y) - a.x : nullptr;
+            Px* into = to.row(y);
+            for(int x = x0; x < x1; x++)
+            {
+                Px p = from[x];
+                if(!p) continue;
+                unsigned n = by ? k * ((by[x] >> 24) + 1) >> 8 : k;
+                if(n < 256) p = scale(p, n);
+                if(c.rounds.empty()) over(into[x], p);
+                else over(into[x], p, c.cover(float(x) + 0.5f, float(y) + 0.5f));
+            }
+        }
+    }
 
     Surface& surface() { return *layers.back(); }
 
@@ -716,7 +937,7 @@ class Container : public lh::document_container
     {
         Surface& s = surface();
         Clip c{0, 0, s.w, s.h, {}};
-        for(; chain; chain = chain->parent())
+        for(; chain && (fences.empty() || std::find(fences.begin(), fences.end(), chain) == fences.end()); chain = chain->parent())
         {
             size_t depth = min(size_t(max(chain->transform_depth(), 0)), matrices.size() - 1);
             narrow(c, place(chain->pos(), &chain->radius(), matrices[depth]), chain->clips_x(), chain->clips_y());
@@ -856,57 +1077,22 @@ class Container : public lh::document_container
     void letters(const char* s, const Font& f, float x, float base_y, Px color, const Clip& c)
     {
         const Matrix& m = now();
-        float size = f.size * m.sy;
-        int size26 = max(64, min(int(size * 64 + 0.5f), 400 * 64));
-        float ratio = m.sy > 0 ? m.sx / m.sy : 1;
-        int by = int(roundf(base_y));
-        Surface& out = surface();
-        if(by - size * 1.5f > float(c.y1) || by + size < float(c.y0)) return;
-        bool whole = c.rounds.empty();
-        if(nameless(s, f)) return;
-        while(*s)
-        {
-            uint32_t cp = next_cp(s), g;
-            if(cp == '\t') { x += 4 * size * 0.28f; continue; }
-            if(skipped(f, cp)) continue;
-            if(cp == 0xa0) cp = ' ';
-            Face* face = pick_face(f, cp, g);
-            if(!face) continue;
-            join(face, s, g);
-            float step = face->advance(g) * size * ratio;
-            if(cp != ' ' && x < float(c.x1) && x + step + size > float(c.x0))
-            {
-                float whole_x = floorf(x);
-                const Glyph& q = get_glyph(face, g, size26, int((x - whole_x) * 4), f.bold, f.italic);
-                int gx = int(whole_x) + q.left, gy = by - q.top;
-                for(int y = max(gy, c.y0); y < min(gy + q.h, c.y1); y++)
-                {
-                    const uint8_t* a = &q.a[size_t((y - gy) * q.w)];
-                    Px* row = out.row(y);
-                    for(int xx = max(gx, c.x0); xx < min(gx + q.w, c.x1); xx++)
-                        if(unsigned k = a[xx - gx])
-                        {
-                            if(!whole) k = unsigned(float(k) * c.cover(float(xx) + 0.5f, float(y) + 0.5f));
-                            over(row[xx], k == 255 ? color : scale(color, k + 1));
-                        }
-                }
-            }
-            x += step;
-        }
+        draw_letters(surface(), s, f, x, base_y, f.size * m.sy, m.sy > 0 ? m.sx / m.sy : 1, color, c);
     }
     void draw_text(lh::uint_ptr, const char* text, const lh::draw_text_opt& o) override
     {
         auto& f = *reinterpret_cast<Font*>(o.font);
-        if(!o.color.alpha) return;
+        if(!o.color.alpha && !only_letters) return;
+        const lh::web_color text_color = only_letters ? lh::web_color(0, 0, 0) : o.color;
         const Matrix& m = now();
         Clip c = clip_of(o.clip);
         float top = o.pos.y.value() * m.sy + m.y, x = o.pos.x.value() * m.sx + m.x;
         float base_y = top + (o.pos.height.value() - f.descent) * m.sy;
         if(top > float(c.y1) + f.size * m.sy || top + (o.pos.height.value() + f.size) * m.sy < float(c.y0)) return;
-        letters(text, f, x, base_y, px(o.color), c);
+        letters(text, f, x, base_y, px(text_color), c);
         if(f.lines && o.pos.width.value() > 0)
         {
-            lh::web_color lc = f.line_color.is_current_color ? o.color : f.line_color;
+            lh::web_color lc = only_letters || f.line_color.is_current_color ? text_color : f.line_color;
             auto line = [&](float dy) {
                 float t = max(1.f, roundf(f.thick * m.sy)), y = roundf(base_y + dy * m.sy);
                 Box b{floorf(x), y, ceilf(x + o.pos.width.value() * m.sx), y + t};
@@ -921,7 +1107,7 @@ class Container : public lh::document_container
     }
     void draw_text_shadow(lh::uint_ptr, const char* text, const lh::text_shadow_paint& s, const lh::draw_text_opt& o) override
     {
-        if(s.color.alpha < 40 || s.blur.value() > 3) return;        // wide glows: not worth the time
+        if(only_letters || s.color.alpha < 40 || s.blur.value() > 3) return;        // wide glows: not worth the time
         auto& f = *reinterpret_cast<Font*>(o.font);
         const Matrix& m = now();
         letters(text, f, (o.pos.x + s.x).value() * m.sx + m.x,
@@ -980,6 +1166,7 @@ class Container : public lh::document_container
     }
     void draw_image(lh::uint_ptr, const lh::background_layer& l, lh::uint_ptr id, const lh::clipping* clip) override
     {
+        if(only_letters) return;
         if(id >= 1 && size_t(id) <= pictures.size()) paint_picture(l, *pictures[size_t(id) - 1], clip_of(clip), "#000000");
     }
     lh::uint_ptr svg_load(const char* code) override
@@ -997,6 +1184,7 @@ class Container : public lh::document_container
     void svg_draw(lh::uint_ptr, lh::uint_ptr id, const lh::position& pos, const lh::web_color& color, const lh::svg_paint& paint,
                   const lh::clipping* clip) override
     {
+        if(only_letters) return;
         if(id < 1 || size_t(id) > drawings.size()) return;
         lh::background_layer l;
         l.border_box = l.clip_box = l.origin_box = pos;
@@ -1009,6 +1197,7 @@ class Container : public lh::document_container
     // -------------------------------------------------------- boxes
     void draw_solid_fill(lh::uint_ptr, const lh::background_layer& l, const lh::web_color& color, const lh::clipping* clip) override
     {
+        if(only_letters) return;
         if(!color.alpha) return;
         Clip c = clip_of(clip);
         narrow(c, place(l.clip_box, nullptr, now()));
@@ -1035,6 +1224,7 @@ class Container : public lh::document_container
     }
     template<class F> void gradient(const lh::background_layer& l, const Stops& stops, const lh::clipping* clip, F where)
     {
+        if(only_letters) return;
         if(stops.empty()) return;
         const Matrix& m = now();
         Clip c = clip_of(clip);
@@ -1077,6 +1267,7 @@ class Container : public lh::document_container
     }
     void draw_borders(lh::uint_ptr, const lh::borders& b, const lh::position& pos, bool, const lh::clipping* clip) override
     {
+        if(only_letters) return;
         const Matrix& m = now();
         const lh::border* side[4] = {&b.top, &b.right, &b.bottom, &b.left};
         float w[4];
@@ -1146,6 +1337,7 @@ class Container : public lh::document_container
     void draw_box_shadow(lh::uint_ptr, const lh::position& box, const lh::border_radiuses& radius, const lh::shadow_paint& s,
                          const lh::clipping* clip) override
     {
+        if(only_letters) return;
         if(s.color.alpha < 6) return;
         const Matrix& m = now();
         Box b = place(box, &radius, m);
@@ -1213,6 +1405,7 @@ class Container : public lh::document_container
     }
     void draw_combobox_marker(lh::uint_ptr, const lh::position& pos, const lh::web_color& color, const lh::clipping* clip) override
     {
+        if(only_letters) return;
         Box b = place(pos, nullptr, now());
         Px p = px(color);
         float h = max(4.f, (b.x1 - b.x0) * 0.6f), my = (b.y0 + b.y1) / 2, mx = (b.x0 + b.x1) / 2;
@@ -1221,6 +1414,7 @@ class Container : public lh::document_container
     }
     void tick(const lh::position& pos, bool on, bool off_limits, const lh::clipping* clip, bool ring)
     {
+        if(only_letters) return;
         Box b = place(pos, nullptr, now());
         float s = min(b.x1 - b.x0, b.y1 - b.y0);
         b.x0 = roundf((b.x0 + b.x1 - s) / 2); b.x1 = b.x0 + s;
@@ -1260,37 +1454,27 @@ class Container : public lh::document_container
     void draw_radio(lh::uint_ptr, const lh::position& p, bool on, bool off, const lh::clipping* c) override { tick(p, on, off, c, true); }
 
     // -------------------------------------------------------- groups
-    void push_opacity(lh::uint_ptr, float k) override
+    Box here(const lh::position& p) { return place(p, nullptr, now()); }
+    void push_opacity(lh::uint_ptr, float k, const lh::position& bounds) override
     {
         opacities.push_back(k);
-        layers.emplace_back(new Surface(surface().w, surface().h));
+        Surface& to = surface();
+        open_aside(here(bounds), Clip{0, 0, to.w, to.h, {}});
     }
     void pop_opacity(lh::uint_ptr) override
     {
-        if(layers.size() < 2) return;
-        std::unique_ptr<Surface> top = std::move(layers.back());
-        layers.pop_back();
         unsigned k = unsigned(min(1.f, max(0.f, opacities.back())) * 256);
         opacities.pop_back();
-        Surface& to = surface();
-        const Px* from = top->data.data();
-        Px* into = to.data.data();
-        const size_t n = to.data.size();
-        for(size_t i = 0; i < n; i++)
-        {
-            // Mostly empty: skip eight pixels at a time.
-            while(i + 8 <= n && !(from[i] | from[i + 1] | from[i + 2] | from[i + 3] | from[i + 4] | from[i + 5] | from[i + 6] | from[i + 7])) i += 8;
-            if(i < n && from[i]) over(into[i], scale(from[i], k));
-        }
+        close_aside(k);
     }
-    void push_mask(lh::uint_ptr, const std::vector<lh::mask_layer>& l) override
+    void push_mask(lh::uint_ptr, const std::vector<lh::mask_layer>& l, const lh::position& bounds) override
     {
         masks.push_back(l);
-        layers.emplace_back(new Surface(surface().w, surface().h));
+        Surface& to = surface();
+        open_aside(here(bounds), Clip{0, 0, to.w, to.h, {}});
     }
     void pop_mask(lh::uint_ptr) override
     {
-        if(layers.size() < 2) return;
         std::vector<lh::mask_layer> ms = std::move(masks.back());
         masks.pop_back();
         layers.emplace_back(new Surface(surface().w, surface().h));     // the mask itself
@@ -1306,29 +1490,130 @@ class Container : public lh::document_container
             l.repeat = ms[i].repeat;
             lh::background source;
             source.m_image.push_back(ms[i].source);
+            const bool letters_before = only_letters;
+            only_letters = false;
             source.draw_layer(0, 0, l, this, nullptr);
+            only_letters = letters_before;
         }
-        std::unique_ptr<Surface> mask = std::move(layers.back());
-        layers.pop_back();
-        std::unique_ptr<Surface> top = std::move(layers.back());
-        layers.pop_back();
-        Surface& to = surface();
-        for(size_t i = 0; i < to.data.size(); i++)
-            if(top->data[i] && mask->data[i]) over(to.data[i], scale(top->data[i], (mask->data[i] >> 24) + 1));
+        std::unique_ptr<Surface> mask = take_layer();
+        close_aside(256, mask.get());
     }
-    void push_transform(lh::uint_ptr, const lh::transform_matrix& t) override
+    void push_transform(lh::uint_ptr, const lh::transform_matrix& t, const lh::position& bounds, const lh::clipping* clip) override
     {
-        Matrix m = now(), n;
-        float a = float(t.xx), b = float(t.yx), c = float(t.xy), d = float(t.yy);
-        if(fabsf(b) + fabsf(c) < 1e-3f)
+        const Matrix m = now();
+        const float a = float(t.xx), b = float(t.yx), c = float(t.xy), d = float(t.yy);
+        if(fabsf(b) + fabsf(c) < 1e-3f && a > 0 && d > 0)      // only moved or resized: painted right in its place
         {
-            n.sx = m.sx * max(a, 0.f); n.sy = m.sy * max(d, 0.f);
+            Matrix n;
+            n.sx = m.sx * a; n.sy = m.sy * d;
             n.x = m.x + m.sx * float(t.x0); n.y = m.y + m.sy * float(t.y0);
-            if(a < 0 || d < 0) n = m;       // mirrored: drawn unmirrored in place
-        } else n = m;                       // turned: drawn upright in place
+            matrices.push_back(n);
+            turns.push_back(false);
+            return;
+        }
+        turns.push_back(true);
+        Aside out;
+        out.turned = true;
+        out.clip = clip_of(clip);
+        const float k = min(max(sqrtf(fabsf(a * d - b * c)), 0.1f), 4.f);
+        Matrix n = m;
+        n.sx *= k; n.sy *= k; n.x = n.y = 0;
+        // from pixels of the layer to pixels of the page
+        Affine css{1 / n.sx, 0, 0, 1 / n.sy, 0, 0}, turn{a, b, c, d, float(t.x0), float(t.y0)}, page{m.sx, 0, 0, m.sy, m.x, m.y};
+        Affine there = page.after(turn).after(css), back;
+        Box region = place(bounds, nullptr, n);
+        if(there.inverse(back))                 // only what will be seen
+        {
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, x, y;
+            for(int i = 0; i < 4; i++)
+            {
+                back.move(float(i & 1 ? out.clip.x1 : out.clip.x0), float(i & 2 ? out.clip.y1 : out.clip.y0), x, y);
+                x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y);
+            }
+            region.x0 = max(region.x0, floorf(x0) - 1); region.x1 = min(region.x1, ceilf(x1) + 1);
+            region.y0 = max(region.y0, floorf(y0) - 1); region.y1 = min(region.y1, ceilf(y1) + 1);
+        }
+        out.there = there.after(Affine{1, 0, 0, 1, region.x0, region.y0});
+        out.there.inverse(out.back);
+        n.x = -region.x0; n.y = -region.y0;
+        start_aside(std::move(out), int(region.x1 - region.x0), int(region.y1 - region.y0));
+        fence(clip);
         matrices.push_back(n);
     }
-    void pop_transform(lh::uint_ptr) override { if(matrices.size() > 1) matrices.pop_back(); }
+    std::vector<char> turns;
+    void pop_transform(lh::uint_ptr) override
+    {
+        if(turns.empty()) return;
+        const bool turned = turns.back();
+        turns.pop_back();
+        if(turned) close_aside();
+        else if(matrices.size() > 1) matrices.pop_back();
+    }
+    void push_effects(lh::uint_ptr, const lh::paint_effects& e, const lh::position& border, const lh::position& bounds, const lh::clipping* clip) override
+    {
+        const float k = now().sx;
+        std::vector<Filter> filters = read_filters(e.filter, e.font_size, k);
+        float reach = 0;
+        for(auto& f : filters) reach += ceilf(f.reach());
+        open_aside(here(bounds), clip_of(clip), min(reach, 400.f));
+        fence(clip);
+        asides.back().filters = std::move(filters);
+        asides.back().shape = read_shape(e.clip_path, place(border, nullptr, now(), false), e.font_size, k);
+    }
+    void pop_effects(lh::uint_ptr) override
+    {
+        for(auto& f : asides.back().filters) f.apply(surface());
+        asides.back().shape.cut(surface());
+        close_aside();
+    }
+    void filter_backdrop(lh::uint_ptr, const lh::paint_effects& e, const lh::position& border, const lh::border_radiuses& radius,
+                         const lh::clipping* clip) override
+    {
+        if(only_letters) return;
+        std::vector<Filter> filters = read_filters(e.backdrop, e.font_size, now().sx);
+        if(filters.empty()) return;
+        Box b = place(border, &radius, now());
+        Clip c = clip_of(clip);
+        narrow(c, b);
+        float reach = 0;
+        for(auto& f : filters) reach += ceilf(f.reach());
+        const int pad = int(min(reach, 60.f));
+        Surface& to = surface();
+        int x0 = max(c.x0 - pad, 0), y0 = max(c.y0 - pad, 0), x1 = min(c.x1 + pad, to.w), y1 = min(c.y1 + pad, to.h);
+        if(c.x0 >= c.x1 || c.y0 >= c.y1 || x0 >= x1 || y0 >= y1) return;
+        Surface part(x1 - x0, y1 - y0);
+        for(int y = y0; y < y1; y++) memcpy(part.row(y - y0), to.row(y) + x0, size_t(x1 - x0) * 4);
+        for(auto& f : filters) f.apply(part, true);
+        for(int y = c.y0; y < c.y1; y++)
+        {
+            Px* into = to.row(y);
+            const Px* from = part.row(y - y0) - x0;
+            for(int x = c.x0; x < c.x1; x++)
+            {
+                const float n = c.rounds.empty() ? 1 : c.cover(float(x) + 0.5f, float(y) + 0.5f);
+                if(n >= 0.996f) into[x] = from[x];
+                else if(n > 0.004f) into[x] = scale(from[x], unsigned(n * 256)) + scale(into[x], 256 - unsigned(n * 256));
+            }
+        }
+    }
+    bool begin_text_clip(const lh::position& bounds) override
+    {
+        if(only_letters) return false;
+        Surface& to = surface();
+        open_aside(here(bounds), Clip{0, 0, to.w, to.h, {}});
+        return true;
+    }
+    void middle_text_clip() override
+    {
+        layers.emplace_back(new Surface(surface().w, surface().h));
+        only_letters = true;
+    }
+    void end_text_clip() override
+    {
+        only_letters = false;
+        std::unique_ptr<Surface> mask = take_layer();
+        close_aside(256, mask.get());
+    }
 
     // -------------------------------------------------------- the rest of the interface
     void set_caption(const char*) override {}
@@ -1340,34 +1625,18 @@ class Container : public lh::document_container
     void transform_text(std::string& text, lh::text_transform t) override
     {
         bool start = true;
-        for(size_t i = 0; i < text.size(); i++)
+        std::string out;
+        out.reserve(text.size());
+        for(const char* at = text.c_str(); *at;)
         {
-            unsigned char c = static_cast<unsigned char>(text[i]), n = i + 1 < text.size() ? static_cast<unsigned char>(text[i + 1]) : 0;
-            bool up = t == lh::text_transform_uppercase || (t == lh::text_transform_capitalize && start), low = t == lh::text_transform_lowercase;
-            if(c < 128)
-            {
-                if(up) text[i] = char(toupper(c));
-                else if(low) text[i] = char(tolower(c));
-                start = !isalnum(c) && c != '\'';
-                continue;
-            }
-            if(c == 0xc3 && n != 0xb7 && n != 0x9f && n != 0x97)        // Latin-1 letters
-            {
-                if(up && n >= 0xa0 && n != 0xbf) text[i + 1] = char(n - 0x20);
-                else if(low && n < 0xa0) text[i + 1] = char(n + 0x20);
-            }
-            else if(c == 0xd0 || c == 0xd1)                             // Cyrillic
-            {
-                unsigned v = (c & 0x1fu) << 6 | (n & 0x3fu);
-                if(up && v >= 0x430 && v <= 0x44f) v -= 0x20;
-                else if(up && v >= 0x450 && v <= 0x45f) v -= 0x50;
-                else if(low && v >= 0x410 && v <= 0x42f) v += 0x20;
-                text[i] = char(0xc0 | v >> 6);
-                text[i + 1] = char(0x80 | (v & 0x3f));
-            }
-            start = false;
-            while(i + 1 < text.size() && (static_cast<unsigned char>(text[i + 1]) & 0xc0) == 0x80) i++;
+            uint32_t c = next_cp(at);
+            const bool word = c >= 128 ? c != 0xa0 && (c < 0x2000 || c > 0x206f) : isalnum(int(c)) || c == '\'';
+            if(t == lh::text_transform_uppercase || (t == lh::text_transform_capitalize && start)) c = other_case(c, true);
+            else if(t == lh::text_transform_lowercase) c = other_case(c, false);
+            start = !word;
+            put_utf8(out, c);
         }
+        text = std::move(out);
     }
     std::vector<std::pair<char, std::string>> later;        // messages that came while waiting for CSS
     int sheets = 0;
@@ -1433,6 +1702,45 @@ static double now_ms()
     return double(t.tv_sec) * 1e3 + double(t.tv_nsec) / 1e6;
 }
 
+/** Something that keeps turning, blinking or going back and forth. It is played like a moving picture. */
+struct Mover
+{
+    std::weak_ptr<lh::element> el;
+    lh::position box;                   // it never leaves this
+};
+constexpr uint32_t MOVERS = 1u << 30;   // their numbers begin here, after those of pictures
+static std::vector<Mover> movers;
+static double opened;                   // when this page did
+/** All the places it gets to. */
+static bool reach_of(const lh::element::ptr& el, lh::position& out)
+{
+    if(el->renders().empty()) return false;
+    auto item = el->renders().front().lock();
+    if(!item) return false;
+    const lh::position place = item->get_placement();
+    lh::position b = item->pos();
+    b += item->get_paddings();
+    b += item->get_borders();
+    const float x = (place.x - item->pos().x).value(), y = (place.y - item->pos().y).value();
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    const auto time = el->motion_time();
+    for(int i = 0; i <= 12; i++)
+    {
+        el->move_to(double(time.second) + double(time.first) * 0.999 * i / 12);
+        lh::transform_matrix t{};
+        const bool turned = item->has_paint_transform() && item->compute_paint_transform(x, y, t);
+        for(int c = 0; c < 4; c++)
+        {
+            const double u = double(x + (c & 1 ? b.right() : b.x).value()), v = double(y + (c & 2 ? b.bottom() : b.y).value());
+            const float px_x = float(turned ? t.xx * u + t.xy * v + t.x0 : u), px_y = float(turned ? t.yx * u + t.yy * v + t.y0 : v);
+            x0 = min(x0, px_x); x1 = max(x1, px_x); y0 = min(y0, px_y); y1 = max(y1, px_y);
+        }
+    }
+    el->move_to((now_ms() - opened) / 1000);
+    out.x = x0 - 2; out.y = y0 - 2; out.width = x1 - x0 + 4; out.height = y1 - y0 + 4;
+    return x1 > x0 && y1 > y0;
+}
+
 struct Rects
 {
     std::string out;
@@ -1481,6 +1789,11 @@ struct Rects
                 if(h1 || main) add(h1 ? "\1h1" : "\1main");
                 if(id && *id) add(id);
                 else if(name && *name) add(name);
+            }
+            if(el->is_animated() && movers.size() < 40)
+            {
+                Mover m{el, {}};
+                if(reach_of(el, m.box) && cut(m.box, clip) && m.box.width.value() * m.box.height.value() * box.zoom * box.zoom < 40000) movers.push_back(m);
             }
             if(!strcmp(el->get_tagName(), "img"))
             {
@@ -1747,6 +2060,7 @@ static void report()
 {
     fields.clear();
     spots.clear();
+    movers.clear();
     Rects r;
     lh::position all;
     all.x = all.y = 0;
@@ -1772,6 +2086,9 @@ static void report()
     put<uint32_t>(m, uint32_t(min(ceilf(page_h * box.zoom), 400000.f)));
     put<uint32_t>(m, r.count);
     put<uint32_t>(m, r.marked);
+    std::string moving;
+    for(size_t i = 0; i < movers.size(); i++) put<uint32_t>(moving, MOVERS + uint32_t(i));
+    say('a', moving);
     say('l', m + r.out + r.marks + r.places);
 }
 
@@ -1786,11 +2103,14 @@ static void open_page(const std::string& body, const std::string& master)
     box.view_w = width / zoom;
     box.view_h = height / zoom;
     laid_width = 0;
+    opened = now_ms();
     box.sheets = 0;
     lh::registered_properties.clear();
     lh::font_files.clear();
+    lh::animations.clear();
     std::string source = r.rest();
     scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
+    movers.clear();
     fields.clear();             // the old page goes first: two of them would need twice the memory
     doc.reset();
     doc = lh::document::createFromString(lh::estring(source, lh::encoding::utf_8), &box, master, extra);
@@ -1840,6 +2160,10 @@ static lh::position start_surface(int x, int y, int w, int h, Px color)
     box.layers.clear();
     box.opacities.clear();
     box.masks.clear();
+    box.asides.clear();
+    box.fences.clear();
+    box.turns.clear();
+    box.only_letters = false;
     box.layers.emplace_back(new Surface(w, h, color));
     Matrix m;
     m.sx = m.sy = box.zoom;
@@ -1929,15 +2253,24 @@ static void play(const std::string& body)
     Picture* p = id >= 1 && id <= box.pictures.size() ? box.pictures[id - 1].get() : nullptr;
     struct Area { int x, y, w, h; };
     std::vector<Area> areas;
-    if(doc && p && p->gif && width > 0 && width <= 4096)
-        for(auto& s : spots[int(id)])
+    lh::element::ptr mover = id >= MOVERS && id - MOVERS < movers.size() ? movers[id - MOVERS].el.lock() : nullptr;
+    std::vector<lh::position> places;
+    if(mover) places.push_back(movers[id - MOVERS].box);
+    else if(p && p->gif) places = spots[int(id)];
+    if(doc && width > 0 && width <= 4096)
+        for(auto& s : places)
         {
             int x0 = max(int(floorf(s.x.value() * box.zoom)), 0), y0 = max(int(floorf(s.y.value() * box.zoom)), 0);
             int x1 = min(int(ceilf(s.right().value() * box.zoom)), width), y1 = int(ceilf(s.bottom().value() * box.zoom));
             if(x1 > x0 && y1 > y0 && y1 > top && y0 < bottom && y1 - y0 <= 1024 && areas.size() < 4) areas.push_back({x0, y0, x1 - x0, y1 - y0});
         }
-    int wait = p && p->gif ? 0 : -1;                // 0: out of sight, -1: does not move (any more)
-    if(!areas.empty())
+    int wait = mover || (p && p->gif) ? 0 : -1;                // 0: out of sight, -1: does not move (any more)
+    if(!areas.empty() && mover)
+    {
+        mover->move_to((began - opened) / 1000);
+        wait = FASTEST;
+    }
+    else if(!areas.empty())
     {
         Gif& g = *p->gif;
         late -= g.delay;
@@ -2042,7 +2375,9 @@ int main(int argc, char** argv)
     // The last ones are what every browser does, but litehtml leaves to its users.
     const std::string master = std::string(lh::master_css) +
         "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden]{display:none}"
-        "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}";
+        "progress,meter{display:inline-block;width:160px;height:8px;border-radius:4px;vertical-align:middle;overflow:hidden;font-size:0}"
+        "input[type=range]{width:130px;height:16px;border:0;padding:0;margin:2px;color:transparent;vertical-align:middle}"
+        "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}canvas[data-drawn]{display:inline-block}";
     bool stale = false, moved = false, restyle = false;
     double first = 0, last = 0;         // when pictures came since the last layout
     for(;;)

@@ -31,7 +31,11 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
 - The history (`ports/webbrowser/history.json`) holds visited addresses, how far they were read, and
   searches. It stays on the card, unencrypted. Suggestions while typing come only from it and your
   bookmarks; nothing is sent while you type. The icons of visited sites are kept next to it, in `icons`; each was
-  fetched from its own site. **Start > Settings > History** deletes both or turns them off.
+  fetched from its own site. Small pictures of the last 60 pages are in `shots`, also of pages you were signed in to; letters
+  are hardly readable on them. **Start > Settings > History** deletes all of these or turns them off.
+- **Send from phone** opens a small web page on the console, in your home network only, while the code is on the screen.
+  Its address holds a random word that only the code shows. It accepts one text of up to 4000 letters, which is then treated as if you
+  had typed it. The connection is not encrypted, so others in the same network could read the address you send.
 
 This is a hobby project that has not been audited. Do not use it for banking or for
 accounts that matter to you.

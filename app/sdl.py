@@ -78,6 +78,7 @@ TextureBlend = _sig(sdl, "SDL_SetTextureBlendMode", I, P, I)
 Present = _sig(sdl, "SDL_RenderPresent", None, P)
 ReadPixels = _sig(sdl, "SDL_RenderReadPixels", I, P, C.POINTER(Rect), U32, P, I)
 TextureFromSurface = _sig(sdl, "SDL_CreateTextureFromSurface", P, P, C.POINTER(Surface))
+SetTarget = _sig(sdl, "SDL_SetRenderTarget", I, P, P)
 CreateTexture = _sig(sdl, "SDL_CreateTexture", P, P, U32, I, I, I)
 UpdateTexture = _sig(sdl, "SDL_UpdateTexture", I, P, P, C.c_char_p, I)
 TextureColor = _sig(sdl, "SDL_SetTextureColorMod", I, P, U8, U8, U8)
@@ -396,6 +397,28 @@ class Screen:
 
     def picture(self, tex, x, y, w, h):
         Copy(self.ren, tex, None, C.byref(Rect(int(x), int(y), int(w), int(h))))
+
+    def small(self, draw, area, w, h):
+        """What draw() paints, an area of it made small: BGRA bytes, or None if this screen cannot do that."""
+        made, got = [], None
+        try:
+            for size in ((self.w, self.h), (w * 2, h * 2), (w, h)):       # in two steps, or letters turn to dust
+                tex = CreateTexture(self.ren, ARGB8888, 2, *size)
+                if not tex or SetTarget(self.ren, tex) != 0:
+                    return None
+                TextureBlend(tex, 0)
+                if made:
+                    Copy(self.ren, made[-1], C.byref(Rect(*area)) if len(made) == 1 else None, None)
+                else:
+                    draw()
+                made.append(tex)
+            buf = C.create_string_buffer(w * h * 4)
+            got = buf.raw if ReadPixels(self.ren, None, ARGB8888, buf, w * 4) == 0 else None
+        finally:
+            SetTarget(self.ren, None)
+            for tex in made:
+                DestroyTexture(tex)
+        return got
 
     def pixels(self):
         """Current frame as RGB bytes, for the tests."""

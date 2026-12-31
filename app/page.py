@@ -172,6 +172,7 @@ class Page(HTMLParser):
         self.title = ""
         self.items = []
         self.refresh = None
+        self.drawn = False      # a script made a picture on it
         self.js = js            # content comes from our own dom.js, with node ids
         self._taps = []         # [tag, depth] of open clickable elements
         self._styles = []
@@ -308,6 +309,7 @@ class Page(HTMLParser):
                 self._skip = (tag, self._skip[1] + 1)
             return
         a = {k: (v or "") for k, v in attrs}
+        self.drawn = self.drawn or "data-drawn" in a
         jsid = int(a.get("data-jsid") or 0) if self.js else 0
         if self._taps and tag == self._taps[-1][0] and tag not in VOID:
             self._taps[-1][1] += 1

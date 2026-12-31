@@ -30,7 +30,7 @@ MAX_FILES, MAX_BYTES = 500, 100 * 1024 * 1024
 APP = os.path.dirname(os.path.realpath(__file__))
 NEW, OLD = os.path.join(APP, ".update"), os.path.join(APP, ".previous")
 PORTS = os.path.dirname(APP)
-LAUNCHER = "Web Browser.sh"
+LAUNCHER, WAS = "EddieKBrowser.sh", "Web Browser.sh"        # releases still use the old name
 
 
 class UpdateError(Exception):
@@ -62,10 +62,10 @@ def _place(name):
         parts = name.split("/")[2:]
         if parts and all(re.match(r"[\w-][\w. -]*$", p) for p in parts) and parts[0] not in ("data.json", "history.json", "log.txt"):
             return os.path.join(APP, *parts)
-    elif name in ("ports/" + LAUNCHER, "tools/" + LAUNCHER):
+    elif name in [folder + "/" + launcher for folder in ("ports", "tools") for launcher in (LAUNCHER, WAS)]:
         folder = PORTS if name.startswith("ports/") else os.path.join(os.path.dirname(PORTS), "tools")
         # Only refresh launchers that are there: the user may have removed one.
-        return os.path.join(folder, LAUNCHER) if os.path.exists(os.path.join(folder, LAUNCHER)) else None
+        return next((path for path in (os.path.join(folder, LAUNCHER), os.path.join(folder, WAS)) if os.path.exists(path)), None)
     raise UpdateError("The release contains an unexpected file: " + name)
 
 
@@ -173,6 +173,40 @@ def proven():
     """The new version runs: the old one is not needed any more."""
     if os.path.exists(OLD):
         _finished(OLD)
+
+
+def _started():
+    """Changes with every start of the console."""
+    try:
+        return _read("/proc/sys/kernel/random/boot_id").decode("ascii").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def settle_name():
+    """The browser used to be called Web Browser: give its launchers the new name.
+
+    The games menu reads its list when the console starts, so the old launcher has to keep
+    working until then. It goes at the first start through the new one after that.
+    True if the new name is new to the user.
+    """
+    note, fresh = os.path.join(APP, ".renamed"), False
+    try:
+        for folder in (PORTS, os.path.join(os.path.dirname(PORTS), "tools")):
+            old, new = os.path.join(folder, WAS), os.path.join(folder, LAUNCHER)
+            if not os.path.exists(old) or b"webbrowser" not in _read(old):
+                continue
+            if not os.path.exists(new):
+                _write(new, _read(old))
+                os.chmod(new, os.stat(old).st_mode & 0o777)
+                _write(note, _started().encode("ascii"))
+                fresh = True
+            elif os.path.basename(os.environ.get("BROWSER_LAUNCHER", "")) == LAUNCHER and \
+                    (not os.path.exists(note) or _read(note).decode("ascii", "replace") != _started()):
+                os.remove(old)
+    except OSError as exc:              # a full or worn card; the old name does its job
+        print("cannot rename the launcher:", exc)
+    return fresh
 
 
 # ---------------------------------------------------------------- network

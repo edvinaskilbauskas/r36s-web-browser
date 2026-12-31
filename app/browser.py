@@ -36,6 +36,7 @@ import history
 import icons
 import logins
 import net
+import phone
 import reader
 import sdl
 import styled
@@ -84,7 +85,7 @@ LINK, FOCUS_BG, FOCUS = (20, 80, 190), (255, 214, 130), (240, 130, 10)
 DARK_BG, DARK_LINK, DARK_FOCUS_BG = (20, 22, 27), (130, 175, 255), (92, 62, 20)      # simple pages, and before a page is drawn
 DARK_COLORS = {"text": (222, 224, 230), "head": (160, 195, 255), "dim": (150, 154, 164), "accent": (240, 170, 120)}
 BAR, BAR_FG, BAR_DIM = (22, 26, 36), (242, 244, 248), (150, 160, 178)
-PANEL, PANEL_HI, KEY = (32, 38, 51), (250, 152, 32), (50, 58, 76)
+PANEL, PANEL_HI, KEY = (32, 38, 51), (56, 182, 255), (50, 58, 76)
 TOP, BOTTOM = 32, 26
 ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
@@ -107,12 +108,13 @@ class Visit:
         self.source = None          # HTML, when there are scripts to run
         self.scroll = 0
         self.focus = None
+        self.shot = False           # its picture for the start page is taken
         self.goal = None            # #name to jump to, or how far to scroll, once laid out
 
 
 class Browser:
     def __init__(self, windowed):
-        self.scr = sdl.Screen("Web Browser", os.path.join(APP_DIR, "fonts"), windowed)
+        self.scr = sdl.Screen("EddieKBrowser", os.path.join(APP_DIR, "fonts"), windowed)
         self.inp = sdl.Input(self.scr)
         self.data = self.load_data()
         if self.data["google"]:
@@ -124,7 +126,8 @@ class Browser:
         self.use_cache()
         self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
         self.icons = icons.Icons(os.path.join(os.path.dirname(DATA_FILE), "icons"))
-        self.icons.on = self.data["history"]
+        self.shots = icons.Shots(os.path.join(os.path.dirname(DATA_FILE), "shots"))
+        self.icons.on = self.shots.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
         self.roots = [root]
@@ -347,30 +350,41 @@ class Browser:
 
         suggest(text) offers [(shown, side note, text)]; they are above the keys.
         """
-        pages = [["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._/"],
-                 ["!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM:?="],
-                 ["1234567890", "~`|\\{}[]<>", "+-=_;:'\",.", "!?@#$%&*/^"]]
-        extra = ["Shift", "Space", ".com", "Delete", "Done"]
-        mode, row, col = 0, 1, 0
+        letters, others = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._/"], ["ąčęėįšųūžł", "äöüßéèêëçñ", "áàâãåæøœíì", "îïóòôõúùûý"]
+        pages = [letters, ["!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM:?="],
+                 ["1234567890", "~`|\\{}[]<>", "+-=_;:'\",.", "!?@#$%&*/^"],
+                 others, [line.replace("ß", "\u1e9e").upper() for line in others]]
+        shifted, following = {0: 1, 1: 0, 2: 1, 3: 4, 4: 3}, {0: 2, 1: 2, 2: 3, 3: 0, 4: 0}
+        ends, end, ended = self.past.endings(), 0, False        # ended: one was just typed, the next takes its place
+        mode, row, col, at = 0, 1, 0, len(value)                # at: where the next letter goes
         offers, asked = [], None
+
+        def put(text):
+            nonlocal value, at
+            value, at = value[:at] + text + value[at:], at + len(text)
         while True:
             if suggest and asked != value:
                 offers, asked = suggest(value)[::-1], value      # the best one next to the keys
             row = max(row, -len(offers))        # the offers are rows -1 and up, nearest the keys first
-            x, y, w, h = self.panel(title, 330 + (96 if suggest else 0), "A type   X delete   Y space   L1/R1 shift   Start done   B cancel")
+            x, y, w, h = self.panel(title, 330 + (96 if suggest else 0), "X delete   Y space   L1 shift   R1 !? ąé   L2/R2 move   Start done")
             s = self.scr
             s.round(x, y, w, 34, 8, (255, 255, 255))
             shown = "*" * len(value) if secret else value
-            while shown and s.measure(shown, 18)[0] > w - 20:
-                shown = shown[max(1, len(shown) // 40):]
+            first = 0
+            while first < at and s.measure(shown[first:at], 18)[0] > w - 26:
+                first += max(1, (at - first) // 40)
+            before = s.measure(shown[first:at], 18)[0] if at > first else 0
+            shown = shown[first:first + 200]
+            while shown and s.measure(shown, 18)[0] > w - 14:
+                shown = shown[:-max(1, len(shown) // 40)]
             s.text(x + 6, y + 6, shown, 18, FG)
-            s.fill(x + 8 + (s.measure(shown, 18)[0] if shown else 0), y + 6, 2, 22, FOCUS)
+            s.fill(x + 6 + before, y + 6, 2, 22, FOCUS)
             if suggest:
                 for n, (words, note, _) in enumerate(offers):
                     top, here = y + 42 + (3 - len(offers) + n) * 30, row == n - len(offers)
                     s.round(x, top, w, 27, 8, PANEL_HI if here else (40, 47, 63))
                     side = s.measure(note, 13)[0]
-                    s.text(x + w - side - 12, top + 6, note, 13, (70, 40, 0) if here else BAR_DIM)
+                    s.text(x + w - side - 12, top + 6, note, 13, (10, 50, 80) if here else BAR_DIM)
                     s.text(x + 12, top + 4, self.fit(words, 15, w - side - 40), 15, (20, 20, 20) if here else BAR_FG)
                 if not offers:
                     s.text(x + 12, y + 74, "Words you search for show up here", 13, BAR_DIM)
@@ -383,9 +397,10 @@ class Browser:
                     s.round(kx + 2, ky + 2, cw - 4, 34, 7, PANEL_HI if here else KEY)
                     tw = s.measure(ch, 19)[0]
                     s.text(kx + (cw - tw) / 2, ky + 7, ch, 19, (20, 20, 20) if here else BAR_FG)
+            extra = ["Shift", "abc" if mode in (3, 4) else "ąé" if mode == 2 else "!?#", "Space", ends[(end + 1) % len(ends) if ended else 0], "Delete", "Done"]
             for c, name in enumerate(extra):
-                kw = w / 5.0
-                here = row == 4 and col // 2 == c
+                kw = w / 6.0
+                here = row == 4 and col * 6 // 10 == c
                 s.round(x + c * kw + 2, y + 44 + 4 * 38 + 2, kw - 4, 34, 7, PANEL_HI if here else (42, 49, 65))
                 tw = s.measure(name, 16)[0]
                 s.text(x + c * kw + (kw - tw) / 2, y + 44 + 4 * 38 + 9, name, 16,
@@ -394,24 +409,26 @@ class Browser:
             batch = self.events(60)
             typed = [k for k in batch if isinstance(k, tuple)]
             for key in batch:
+                was, ended = ended, ended and key not in ("a", "x", "y", "erase") and not isinstance(key, tuple)
                 if isinstance(key, tuple):
-                    value += key[1]
+                    put(key[1])
                 elif key == "up":
                     row = row - 1 if row > -len(offers) else 4
                 elif key == "down":
                     row = row + 1 if row < 4 else -len(offers)
-                elif key == "left":
-                    col = ((col // 2 * 2 - 2) if row == 4 else col - 1) % 10
-                elif key == "right":
-                    col = ((col // 2 * 2 + 2) if row == 4 else col + 1) % 10
+                elif key in ("left", "right"):
+                    step = 1 if key == "right" else -1
+                    col = (0, 2, 4, 5, 7, 9)[(col * 6 // 10 + step) % 6] if row == 4 else (col + step) % 10
                 elif key == "l1":
-                    mode = 0 if mode == 1 else 1
+                    mode = shifted[mode]
                 elif key == "r1":
-                    mode = 0 if mode == 2 else 2
+                    mode = following[mode]
+                elif key in ("l2", "r2") and not typed:         # a PC's - and = are these too
+                    at = max(0, at - 1) if key == "l2" else min(len(value), at + 1)
                 elif key in ("x", "erase"):
-                    value = value[:-1]
+                    value, at = value[:max(0, at - 1)] + value[at:], max(0, at - 1)
                 elif key == "y":
-                    value += " "
+                    put(" ")
                 elif key == "start":
                     return value
                 elif key == "b":
@@ -420,21 +437,29 @@ class Browser:
                     if row < 0:
                         return offers[row][2]
                     if row < 4:
-                        value += pages[mode][row][col]
-                        if mode == 1 and pages[mode][row][col].isalpha():
-                            mode = 0
-                    else:
-                        name = extra[col // 2]
-                        if name == "Shift":
-                            mode = (mode + 1) % 3
-                        elif name == "Space":
-                            value += " "
-                        elif name == ".com":
-                            value += ".com"
-                        elif name == "Delete":
-                            value = value[:-1]
+                        put(pages[mode][row][col])
+                        if mode in (1, 4) and pages[mode][row][col].isalpha():
+                            mode -= 1
+                        continue
+                    pressed = col * 6 // 10
+                    if pressed == 0:
+                        mode = shifted[mode]
+                    elif pressed == 1:
+                        mode = following[mode]
+                    elif pressed == 2:
+                        put(" ")
+                    elif pressed == 3:
+                        if was:                 # again: another one instead
+                            value, at = value[:at - len(ends[end])] + value[at:], at - len(ends[end])
+                            end = (end + 1) % len(ends)
                         else:
-                            return value
+                            end = 0
+                        put(ends[end])
+                        ended = True
+                    elif pressed == 4:
+                        value, at = value[:max(0, at - 1)] + value[at:], max(0, at - 1)
+                    else:
+                        return value
 
     def busy(self, title, work, progress=None):
         """Run work(cancelled) in a thread. B cancels. Without progress, the page stays in view."""
@@ -480,12 +505,12 @@ class Browser:
 
     # ------------------------------------------------------------ pages
     OWN_CSS = """<style>
-body{margin:0;padding:20px 22px 26px;box-sizing:border-box;min-height:99vh;font-family:sans-serif;background:linear-gradient(#1b2131,#11141d 420px) no-repeat #11141d;color:#eef1f7}html{background:#11141d}
-h1{margin:0 0 14px;font-size:25px;letter-spacing:-.5px}h1 span{color:#fa9820}
+body{margin:0;padding:20px 22px 26px;box-sizing:border-box;min-height:99vh;font-family:sans-serif;background:linear-gradient(#16283a,#0d1119 380px) no-repeat #0d1119;color:#eef1f7}html{background:#0d1119}
+h1{margin:0 0 14px;font-size:27px;letter-spacing:-1px}h1 span{color:#38b6ff;background:linear-gradient(#5cc6ff,#0f7fd6);-webkit-background-clip:text;-webkit-text-fill-color:transparent}h1 small{margin-left:9px;font-size:13px;letter-spacing:0;color:#8f9ab0}
 h4{margin:22px 0 9px;font-size:13px;color:#8f9ab0;text-transform:uppercase;letter-spacing:1px}
 a{color:#eef1f7;text-decoration:none}small{color:#8f9ab0;font-weight:normal;font-size:13px}
 form{display:flex;gap:8px;margin:0}input[type=search]{flex:1;padding:11px 16px;border:1px solid #46516a;border-radius:22px;font-size:16px;background:#fff;color:#1e2430}
-input[type=submit]{padding:11px 20px;border:0;border-radius:22px;background:#fa9820;color:#20160a;font-weight:bold;font-size:15px}
+input[type=submit]{padding:11px 20px;border:0;border-radius:22px;background:#38b6ff;color:#06202f;font-weight:bold;font-size:15px}
 ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 .card{display:flex;gap:12px;align-items:center;padding:10px 13px;background:#232a3b;border:1px solid #303950;border-radius:12px}
 .card b{font-size:15px}.words{flex:1;min-width:0;line-height:1.35}
@@ -493,10 +518,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 .real{background:#fff}.real img{display:block;margin:0 auto;padding-top:6px}.big .real img{padding-top:7px;width:32px;height:32px}
 .top{display:flex;justify-content:space-between;align-items:baseline}.top small{font-size:16px;font-weight:bold}
 .big{background:#2b3349;border-color:#4a587a}.big b{font-size:16px}.big .icon{width:46px;height:46px;line-height:46px;font-size:22px}
-.bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#fa9820}
+.bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#38b6ff}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:14px}
 .tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:12px 6px;background:#232a3b;border:1px solid #303950;border-radius:12px;text-align:center;font-size:14px;line-height:1.3}
-.tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#3b2c14;border-color:#8a5a17}
+.tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#12344a;border-color:#2b7fae}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px}.tile{display:block;background:#232a3b;border:1px solid #303950;border-radius:12px;overflow:hidden}
+.shot{height:82px;overflow:hidden;background:#fff;text-align:center;font-weight:bold;font-size:34px;line-height:82px;color:#fff}.shot img{display:block;width:100%}
+.name{padding:7px 9px 8px;font-size:13px;line-height:1.3}.name b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}.name small{font-size:12px}
+.wide .shot{width:150px;height:98px;line-height:98px;border-radius:8px}
 .more{margin-top:20px;text-align:center}.more a{padding:8px 16px;margin:0 4px;border-radius:18px;background:#2b3349;font-size:14px}
 </style>"""
     TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
@@ -522,9 +551,40 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             kind, html.escape(visit["url"]), self.icon(visit["url"]), above, self.short(visit["title"], length),
             self.short(history.host(visit["url"]), 40), below)
 
+    def shot(self, url):
+        """The picture of a page, else a colored area with a letter."""
+        name, picture = history.site(url), self.shots.get(url)
+        if picture:
+            return '<div class="shot"><img src="%s" width="%d" height="%d" alt=""></div>' % (picture, icons.Shots.W, icons.Shots.H)
+        tint = self.TINTS[sum(name.encode("utf-8")) % len(self.TINTS)]
+        return '<div class="shot" style="background:linear-gradient(135deg,%s,#1a2130)">%s</div>' % (tint, html.escape(name[:1].upper()))
+
+    def tile(self, title, url):
+        return '<a class="tile" href="%s">%s<div class="name"><b>%s</b><small>%s</small></div></a>' % (
+            html.escape(url), self.shot(url), self.short(title, 40), self.short(history.host(url), 20))
+
+    def take_shot(self):
+        """A small picture of the page for the start page, once it is all there."""
+        view, painter = self.view, self.painter
+        if not view or view.shot or not self.shots.on or not painter or self.plain or view.data is not None or not view.url.startswith("http") \
+                or not self.layout.ready or not view.page or self.loading() or time.time() - self.times.get("began", 0) < 2 \
+                or self.size() != self.layout.zoom or not painter.complete(view.scroll):
+            return
+        view.shot = True
+        if not self.past.find(view.url):
+            return
+        width = min(self.scr.w, self.body * icons.Shots.W // icons.Shots.H)
+
+        def draw():
+            self.scr.fill(0, 0, self.scr.w, self.scr.h, (255, 255, 255))
+            painter.draw(TOP, view.scroll, self.layout.height, self.layout.bars)
+        got = self.scr.small(draw, (0, TOP, width, width * icons.Shots.H // icons.Shots.W), icons.Shots.W, icons.Shots.H)
+        if got:
+            self.shots.keep(view.url, got)
+
     def home_html(self):
         out = ["<title>Start page</title>", self.OWN_CSS,
-               '<div class="top"><h1>Web <span>Browser</span></h1><small>%s</small></div>' % time.strftime("%H:%M")]
+               '<div class="top"><h1>Eddie<span>K</span>Browser</h1><small>%s</small></div>' % time.strftime("%H:%M")]
         if update.newer(self.data["latest"]):
             out.append('<a class="card new" href="about:update"><div class="words"><b>Version %s is here</b><br><small>'
                        "You have %s. Select this to update.</small></div></a>" % (
@@ -542,7 +602,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             last, bar = visits[0], ""
             if last["place"] > 0.01:
                 bar = '<div class="bar"><div style="width:%d%%"></div></div>' % max(3, last["place"] * 100)
-            out.append("<h4>Continue where you left off</h4>" + self.card(last, 60, "big", below=bar))
+            out.append('<h4>Continue where you left off</h4><a class="card big wide" href="%s">%s<div class="words"><b>%s</b><br><small>%s</small>%s</div></a>' % (
+                html.escape(last["url"]), self.shot(last["url"]), self.short(last["title"], 70), self.short(history.host(last["url"]), 40), bar))
         recent, seen = [], {history.host(v["url"]) for v in visits[:1]}
         for fresh_site in (True, False):            # different sites first, then more pages of the same
             for v in visits[1:60]:
@@ -551,11 +612,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     seen.add(name)
                     recent.append(v)
         if recent:
-            out.append('<h4>Recently visited</h4><div class="two">%s</div>' % "".join(self.card(v, 28) for v in recent))
+            out.append('<h4>Recently visited</h4><div class="row">%s</div>' % "".join(self.tile(v["title"], v["url"]) for v in recent))
         if self.data["bookmarks"]:
             out.append('<h4>Bookmarks</h4><div class="tiles">%s</div>' % "".join(
                 '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
-        out.append('<div class="more"><a href="about:history">History</a> <a href="about:downloads">Downloads</a></div>')
+        out.append('<div class="more"><a href="about:phone">Send from phone</a> <a href="about:history">History</a> <a href="about:downloads">Downloads</a></div>')
         return "".join(out)
 
     def history_html(self):
@@ -610,6 +671,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
         if url == "about:update":
             self.update()
+            return
+        if url == "about:phone":
+            self.from_phone()
             return
         if url in ("about:sort", "about:games"):
             self.sort_downloads() if url == "about:sort" else self.browse_games()
@@ -1293,7 +1357,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def draw_page(self, note=""):
         s, view = self.scr, self.view
         dark = self.data["dark"]
-        s.clear(DARK_BG if dark else BG)
+        s.clear((13, 17, 25) if view and view.url.startswith("about:") and not self.plain else DARK_BG if dark else BG)
         if view:
             s.clip(0, TOP, s.w, self.body)
             off = TOP - view.scroll
@@ -1407,7 +1471,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def draw_styled(self, off):
         s, view = self.scr, self.view
-        words = any(i[0] in ("word", "img", "field") for i in view.page.items)
+        words = view.page.drawn or any(i[0] in ("word", "img", "field") for i in view.page.items)
         if not self.layout.ready or not words and not self.layout.targets:
             idle = self.layout.ready and not (self.engine and self.engine.loading) and not self.painter.sent
             if not idle:
@@ -1663,6 +1727,34 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def address(self):
         self.open_text(self.keyboard("Address or search words", suggest=self.suggest))
 
+    def from_phone(self):
+        """A code to scan with a phone, which then can send an address or words."""
+        address = phone.own_address()
+        if not address:
+            self.message("Send from phone", "The console is not connected. Turn on wifi first: Options > Wifi in the games menu.")
+            return
+        box = phone.Mailbox(address)
+        try:
+            rows = phone.code(box.url)
+            while box.text is None:
+                x, y, w, h = self.panel("Send from phone", 400, "B cancel")
+                each = (h - 4) // (len(rows) + 8)
+                side, s = each * (len(rows) + 8), self.scr
+                s.fill(x, y, side, side, (255, 255, 255))
+                for r, row in enumerate(rows):
+                    for c, dark in enumerate(row):
+                        if dark:
+                            s.fill(x + (c + 4) * each, y + (r + 4) * each, each, each, (0, 0, 0))
+                for n, line in enumerate(self.wrap("Scan this with the camera of your phone. It has to be in the same wifi. "
+                                                   "Then paste an address there, or type what to search for.", 16, w - side - 20)):
+                    s.text(x + side + 20, y + 4 + n * 22, line, 16, BAR_FG)
+                s.show()
+                if "b" in self.events(100):
+                    return
+        finally:
+            box.close()
+        self.open_text(box.text)
+
     def suggest(self, typed):
         return self.past.suggest(typed, self.data["bookmarks"])
 
@@ -1721,7 +1813,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if web and not getattr(view, "raw", None):
             options.append(("Find on this page", self.find_words))
             options.append(("Back to the full page", self.back) if getattr(view, "reading", False) else ("Reading view", self.read))
-        options += [("History", lambda: self.go("about:history")),
+        options += [("Send from phone", self.from_phone),
+                    ("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
                      lambda: self.go("about:downloads")),
                     ("Games on this card", self.browse_games),
@@ -1837,11 +1930,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         self.past.clear()
         self.icons.clear()
+        self.shots.clear()
         self.data["google"] = ""
         net.set_page_cookie(GOOGLE, "SOCS=; Domain=.google.com; Path=/; Max-Age=0")
         self.save_data()
         if pick == 1:
-            self.data["history"] = self.past.on = self.icons.on = not self.data["history"]
+            self.data["history"] = self.past.on = self.icons.on = self.shots.on = not self.data["history"]
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
 
@@ -2545,10 +2639,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.draw_page()
         self.scr.show()
         update.proven()             # if this is a new version, it got this far
+        renamed = update.settle_name()
         updated = os.environ.pop("BROWSER_UPDATE", None)
         try:
             if updated == "updated":
-                self.message("Updated", "This is version %s now." % update.current())
+                self.message("Updated", "This is version %s now." % update.current() + (
+                    " And it has a new name: EddieKBrowser. The games menu shows it once the console was restarted." if renamed else ""))
             elif updated:
                 self.message("Update undone", "The new version did not start, so version %s is back."
                              % update.current())
@@ -2608,6 +2704,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
         self.tell_place()
+        self.take_shot()
         return self.watch_scripts() | self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):

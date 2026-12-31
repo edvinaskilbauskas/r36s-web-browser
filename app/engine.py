@@ -118,8 +118,13 @@ class Engine:
         self.flight_lock = threading.Lock()
         self.proc = subprocess.Popen(
             command() + [environment()], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=None, close_fds=True, cwd="/",
-            preexec_fn=lambda: os.nice(5))      # the picture stays smooth
+            stdout=subprocess.PIPE, stderr=None, close_fds=True, cwd="/")
+        # The picture stays smooth. Not with preexec_fn: that copies this whole process first,
+        # which is slow on the console, and refused when memory is short.
+        try:
+            os.setpriority(os.PRIO_PROCESS, self.proc.pid, os.getpriority(os.PRIO_PROCESS, 0) + 5)
+        except OSError:                         # it ended already
+            pass
         for _ in range(4):
             threading.Thread(target=self.worker, daemon=True).start()
         threading.Thread(target=self.writer, daemon=True).start()

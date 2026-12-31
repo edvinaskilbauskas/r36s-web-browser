@@ -6,6 +6,12 @@ import time
 import urllib.parse
 
 MAX_VISITS, MAX_SEARCHES = 300, 100
+# Offered while an address is typed, after the reader's own.
+KNOWN = ("wikipedia.org youtube.com google.com reddit.com github.com duckduckgo.com archive.org vimm.net romhacking.net itch.io pdroms.de zophar.net "
+         "retroachievements.org gamefaqs.gamespot.com ign.com theverge.com arstechnica.com news.ycombinator.com bbc.com cnn.com theguardian.com "
+         "reuters.com stackoverflow.com developer.mozilla.org openstreetmap.org weather.com imdb.com twitch.tv amazon.com ebay.com "
+         "delfi.lt 15min.lt lrt.lt lrytas.lt skelbiu.lt vz.lt meteo.lt eddiekmusic.lt").split()
+ENDINGS = (".com", ".lt", ".org", ".net", ".io", ".de")
 
 
 def host(url):
@@ -89,6 +95,16 @@ class History:
             except OSError:
                 pass
 
+    def endings(self):
+        """Ends of addresses for the keyboard, those of the reader's sites first."""
+        count = {}
+        for name in {host(v["url"]) for v in self.visits}:
+            end = "." + name.rpartition(".")[2]
+            if "." in name and 2 < len(end) < 8 and end[1:].isalpha():
+                count[end] = count.get(end, 0) + 1
+        own = [e for e in sorted(count, key=lambda e: -count[e]) if count[e] > 1 or e in ENDINGS]
+        return [".com"] + [e for e in own + [e for e in ENDINGS if e not in own] if e != ".com"][:7]
+
     def suggest(self, typed, bookmarks=(), pages=True, limit=3):
         """What the reader may be about to type: [(shown, side note, value)]."""
         typed = " ".join(typed.lower().split())
@@ -115,4 +131,8 @@ class History:
         for s in self.searches:
             if len(found) < limit and typed in s.lower():
                 add(s, "search", s)
+        if pages and len(typed) > 1:
+            for name in KNOWN:
+                if len(found) < limit and name.startswith(typed) and not any(host(u) == name for _, _, u in found if "://" in u):
+                    add(name, "website", "https://" + name + "/")
         return found[:limit]

@@ -36,6 +36,7 @@ MAX_FONTS = 1536 * 1024         # all of a page
 # Google Fonts goes by the name of the browser, and sends unknown ones files five times the size.
 WOFF2_AGENT = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 HandheldBrowser/1.0"
 PLAYING = 3                     # so many move at the same time
+MOVERS = 1 << 30                 # numbers from here on are not pictures; as in pagehost.cpp
 MAX_PIXELS = 48 * 1024 * 1024   # bytes of decoded pictures per page
 
 
@@ -103,6 +104,7 @@ class Painter:
         self.frames = {}                    # number -> (epoch, [(texture, x, y, w, h)])
         self.fresh_frames = queue.Queue()
         self.fresh_movies = []              # numbers, from the threads that fetch
+        self.movers = ()                    # numbers of what the style sheets keep moving, from the last layout
         self.played = 0.0                   # when the last frame came
         self.url, self.scr, self.body, self.pictures = url, screen, body, pictures
         self.alive = True
@@ -239,11 +241,16 @@ class Painter:
 
     def ask_frames(self):
         """Ask for the next frame of moving pictures on the screen, a few at a time."""
-        if self.ghost or not self.where:
+        if self.ghost or self.where is None:
             return
         now, room = time.time(), PLAYING
         while self.fresh_movies:
             self.movies[self.fresh_movies.pop()] = [now, now, False, None, None]
+        movers = self.movers
+        for number in [n for n in self.movies if n >= MOVERS and n not in movers]:
+            del self.movies[number]
+        for number in movers:
+            self.movies.setdefault(number, [now, now, False, None, None])
         for number, movie in sorted(self.movies.items()):
             if movie[3] == (self.scroll, self.epoch):   # still out of sight
                 continue
@@ -425,6 +432,8 @@ class Painter:
                     self.want_picture(body)
                 elif kind == b"l":
                     self.laid_out(body)
+                elif kind == b"a":
+                    self.movers = struct.unpack("<%dI" % (len(body) // 4), body) if self.motion else ()
                 elif kind == b"h":
                     self.take_found(body)
         except (ValueError, struct.error, UnicodeError) as exc:
