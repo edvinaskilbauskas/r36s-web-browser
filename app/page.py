@@ -8,6 +8,8 @@ import bisect
 import functools
 import html
 import html.entities
+import mimetypes
+import os
 import re
 import urllib.parse
 from html.parser import HTMLParser
@@ -52,6 +54,8 @@ class Link:
 
 
 class Form:
+    files = False               # it can send files
+
     def __init__(self, action, method):
         self.action, self.method, self.fields = action, method, []
 
@@ -65,6 +69,7 @@ class Field:
         self.checked = self.was_checked = False
         self.jsid = 0
         self.options = []      # [(label, value)]
+        self.multiple, self.accept, self.files = False, "", []      # of kind "file": what may be, and the paths of what was chosen
         self.disabled = False  # shown, but not sent
 
     def label(self):
@@ -81,6 +86,8 @@ class Field:
             return "choose  v"
         if self.kind == "password":
             return "*" * len(self.value) or " "
+        if self.kind == "file":
+            return self.value or self.hint
         return self.value or " "
 
 
@@ -491,9 +498,11 @@ class Page(HTMLParser):
                     continue
                 if id(f.form) not in forms:
                     form = forms[id(f.form)] = Form(f.form.action, f.form.method)
+                    form.files = f.form.files
                     for g in f.form.fields:
                         copy = new[id(g)] = Field(form, g.kind, g.name, g.default)
                         copy.jsid, copy.submit_value, copy.disabled, copy.hint, copy.options = g.jsid, g.submit_value, g.disabled, g.hint, g.options
+                        copy.multiple, copy.accept = g.multiple, g.accept
                         if g.kind in ("checkbox", "radio", "submit", "button", "image"):
                             copy.value = g.value
                             copy.checked = copy.was_checked = g.was_checked
@@ -755,6 +764,7 @@ class Page(HTMLParser):
                 method = "POST" if a.get("method", "").lower() == "post" else "GET"
                 action = resolve(self.base, a.get("action") or self.url)
                 self._form = Form(action, method)
+                self._form.files = a.get("enctype", "").strip().lower() == "multipart/form-data"
 
     def handle_endtag(self, tag):
         if self._skip:
@@ -865,7 +875,7 @@ class Page(HTMLParser):
                 "button": a.get("type", "submit").lower() or "submit"}[tag]
         if self.js and kind in ("button", "reset"):
             kind = "submit"             # the page's script decides what it does
-        if kind in ("file", "reset") or (kind == "button"):
+        if kind == "reset" or kind == "button":
             if tag == "button":
                 self._skip = (tag, 1)
             return
@@ -877,7 +887,11 @@ class Page(HTMLParser):
         field.submit_value = a.get("value", "")
         field.disabled = "disabled" in a
         field.hint = a.get("placeholder") or a.get("aria-label") or a.get("title") or a.get("name", "")
-        if kind in ("checkbox", "radio"):
+        if kind == "file":
+            field.value = field.default = a.get("data-files", "") if self.js else ""
+            field.hint = "Choose files..." if "multiple" in a else "Choose a file..."
+            field.multiple, field.accept, field.files = "multiple" in a, a.get("accept", ""), []
+        elif kind in ("checkbox", "radio"):
             field.value = a.get("value", "on")
             field.checked = field.was_checked = "checked" in a
         elif kind == "image":
@@ -896,6 +910,8 @@ class Page(HTMLParser):
             self._textarea = field
         if kind != "hidden":
             self._target(tag, field)
+            if kind == "file":
+                self._insert(tag, ' value="%s"' % html.escape(field.label(), quote=True))
             self.items.append(("field", field))
             self._space = True
 
@@ -910,6 +926,10 @@ class Page(HTMLParser):
             self._select.value = self._select.options[-1][1]
 
 
+def file_type(path):
+    return mimetypes.guess_type(path)[0] or "application/octet-stream"
+
+
 def form_request(form, clicked=None):
     """(url, post_body_or_None) for submitting a form."""
     pairs = []
@@ -922,7 +942,14 @@ def form_request(form, clicked=None):
             if f is clicked:
                 pairs.append((f.name, f.submit_value))
             continue
+        if f.kind == "file":
+            pairs += [(f.name, (os.path.basename(p), file_type(p), p)) for p in f.files] or [(f.name, ("", "application/octet-stream", None))]
+            continue
         pairs.append((f.name, f.value))
+    if form.files and form.method == "POST":
+        import net                  # which imports this one
+        return form.action, net.multipart(pairs)
+    pairs = [(k, v[0] if isinstance(v, tuple) else v) for k, v in pairs]
     body = urllib.parse.urlencode(pairs)
     if form.method == "POST":
         return form.action, body.encode("ascii")
@@ -1052,7 +1079,7 @@ class Layout:
                 tw, th = measure(field.label(), 0, False)
                 if field.kind in ("checkbox", "radio"):
                     w = tw + 6
-                elif field.kind in ("submit", "image", "select"):
+                elif field.kind in ("submit", "image", "select", "file"):
                     w = tw + 20
                 else:
                     w = 260

@@ -43,13 +43,14 @@ import kept
 import logins
 import net
 import phone
+import ports
 import reader
 import sdl
 import splash
 import styled
 import video
 from splash import ease
-from page import Field, Layout, Link, Page, clean_url, film_in, form_request
+from page import Field, Layout, Link, Page, clean_url, film_in, file_type, form_request
 
 def spare_memory():
     """Give memory back once it is free. By itself, the C library keeps a store for each of our many threads.
@@ -219,6 +220,7 @@ class Browser:
         self.unpackings = []        # packed files on their way into their folders
         self.clashes = []           # those of them that found older files there
         self.corner = ""            # what the corner says about them
+        self.news = []              # (title, text) to tell once no button is being pressed
         self.unasked = []           # packed files that came in the background, to ask about
         self.shown_downloads = ""   # what the bar at the top says about them
         for _ in range(2):
@@ -1416,6 +1418,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             elif kind == "back":
                 if time.time() - self.acted < 5:
                     self.back(skip_engine=True)
+            elif kind == "choose":
+                if time.time() - self.acted < 8:
+                    self.choosing = (eng, m)    # see wanted_files
             elif kind == "dialog":
                 self.script_dialog(eng, m)
             elif kind == "loaded":
@@ -1508,7 +1513,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         hint = m.get("download")
         self.waiting = False
-        self.go(url, None if post is None else str(post).encode("utf-8"), referer=self.view.url,
+        try:
+            data = None if post is None else eng.body(post)
+        except (OSError, ValueError, KeyError, TypeError, net.FetchError) as exc:
+            self.message("Not sent", net.explain(exc))
+            return
+        if data is not None and re.match(r"multipart/form-data; boundary=[\w-]{1,70}\Z", str(m.get("type"))):
+            data = net.Upload(data)
+            data.type = str(m["type"])
+        self.go(url, data, referer=self.view.url,
                 hint=None if hint is None else (str(hint) or net.safe_name(urllib.parse.urlsplit(url).path)),
                 replace=bool(m.get("replace")) or not user)
 
@@ -2205,7 +2218,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def draw_field(self, b, y, hot):
         s, f = self.scr, b.data
         px = self.px(0)
-        button = f.kind in ("submit", "image", "select")
+        button = f.kind in ("submit", "image", "select", "file")
         plain = f.kind in ("checkbox", "radio")
         s.fill(b.x, y, b.w, b.h, FOCUS_BG if hot else (222, 226, 234) if button else BG if plain else (255, 255, 255))
         if not plain:
@@ -2563,9 +2576,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         target = self.layout.targets[self.view.focus][0]
         if isinstance(target, Link) and target.video:
             self.watch(target.url)
-        elif self.engine and target.jsid and (isinstance(target, Link) or target.kind in ("submit", "image", "checkbox", "radio")):
+        elif self.engine and target.jsid and (isinstance(target, Link) or target.kind in ("submit", "image", "checkbox", "radio", "file")):
             direct = isinstance(target, Link) and target.url and (lambda: self.go(target.url, referer=self.view.url))
             self.tell_page({"t": "click", "node": target.jsid}, direct or None)
+            self.wanted_files()
         elif isinstance(target, Link):
             if not target.url:
                 return
@@ -2667,7 +2681,12 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if f.kind in ("submit", "image"):
             self.submit(f.form, f)
             return
-        if f.kind == "checkbox":
+        if f.kind == "file":
+            files = self.choose_files(self.site(self.view.url), f.multiple, f.accept)
+            if files is None:
+                return
+            f.files, f.value = files, ", ".join(map(os.path.basename, files))[:200]
+        elif f.kind == "checkbox":
             f.checked = not f.checked
         elif f.kind == "radio":
             for other in f.form.fields:
@@ -2699,7 +2718,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if searching:
                 self.past.search(text)
             f.value = text
-            entries = [o for o in f.form.fields if o.kind not in ("hidden", "submit", "image", "checkbox", "radio", "select")]
+            entries = [o for o in f.form.fields if o.kind not in ("hidden", "submit", "image", "checkbox", "radio", "select", "file")]
             if self.engine and f.jsid:
                 self.show_field(f)
                 self.tell_page({"t": "input", "node": f.jsid, "value": text,
@@ -2711,11 +2730,107 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
         self.show_field(f)
 
+    # ------------------------------------------------------------ sending files
+    choosing = None             # (engine, what its page asked for)
+
+    def wanted_files(self):
+        """A page asked for files after something was pressed."""
+        (eng, m), self.choosing = self.choosing or (None, None), None
+        if not eng or eng is not self.engine:
+            return
+        files = self.choose_files(self.site(self.view.url), bool(m.get("multiple")), str(m.get("accept") or ""))
+        if files is None or eng is not self.engine:
+            return
+        try:
+            message = eng.choose(m["node"], files, [file_type(p) for p in files])
+        except OSError as exc:
+            self.message("Not sent", net.explain(exc))
+            return
+        self.tell_page(message)
+
+    @staticmethod
+    def accepts(accept, name):
+        """Is that a kind of file the page asks for?"""
+        kinds = [k.strip().lower() for k in accept.split(",") if k.strip()]
+        kind = file_type(name)
+        return not kinds or any(name.lower().endswith(k) if k.startswith(".") else k in ("*", "*/*") or
+                                (kind.startswith(k[:-1]) if k.endswith("/*") else kind == k) for k in kinds)
+
+    def choose_files(self, site, several, accept):
+        """Paths of files on the card to send, [] for none, or None if nothing changes."""
+        files = []
+        while True:
+            path = self.choose_file("Send a file to " + site, accept)
+            if not path:
+                return files or None
+            if path not in files:
+                files.append(path)
+            if sum(map(os.path.getsize, files)) > net.MAX_UPLOAD:
+                files.remove(path)
+                self.message("Too large", "All files together may have %s." % net.human(net.MAX_UPLOAD))
+            if not several:
+                if files:
+                    return files
+            elif self.menu("%d file%s chosen" % (len(files), "" if len(files) == 1 else "s"), ["Done", "Add another one"],
+                           "\n".join(map(os.path.basename, files[-6:]))) != 1:
+                return files or None
+
+    def choose_file(self, title, accept):
+        starts = [("Newest pictures", None)] if self.accepts(accept, "a.png") else []
+        starts += [("Downloads", self.inbox())] if os.path.isdir(self.inbox()) else []
+        starts += [("All folders" + (" on " + r if len(self.roots) > 1 else ""), r) for r in self.roots]
+        while True:
+            pick = self.menu(title, [s[0] for s in starts], "Only the file you choose is sent.")
+            if pick is None:
+                return None
+            if starts[pick][1]:
+                path = self.file_in(starts[pick][1], accept)
+            else:
+                try:
+                    found = [p for p in self.busy("Looking for pictures", lambda cancelled: games.newest_pictures(self.roots), lambda: (None, "")) if self.accepts(accept, p)]
+                except net.Cancelled:
+                    continue
+                if not found:
+                    self.message("Newest pictures", "There are none next to your games. Emulators can save screenshots there.")
+                    continue
+                pick = self.menu("Newest pictures", ["%s   (%s)" % (os.path.basename(p), os.path.basename(os.path.dirname(p))) for p in found])
+                path = found[pick] if pick is not None else None
+            if path:
+                return path
+
+    def file_in(self, top, accept):
+        folder, everything = top, False
+        while True:
+            try:
+                # Not our own folder: the logins are there.
+                entries = [e for e in os.scandir(folder) if not e.name.startswith(".") and os.path.realpath(e.path) not in (APP_DIR, os.path.dirname(os.path.realpath(DATA_FILE)))]
+                inner = sorted((e.name for e in entries if e.is_dir()), key=str.lower)
+                names = sorted((e.name for e in entries if e.is_file()), key=str.lower)
+            except OSError:
+                inner = names = []
+            fit = [n for n in names if everything or self.accepts(accept, n)]
+            more = ["Show other kinds of files too"] if len(fit) < len(names) else []
+            pick = self.menu(folder, [n + "/" for n in inner] + fit + more, "" if inner or names else "This folder is empty.")
+            if pick is None:
+                if folder == top:
+                    return None
+                folder = os.path.dirname(folder)
+            elif pick < len(inner):
+                folder = os.path.join(folder, inner[pick])
+            elif pick < len(inner) + len(fit):
+                return os.path.join(folder, fit[pick - len(inner)])
+            else:
+                everything = True
+
     def submit(self, form, clicked):
         if not form.action:
             self.message("Form", "This form needs a full browser.")
             return
-        url, data = form_request(form, clicked)
+        try:
+            url, data = form_request(form, clicked)
+        except (OSError, net.FetchError) as exc:        # the file is gone, or grew
+            self.message("Not sent", net.explain(exc))
+            return
         self.go(url, data, referer=self.view.url)
 
     def engine_url(self):
@@ -3162,19 +3277,52 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     # ------------------------------------------------------------ downloads
     def pick_folder(self, name):
         """Any folder on the games partition(s)."""
-        choices = []
+        choices, there = [], self.ports_folder()
         for root in self.roots:
             good, every = net.folders_for(name, root)
             choices += [os.path.join(root, d) for d in good + [d for d in every if d not in good and d.lower() not in games.CLOSED]]
         if not choices:
             self.message("Save", "No game folders found in %s." % " or ".join(self.roots))
             return None
-        pick = self.menu("Save in which folder?", choices)
-        return None if pick is None else choices[pick]
+        pick = self.menu("Save in which folder?", ["Ports..."] * bool(there) + choices)
+        if there and pick == 0:
+            return self.pick_in_ports(there)
+        return None if pick is None else choices[pick - bool(there)]
+
+    def ports_folder(self):
+        """Where ports are, or None. The one this browser is in, if there are two."""
+        mine = os.path.dirname(APP_DIR)
+        found = games.folders(["ports"], self.roots, ".sh")
+        return mine if mine in found else found[0] if found else None
+
+    def in_ports(self, folder):
+        there = self.ports_folder()
+        return bool(there) and (folder + os.sep).startswith(there + os.sep)
+
+    def pick_in_ports(self, top):
+        """The ports folder, or one of a port, however deep: some want files of the original game."""
+        folder = top
+        while True:
+            try:
+                inner = sorted((e.name for e in os.scandir(folder) if e.is_dir() and not e.name.startswith(".")
+                                and not (folder == top and e.name.lower() in ports.ASIDE | ports.OURS | ports.MASTER)), key=str.lower)
+            except OSError:
+                inner = []
+            pick = self.menu("Save in which folder?", ["Here, in " + os.path.basename(folder)] + [n + "/" for n in inner], folder)
+            if pick is None:
+                if folder == top:
+                    return None
+                folder = os.path.dirname(folder)
+            elif pick == 0:
+                return folder
+            else:
+                folder = os.path.join(folder, inner[pick - 1])
 
     def choose_dest(self, title, name, note, inner=None):
         """Ask where a file goes. Returns a folder or None."""
         folders = games.folders(games.recognize(inner or name), self.roots, games.ext(inner or name))
+        if name.lower().endswith(".sh") and self.ports_folder():
+            folders = [self.ports_folder()]
         options = ["Save in " + f for f in folders]
         inbox = self.inbox()
         options += ["Save in " + inbox, "Choose another folder...", "Cancel"]
@@ -3316,7 +3464,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def saved(self, path):
         """Say where a game is now, unless it went there by itself: then a short note will do."""
-        if self.data["placing"] and not self.unplaced(path):
+        if self.data["placing"] and not self.unplaced(path) and not (self.extras and self.in_ports(path)):
             self.toast = ("%s is in %s" % (os.path.basename(path), os.path.basename(os.path.dirname(path))), time.time() + 4)
         else:
             self.message("Saved", "%s\n\nin %s%s" % (os.path.basename(path), os.path.dirname(path), self.extras))
@@ -3379,7 +3527,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """One ended: note where the game is now, or say what went wrong."""
         self.unpackings.remove(job)
         if job.error is None:
-            new = self.complete(job.written, job.written[0])
+            new = self.complete(job.written, job.written[0], job.how)
+            if job.how == "port" and self.extras:
+                self.news.append(("Installed", "%s is in the Ports menu now.%s" % (os.path.basename(new)[:-3], self.extras)))
             self.moved(job.path, new)
             self.new_games = True
             self.toast = ("%s is in %s" % (os.path.basename(new), os.path.basename(job.folder)), time.time() + 4)
@@ -3389,9 +3539,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             print("unpacking failed:", type(job.error).__name__, job.error)
             self.toast = ("Not unpacked: %s %s" % (job.name, net.explain(job.error)), time.time() + 6)
 
-    def start_unpacking(self, path, folder, replace, quiet):
+    def start_unpacking(self, path, folder, replace, quiet, how="games"):
         """Returns the files when the reader waited for them. Otherwise raises Later, and it goes on by itself."""
-        job = downloads.Unpacking(path, folder, replace)
+        job = downloads.Unpacking(path, folder, replace, how)
         self.unpackings.append(job)
         if quiet:
             self.toast = ("Unpacking in the corner below", time.time() + 2.5)
@@ -3460,13 +3610,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def ask_unpack(self):
         """A packed file came in the background: ask where its games go, but never under a button being pressed."""
-        if not (self.unasked or self.clashes) or time.time() - self.acted < 1.5:
+        if not (self.unasked or self.clashes or self.news) or time.time() - self.acted < 1.5:
             return False
+        if self.news:
+            self.message(*self.news.pop(0))
+            return True
         if self.clashes:
             job = self.clashes.pop(0)
             if os.path.exists(job.path) and self.may_replace(job.error, job.folder):
                 try:
-                    self.start_unpacking(job.path, job.folder, True, True)
+                    self.start_unpacking(job.path, job.folder, True, True, job.how)
                 except Later:
                     pass
             return True
@@ -3535,6 +3688,17 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                  for f in games.recognize(i)[:1]}
         return inside, main, games.folders(guess, self.roots, games.ext(main)), games.sure(main, guess, begin) and len(kinds) < 2
 
+    def port_in(self, path, inside):
+        """(what ports.find says, whether that is certain)."""
+        names = [n for n, _ in inside]
+        found = ports.find(names)
+        if not found:
+            return None, False
+        if ports.certain(found, names, b""):
+            return found, True
+        number = next(i for i, n in enumerate(names) if ports.split(n) == found[0] + (found[1][0],))
+        return found, ports.certain(found, names, self.busy("Looking inside", lambda cancelled: archive.head(path, number), lambda: (None, "")))
+
     def place(self, path, ask=True):
         """Unpack or move a file that came, to where its games belong.
 
@@ -3542,6 +3706,18 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """
         inside, main, folders, certain = self.look_at(path)
         name = os.path.basename(path)
+        found, sure = self.port_in(path, inside) if inside else (None, False)
+        if found and (sure or not certain):
+            if not ask:
+                return path
+            pick = self.menu(name, ["Install as a port", "Something else...", "Decide later"], "%s\n%s in %d files. %s" % (
+                "This is a port: " + ", ".join(s[:-3] for s in found[1][:3]) if sure else "This may be a port, or a program for another computer.",
+                net.human(sum(s for _, s in inside)), len(inside), "A port is a program that can do anything on this console, so install only what you trust."))
+            if pick == 0:
+                there = self.ports_folder() or os.path.join(self.roots[0], "ports")
+                return self.bring(path, there, True, how="port")
+            if pick != 1:
+                return path
         if certain and folders and (not ask or self.data["placing"]):
             return self.bring(path, folders[0], inside is not None, ask)
         if not ask:
@@ -3573,8 +3749,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         folder = self.choose_dest("Where should it go?", name, note, main or None)
         return self.bring(path, folder, False) if folder and folder != os.path.dirname(path) else path
 
-    def bring(self, path, folder, unpack, ask=True):
+    def bring(self, path, folder, unpack, ask=True, how=None):
         """Unpack or move into this folder. Returns where the game is, or path if it stays."""
+        how = how or ("files" if self.in_ports(folder) else "games")
         os.makedirs(folder, exist_ok=True)
         if not unpack:
             if os.path.exists(os.path.join(folder, os.path.basename(path))):
@@ -3584,20 +3761,24 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 shutil.move(path, target)
                 return target
             new = self.carry(path, folder)
-            return self.complete([new], new)
+            return self.complete([new], new, how)
         if self.being_unpacked(path):
             raise Later()
         quiet = self.quiet or not ask
         try:
-            written = self.start_unpacking(path, folder, False, quiet)
+            written = self.start_unpacking(path, folder, False, quiet, how)
         except archive.Clash as exc:
             if not self.may_replace(exc, folder):
                 return path
-            written = self.start_unpacking(path, folder, True, quiet)
-        return self.complete(written, written[0])
+            written = self.start_unpacking(path, folder, True, quiet, how)
+        return self.complete(written, written[0], how)
 
-    def complete(self, written, main):
-        """Add what discs need to start. Returns what to start."""
+    def complete(self, written, main, how="games"):
+        """Add what discs need to start, or say what a port needs. Returns what to start."""
+        if how != "games":
+            text = ports.needs(main, ports.folder_of(main)) if how == "port" else ""
+            self.extras = "\n\n" + text if text else ""
+            return main
         made = games.finish(written)
         sheets = [m for m in made if games.ext(m) == ".m3u"]
         self.extras = "".join("\n\nAlso made %s, %s." % (os.path.basename(m), "which starts the game with all its discs"
@@ -3683,17 +3864,52 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             rows.sort()
             free = ", ".join("%s free%s" % (net.human(shutil.disk_usage(r).free), " on " + r if len(self.roots) > 1 else "")
                              for r in self.roots)
+            there = self.ports_folder()
+            some = ports.installed(there) if there else []
+            if some:
+                rows.append((True, None, "Ports   (%d)" % len(some)))
             options = [r[2] for r in rows] + ["Sort the downloads into their folders"] + ([] if everything else ["Show empty folders too"])
             pick = self.menu("Games on this card", options, free, pos)
             if pick is None:
                 return
             pos = pick
-            if pick < len(rows):
+            if pick < len(rows) and not rows[pick][1]:
+                self.browse_ports(there)
+            elif pick < len(rows):
                 self.browse_folder(rows[pick][1])
             elif pick == len(rows):
                 self.sort_downloads()
             else:
                 everything = True
+
+    def browse_ports(self, there):
+        """The ports: what each needs, and deleting it."""
+        pos = 0
+        while True:
+            some = ports.installed(there)
+            pick = self.menu("Ports", [p[0] for p in some], there, min(pos, max(0, len(some) - 1))) if some else None
+            if pick is None:
+                return
+            pos = pick
+            title, script, folder = some[pick]
+            parts = ports.belongings(script, there)
+            try:
+                size = net.human(self.busy("Looking", lambda cancelled: games.size(parts), lambda: (None, title)))
+                note = ports.needs(script, folder)
+                if self.menu(title, ["Back", "Delete..."], size + ("\n" + note if note else "")) != 1 or self.menu("Delete %s?" % title, [
+                        "Keep it", "Delete"], "%s: %s\nThis cannot be undone. Its saved games go with it." % (size, ", ".join(map(os.path.basename, parts)))) != 1:
+                    continue
+                self.busy("Deleting", lambda cancelled: games.remove(parts), lambda: (None, title))
+            except net.Cancelled:
+                continue
+            except Exception as exc:            # read-only card...
+                print("cannot delete the port:", type(exc).__name__, exc)
+                self.message("That did not work", net.explain(exc))
+                continue
+            self.new_games = True
+            self.data["downloads"] = [p for p in self.data["downloads"] if p not in parts]
+            self.save_data()
+            self.toast = ("Deleted", time.time() + 3)
 
     def browse_folder(self, folder, top=True):
         pos, words = 0, ""
@@ -3984,6 +4200,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.past.save()
                 self.note_open()
                 self.logins.save()
+            if self.choosing:
+                self.wanted_files()
+                dirty = True
             if self.collect() or self.ask_unpack() or keys or dirty:
                 self.draw_page()
                 self.scr.show()

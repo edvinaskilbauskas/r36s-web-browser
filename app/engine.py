@@ -5,12 +5,14 @@ it says is trusted here either: this side decides what may be fetched, which
 cookies go along, and which answers a page may read.
 """
 
+import base64
 import hashlib
 import ipaddress
 import json
 import os
 import platform
 import queue
+import random
 import re
 import shlex
 import signal
@@ -32,6 +34,7 @@ STORAGE = {}                    # (kind, origin) -> {key: value}; memory only
 SCRIPTS = {}                    # url -> source, so the next page of a site is faster
 SCRIPTS_MAX = 12 * 1024 * 1024
 WORTH_KEEPING = 10000           # characters; smaller scripts compile fast enough
+SMALL_FILE = 1536 * 1024        # what scripts may read of a chosen file; larger ones they can only send
 SIMPLE_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data", "text/plain")
 FORBIDDEN = {"host", "cookie", "origin", "referer", "content-length", "connection", "user-agent",
              "accept-encoding", "transfer-encoding", "upgrade", "te", "trailer", "keep-alive", "expect", "via"}
@@ -101,6 +104,7 @@ class Engine:
 
     def __init__(self, url, html, size=(640, 422), ads=False, dark=False):
         self.url, self.origin = url, origin(url)
+        self.files = {}                 # token -> path: what the reader chose for this page, see body()
         self.behind = False             # did it take long to read the last one?
         self.newest = None              # the page as its scripts wrote it last
         self.events = queue.Queue()     # for the main loop: (type, message)
@@ -296,6 +300,9 @@ class Engine:
             self.events.put(("loaded", m))
         elif kind == "done":
             self.finished = max(self.finished, int(m["seq"]))
+        elif kind == "choose":
+            m["node"] = int(m["node"])
+            self.events.put((kind, m))
         elif kind == "dialog":
             m["id"] = int(m["id"])
             self.events.put((kind, m))
@@ -428,7 +435,7 @@ class Engine:
                 continue
             headers[k] = v.encode("latin-1", "replace").decode("latin-1")
         body = m.get("body")
-        body = str(body).encode("utf-8") if body is not None and method not in ("GET", "HEAD") else None
+        body = self.body(body) if body is not None and method not in ("GET", "HEAD") else None
         cross = origin(url) != self.origin
         # Like SameSite=Lax cookies: never sent along to an unrelated site.
         cookies = not cross or (m.get("credentials") == "include" and same_site(self.url, url))
@@ -456,6 +463,44 @@ class Engine:
             shown = {k.lower(): v for k, v in resp.headers.items()
                      if k.lower() not in ("set-cookie", "set-cookie2", "content-encoding", "content-length")}
             return {"status": resp.code, "body": text, "url": final, "headers": shown}
+
+    def body(self, parts):
+        """What to send: text, or a list of text, {"b": base64} and {"f": token of a chosen file, "from", "to"}."""
+        if not isinstance(parts, list):
+            return str(parts).encode("utf-8")
+        out, room = [], net.MAX_UPLOAD + 1024 * 1024
+        for p in parts:
+            if not isinstance(p, dict):
+                raw = str(p).encode("utf-8")
+            elif "f" in p:
+                path, start, end = self.files.get(str(p["f"])), int(p["from"]), int(p["to"])
+                if not path or not 0 <= start <= end or end - start > room:
+                    raise net.FetchError("blocked: not a file that was chosen")
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    raw = fh.read(end - start)
+                if len(raw) != end - start:
+                    raise net.FetchError("the file changed meanwhile")
+            else:
+                raw = base64.b64decode(str(p["b"]))
+            room -= len(raw)
+            if room < 0:
+                raise net.FetchError("too much to send at once")
+            out.append(raw)
+        return b"".join(out)
+
+    def choose(self, node, paths, kinds):
+        """Tell the page which files the reader chose. Returns the message for it."""
+        files = []
+        for path, kind in zip(paths, kinds):
+            token, stat = "%032x" % random.SystemRandom().getrandbits(128), os.stat(path)
+            self.files[token] = path
+            one = {"token": token, "name": os.path.basename(path), "size": stat.st_size, "type": kind, "time": int(stat.st_mtime * 1000)}
+            if stat.st_size <= SMALL_FILE:      # scripts can look into it, to show a preview
+                with open(path, "rb") as fh:
+                    one["data"] = base64.b64encode(fh.read()).decode()
+            files.append(one)
+        return {"t": "files", "node": node, "files": files}
 
     def allowed(self, resp, credentials):
         who = (resp.headers.get("Access-Control-Allow-Origin") or "").strip()

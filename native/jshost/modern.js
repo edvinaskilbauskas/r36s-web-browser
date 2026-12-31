@@ -228,7 +228,7 @@ export function sha256(bytes) {
 }
 
 // ------------------------------------------------------------------ putting it in place
-export function addModern(G, window, document, { parseHTML, declared, later, width, height }) {
+export function addModern(G, window, document, { parseHTML, declared, later, width, height, files }) {
   const add = (name, value) => { if (G[name] === undefined) Object.defineProperty(G, name, { configurable: true, writable: true, value }); };
   const E = window.Element.prototype;
   const onto = (o, name, d) => { if (o && !(name in o)) try { Object.defineProperty(o, name, { configurable: true, ...d }); } catch {} };
@@ -353,8 +353,9 @@ export function addModern(G, window, document, { parseHTML, declared, later, wid
   put('reportValidity', { value() { return check(this); } });
   put('labels', { get() { const out = this.id ? [...document.querySelectorAll('label')].filter(l => l.getAttribute('for') === this.id) : [], around = this.closest('label'); if (around && !out.includes(around)) out.push(around); return out; } });
   forTags(['input'], 'valueAsNumber', { get() { return this.value === '' ? NaN : +this.value; }, set(v) { this.value = isNaN(v) ? '' : String(v); } });
-  forTags(['input'], 'files', { get() { return this.getAttribute('type') === 'file' ? [] : null; } });
-  forTags(['input'], 'showPicker', { value() {} });
+  const { isFile, filesOf, choose, activate } = files;
+  forTags(['input'], 'files', { get() { return isFile(this) ? filesOf(this) : null; }, set(v) { if (isFile(this) && v) choose(this, [...v]); } });
+  forTags(['input'], 'showPicker', { value() { if (isFile(this)) activate(this); } });
   forTags(['select'], 'add', { value(option, before) { this.insertBefore(option, typeof before === 'number' ? this.options[before] || null : before || null); } });
 
   // ---- frames: they are not shown, but pages use empty ones as a scratch pad

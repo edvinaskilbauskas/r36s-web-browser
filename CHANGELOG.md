@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.27.0
+
+- Ports can be installed: a downloaded archive that holds a port is recognised, and after a question put into the `ports` folder with its start
+  script and its files where they belong. Before that the browser says what else the port asks for, such as PortMaster or files of the original
+  game. "Ports" in Games on this card lists what is installed, and deletes a port together with its folder. A single `.sh` file can go there too
+- Files can be sent to websites, such as a screenshot to a forum: press A on the field for it, and choose from the newest pictures next to your
+  games, the downloads or any folder. Works in plain forms and in pages with scripts, up to 20 MB at a time. A page only ever gets the
+  files that you choose, and the browser's own folder with the logins is not offered
+
 ## 0.26.0
 
 - Pages to read without a network: "Keep this page offline" in the menu puts the page on the card, with its style, pictures and fonts, up to

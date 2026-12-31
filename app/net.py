@@ -6,6 +6,7 @@ import http.client
 import http.cookiejar
 import io
 import os
+import random
 import re
 import select
 import shutil
@@ -44,6 +45,38 @@ ROM_DIRS = {
     ".chd": ["psx", "segacd", "dreamcast", "saturn"], ".vec": ["vectrex"], ".mgw": ["gameandwatch"], ".sv": ["supervision"],
     ".p8": ["pico-8"], ".tic": ["tic80"], ".uze": ["uzebox"], ".min": ["pokemonmini"], ".col": ["coleco"], ".int": ["intellivision"],
 }
+
+
+MAX_UPLOAD = 20 * 1024 * 1024       # all files of one form
+
+
+class Upload(bytes):
+    """The body of a request that is not a simple form. Pages keep it for a reload."""
+    type = "multipart/form-data"
+
+
+def multipart(pairs):
+    """pairs: [(name, text)] and [(name, (file name, type, path or None))]."""
+    mark, out = "----handheld%032x" % random.SystemRandom().getrandbits(128), []
+
+    def named(text):
+        return re.sub(r"\r?\n|\r", "%0D%0A", text).replace('"', "%22").encode("utf-8")
+    for name, value in pairs:
+        out.append(b"--" + mark.encode() + b'\r\nContent-Disposition: form-data; name="' + named(name) + b'"')
+        if isinstance(value, tuple):
+            raw = b""
+            if value[2]:
+                with open(value[2], "rb") as fh:
+                    raw = fh.read(MAX_UPLOAD + 1)
+                if len(raw) > MAX_UPLOAD:
+                    raise FetchError("The file is too large to send.")
+            out += [b'; filename="' + named(value[0]) + b'"\r\nContent-Type: ' + value[1].encode() + b"\r\n\r\n", raw, b"\r\n"]
+        else:
+            out += [b"\r\n\r\n", re.sub(r"\r?\n|\r", "\r\n", value).encode("utf-8"), b"\r\n"]
+    out.append(b"--" + mark.encode() + b"--\r\n")
+    body = Upload(b"".join(out))
+    body.type = "multipart/form-data; boundary=" + mark
+    return body
 
 
 class FetchError(Exception):
@@ -310,6 +343,8 @@ def request(url, data=None, headers=None, referer=None, timeout=25, cookies=True
     head = {"User-Agent": USER_AGENT, "Accept-Language": "en,*;q=0.5",
             "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
     head.update(headers or {})
+    if isinstance(data, Upload):
+        head["Content-Type"] = data.type
     if referer and referer.startswith("http"):
         src, dst = urllib.parse.urlsplit(referer), urllib.parse.urlsplit(url)
         if not (src.scheme == "https" and dst.scheme == "http"):

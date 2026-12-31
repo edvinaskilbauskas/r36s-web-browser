@@ -20,6 +20,7 @@ import zlib
 
 import games
 import net
+import ports
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SINGLE = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}
@@ -215,13 +216,14 @@ def plan(names, title):
     return [p and [net.safe_name(title)] + p for p in parts]
 
 
-def unpack(path, folder, replace=False, progress=lambda got, total: None, cancelled=lambda: False):
+def unpack(path, folder, replace=False, progress=lambda got, total: None, cancelled=lambda: False, how="games"):
     """Unpack into a games folder. All or nothing: it is put together out of sight first.
 
-    Returns the files, the most important first. Raises Clash if some exist already.
+    how: "port" for one that goes into the ports folder, "files" to keep names and folders as they are. Returns the files, the most important first. Raises Clash if some exist already.
     """
     inside = contents(path, cancelled)
-    places = plan([n for n, _ in inside], stem(os.path.basename(path)))
+    names = [n for n, _ in inside]
+    places = ports.plan(names) if how == "port" else ports.as_is(names) if how == "files" else plan(names, stem(os.path.basename(path)))
     wanted = [p for p in places if p]
     if not wanted:
         raise net.FetchError("There is nothing in it.")
@@ -260,6 +262,13 @@ def unpack(path, folder, replace=False, progress=lambda got, total: None, cancel
             target = os.path.join(folder, *place)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             os.replace(os.path.join(work, *place), target)
+            if how != "games":
+                ports.runnable(target)
+        if how != "games" and path.lower().endswith(".zip"):        # folders that somebody has to put files in
+            with zipfile.ZipFile(path) as zf:
+                empty = [m.filename for m in zf.infolist() if m.is_dir()][:2000]
+            for place in ports.folders(empty, names, how):
+                os.makedirs(os.path.join(folder, *place), exist_ok=True)
     except TROUBLE as exc:
         raise _explained(exc)
     except OSError as exc:
@@ -269,6 +278,8 @@ def unpack(path, folder, replace=False, progress=lambda got, total: None, cancel
     finally:
         games.remove([work])
     out = [os.path.join(folder, *p) for p in written]
+    if how == "port":
+        return sorted(out, key=lambda p: (os.path.dirname(p) != folder, not p.lower().endswith(".sh")))
     rank = {".m3u": 0, ".cue": 1, ".gdi": 1, ".ccd": 1, ".mds": 1}
     return sorted(out, key=lambda p: (rank.get(games.ext(p), 2 if games.known(p) else 3)))
 

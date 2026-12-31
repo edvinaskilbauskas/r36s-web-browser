@@ -422,7 +422,7 @@ def main():
         r.variables = getComputedStyle(e).getPropertyValue('--c') === 'blue' && getComputedStyle(f).getPropertyValue('--c') === 'red' && getComputedStyle(e).getPropertyValue('--n') === '4px';
         r.supports = CSS.supports('display', 'grid') && CSS.supports('(display: grid) and (not (display: masonry))') && !CSS.supports('nonsense', '1') && CSS.supports('selector(a > b)') && !CSS.supports('width: anchor-size(width)');
         r.escape = CSS.escape('1a.b') === '\\\\31 a\\\\.b' && CSS.escape('-') === '\\\\-';
-        performance.mark('a'); performance.mark('b', {startTime: performance.getEntriesByName('a')[0].startTime + 5}); r.measure = performance.measure('m', 'a', 'b').duration === 5 && performance.getEntriesByType('measure').length === 1;
+        performance.mark('a'); performance.mark('b', {startTime: performance.getEntriesByName('a')[0].startTime + 5}); r.measure = Math.abs(performance.measure('m', 'a', 'b').duration - 5) < 0.001 && performance.getEntriesByType('measure').length === 1;
         let done = ''; const a = e.animate([{opacity: 0}, {opacity: 0.5, marginTop: '3px'}], {duration: 20, fill: 'forwards'}); a.onfinish = () => { done += 'f'; }; await a.finished; await tick(5);
         r.animation = done === 'f' && e.style.opacity === '0.5' && e.style.marginTop === '3px' && a.playState === 'finished';
         const b2 = e.animate({opacity: [0, 1]}, 500); b2.cancel(); r.cancelled = await b2.finished.then ? b2.playState === 'idle' && e.style.opacity === '0.5' : false;
@@ -450,13 +450,13 @@ def main():
     check("newer parts of the language and the page", "wrong:  end" in " ".join(one.text().split(" ")) or "wrong: end" in one.text(), one.text())
     # A change is told by what is written again; what stayed is kept from the last time.
     one = Tab(here + "/", """<div id=box>""" + "<p class=c>some words</p>" * 30 + """<b id=a style="color:red">x</b></div><p id=p></p><script>(async () => {
-        const tick = ms => new Promise(ok => setTimeout(ok, ms)), r = {}, s = a.style; await tick(300);
+        const tick = ms => new Promise(ok => setTimeout(ok, ms)), r = {}, s = a.style; await tick(FIRST);
         s.color = 'blue'; r.set = a.getAttribute('style'); await tick(300);
         s.setProperty('background', 'url("a;b.png")', 'important'); r.odd = s.background + s.getPropertyPriority('background') + s.length;
         s.marginTop = '3px'; r.dash = s.getPropertyValue('margin-top'); s.marginTop = ''; r.gone = s.marginTop === '' && s.length === 2; s.removeProperty('background');
         r.known = 'color' in s && !('nonsense' in s); a.setAttribute('style', 'width:5px'); r.back = s.width + s.color; s.cssText = 'color: green'; r.text = a.getAttribute('style');
         await tick(300); box.children[3].firstChild.data = 'deep change'; await tick(300); box.children[4].className = 'other';
-        p.textContent = JSON.stringify(r) + ' end'; })().catch(e => { p.textContent = 'broken ' + e + ' end'; })</script>""")
+        p.textContent = JSON.stringify(r) + ' end'; })().catch(e => { p.textContent = 'broken ' + e + ' end'; })</script>""".replace("FIRST", str(int(300 + 700 * SLOW))))      # Tab() itself takes a while
     changes = []
     end = time.time() + 15
     while time.time() < end and " end" not in one.text():

@@ -82,7 +82,8 @@ class Unpacking:
 
     count, turn = 0, threading.Lock()
 
-    def __init__(self, path, folder, replace=False):
+    def __init__(self, path, folder, replace=False, how="games"):
+        self.how = how                  # see archive.unpack
         Unpacking.count += 1
         self.number, self.path, self.folder, self.replace = Unpacking.count, path, folder, replace
         self.name, self.state, self.got, self.total, self.began = os.path.basename(path), "waiting", 0, 0, time.time()
@@ -115,7 +116,8 @@ class Unpacking:
                     raise net.Cancelled()
             try:
                 self.state = "running"
-                self.written = archive.unpack(self.path, self.folder, self.replace, self.progress, self.stopped.is_set)
+                self.written = archive.unpack(self.path, self.folder, self.replace, self.progress, self.stopped.is_set,
+                                              **({} if self.how == "games" else {"how": self.how}))
                 os.remove(self.path)
             finally:
                 Unpacking.turn.release()

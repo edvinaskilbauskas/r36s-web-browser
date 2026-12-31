@@ -136,6 +136,8 @@ class Blob {
     let at = 0; for (const b of all) { out.set(b, at); at += b.length; }
     return this.#bytes = out;
   }
+  /** What engine.py puts a request together from: text, { b: base64 } and { f: a file the reader chose, from, to }. */
+  _wire() { return this.#parts.flatMap(p => typeof p === 'string' ? [p] : p instanceof Blob ? p._wire() : [{ b: btoa(binary(p)) }]); }
   get size() { return this._bytes().length; }
   text() { return Promise.resolve(this._s); }
   arrayBuffer() { return Promise.resolve(this._bytes().slice().buffer); } bytes() { return Promise.resolve(this._bytes().slice()); }
@@ -162,13 +164,47 @@ function local(url, script) {
     return { type: m[1].replace(/;\s*base64\s*$/i, '') || 'text/plain', body: /;\s*base64\s*$/i.test(m[1]) ? utf8.decode(Uint8Array.from(G.atob(text), c => c.charCodeAt(0))) : text };
   } catch { return null; }
 }
-class File extends Blob { constructor(p, name, o) { super(p, o); this.name = name; } }
+class File extends Blob { constructor(p, name, o = {}) { super(p, o); this.name = String(name); this.lastModified = o.lastModified ?? Date.now(); this.webkitRelativePath = ''; } }
+/** A file from the card. Its contents only come along when it is small; engine.py has them in any case. */
+class Chosen extends File {
+  #f; #from; #to; #data;
+  constructor(m, from = 0, to = m.size, type = m.type) { super([], m.name, { type, lastModified: m.time }); this.#f = m; this.#from = from; this.#to = to; }
+  get size() { return this.#to - this.#from; }
+  _wire() { return this.size ? [{ f: this.#f.token, from: this.#from, to: this.#to }] : []; }
+  _bytes() {
+    if (this.#f.data === undefined && this.size) throw Object.assign(new Error('The file is too large to be read here'), { name: 'NotReadableError' });
+    if (typeof this.#f.data === 'string') this.#f.data = Uint8Array.from(G.atob(this.#f.data), c => c.charCodeAt(0));
+    return this.#data ??= this.size ? this.#f.data.slice(this.#from, this.#to) : new Uint8Array(0);
+  }
+  get _s() { return utf8.decode(this._bytes()); }
+  async text() { return this._s; } async arrayBuffer() { return this._bytes().slice().buffer; } async bytes() { return this._bytes().slice(); }
+  slice(a = 0, b = this.size, type = '') {
+    const at = n => Math.max(0, Math.min(this.size, n < 0 ? this.size + n : n)), from = at(a);
+    return new Chosen(this.#f, this.#from + from, this.#from + Math.max(from, at(b)), type);
+  }
+}
+/** What was chosen for an <input type=file>: a list that also has item(). */
+const chosen = new WeakMap();
+const isFile = n => n && n.localName === 'input' && /^file$/i.test(n.getAttribute('type') || '');
+const fileList = list => Object.defineProperty([...list], 'item', { value(i) { return this[i] || null; } });
+function choose(node, files) {
+  chosen.set(node, fileList(files));
+  touch(node); dirty = true;
+  // As every browser has it: the name without its folder, and setting it can only take the files away.
+  Object.defineProperty(node, 'value', { configurable: true, get: () => chosen.get(node).length ? 'C:\\fakepath\\' + chosen.get(node)[0].name : '', set: v => { if (!v) choose(node, []); } });
+}
+function filesOf(node) { if (!chosen.has(node)) chosen.set(node, fileList([])); return chosen.get(node); }
+/** The file field that a label is for. */
+function fileFor(label) { const f = label.getAttribute('for'), n = f ? document.getElementById(f) : label.querySelector('input'); return isFile(n) ? n : null; }
 
 class FormData {
   #p = [];
   constructor(form, by) { if (form) this.#p = formEntries(form, by); }
-  append(k, v) { this.#p.push([String(k), v instanceof Blob ? v : String(v)]); }
-  set(k, v) { this.delete(k); this.append(k, v); }
+  append(k, v, name) {
+    if (v instanceof Blob && (name !== undefined || !(v instanceof File))) { const from = v; v = new File([from], name ?? 'blob', { type: from.type }); }
+    this.#p.push([String(k), v instanceof Blob ? v : String(v)]);
+  }
+  set(k, v, name) { this.delete(k); this.append(k, v, name); }
   get(k) { const e = this.#p.find(p => p[0] === k); return e ? e[1] : null; }
   getAll(k) { return this.#p.filter(p => p[0] === k).map(p => p[1]); }
   has(k) { return this.#p.some(p => p[0] === k); }
@@ -178,6 +214,7 @@ class FormData {
   entries() { return this.#p.values(); } [Symbol.iterator]() { return this.#p.values(); }
 }
 
+const inOne = parts => parts.every(p => typeof p === 'string') ? parts.join('') : parts;
 function encodeBody(body, headers) {
   if (body == null) return null;
   let type = null;
@@ -185,11 +222,15 @@ function encodeBody(body, headers) {
   else if (body instanceof FormData) {
     const mark = '----handheld' + random() + random();
     type = 'multipart/form-data; boundary=' + mark;
-    let s = '';
-    for (const [k, v] of body) s += `--${mark}\r\nContent-Disposition: form-data; name="${k.replace(/"/g, '%22')}"${v instanceof Blob ? `; filename="${v.name || 'blob'}"` : ''}\r\n\r\n${v instanceof Blob ? v._s : v}\r\n`;
-    body = s + `--${mark}--\r\n`;
-  } else if (body instanceof Blob) { type = body.type; body = body._s; }
-  else if (body.byteLength !== undefined) body = utf8.decode(body);
+    const parts = [], named = s => String(s).replace(/\r?\n|\r/g, '%0D%0A').replace(/"/g, '%22');
+    for (const [k, v] of body) {
+      parts.push(`--${mark}\r\nContent-Disposition: form-data; name="${named(k)}"`);
+      if (v instanceof Blob) parts.push(`; filename="${named(v.name)}"\r\nContent-Type: ${named(v.type || 'application/octet-stream')}\r\n\r\n`, ...v._wire(), '\r\n');
+      else parts.push(`\r\n\r\n${v}\r\n`);
+    }
+    body = inOne([...parts, `--${mark}--\r\n`]);
+  } else if (body instanceof Blob) { type = body.type; body = inOne(body._wire()); }
+  else if (body.byteLength !== undefined) body = inOne(new Blob([body])._wire());
   else { type = 'text/plain;charset=UTF-8'; body = String(body); }
   if (type && !headers.has('content-type')) headers.set('content-type', type);
   return body;
@@ -587,7 +628,8 @@ function formEntries(form, by) {
     const name = e.getAttribute('name'), type = (e.getAttribute('type') || '').toLowerCase();
     if (!name || e.hasAttribute('disabled')) continue;
     if ((type === 'checkbox' || type === 'radio') && !e.checked) continue;
-    if ((e.localName === 'button' || ['submit', 'image', 'button', 'reset', 'file'].includes(type)) && e !== by) continue;
+    if ((e.localName === 'button' || ['submit', 'image', 'button', 'reset'].includes(type)) && e !== by) continue;
+    if (type === 'file') { const all = filesOf(e); for (const f of all.length ? all : [new File([], '', { type: 'application/octet-stream' })]) out.push([name, f]); continue; }
     out.push([name, type === 'checkbox' || type === 'radio' ? e.getAttribute('value') ?? 'on' : e.value ?? '']);
   }
   return out;
@@ -602,8 +644,13 @@ function submitForm(form, by) {
   const action = absolute(by && by.getAttribute('formaction') || form.getAttribute('action') || docURL.href);
   const method = (by && by.getAttribute('formmethod') || form.getAttribute('method') || 'get').toUpperCase();
   if (!action || !/^https?:/.test(action)) return;
-  const body = new URLSearchParams(formEntries(form, by)).toString();
   const user = clock() - gesture < 5000;
+  if (method === 'POST' && /^multipart\/form-data$/i.test(by && by.getAttribute('formenctype') || form.getAttribute('enctype') || '')) {
+    const headers = new Headers(), post = encodeBody(new FormData(form, by), headers);
+    send({ t: 'nav', url: action, post, type: headers.get('content-type'), user });
+    return;
+  }
+  const body = new URLSearchParams(formEntries(form, by).map(([k, v]) => [k, v instanceof Blob ? v.name : v])).toString();
   if (method === 'POST') send({ t: 'nav', url: action, post: body, user });
   else { const u = new URL(action); u.search = body; send({ t: 'nav', url: u.href, user }); }
 }
@@ -848,6 +895,10 @@ function activate(node) {
   if (box) node.checked = type === 'radio' ? true : !before;
   if (!clickEvent(node)) { if (box) node.checked = before; return; }
   if (box) { fire(node, 'input'); fire(node, 'change'); return; }
+  if (isFile(node)) {
+    if (!node.hasAttribute('disabled') && clock() - gesture < 5000) send({ t: 'choose', node: idOf(node), multiple: node.hasAttribute('multiple'), accept: node.getAttribute('accept') || '' });
+    return;
+  }
   if (newer.press(node)) return;
   const button = node.closest('button,input');
   if (button && button.form && !button.hasAttribute('disabled') && (button.localName === 'button' ? !/^(button|reset)$/i.test(button.getAttribute('type') || '') : /^(submit|image)$/i.test(button.getAttribute('type') || ''))) {
@@ -871,6 +922,7 @@ function activate(node) {
 function userInput(node, value, enter) {
   active = node;
   fire(node, 'focus', { bubbles: false }); fire(node, 'focusin');
+  if (isFile(node)) return;
   if (node.localName === 'select' || value !== node.value) {
     // React watches the value property; go through the prototype's setter.
     const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value') || Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
@@ -998,10 +1050,11 @@ function serialize() {
     const own = node.shadowRoot ? stylesIn(node.shadowRoot) : [];
     if (own.length) s += ` data-scope="${own.map(x => x[0]).join(' ')}"`;
     const control = CONTROL.has(name);
+    if (isFile(node) && chosen.has(node) && chosen.get(node).length) s += ` data-files="${escapeAttribute(chosen.get(node).map(f => f.name).join(', ').slice(0, 200))}"`;
     const id = watched.size && ids.get(node);
     if (id && watched.has(id)) { seen.add(id); inOrder.push(id); s += ` data-jsn="${id}"`; }
     // Containers that listen on behalf of what is inside them are not targets.
-    if (control || (listens || clickable.has(node)) &&
+    if (control || name === 'label' && fileFor(node) || (listens || clickable.has(node)) &&
         !node.querySelector('a[href],button,input,select,textarea,[onclick]') && node.textContent.length < 300)
       s += ` data-jsid="${idOf(node)}"` + (control && name !== 'summary' ? '' : ' data-jsclick');
     out.push(s + '>'); size += s.length;
@@ -1122,7 +1175,8 @@ function install(o) {
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
   G.FileReader = class FileReader { result = null; readyState = 0; #l = [];
-    #read(p) { p.then(v => { this.result = v; this.readyState = 2; for (const t of ['load', 'loadend']) { const e = { type: t, target: this, currentTarget: this }; if (this['on' + t]) guard(this['on' + t], this, e); for (const [k, f] of this.#l) if (k === t) guard(f, this, e); } }); }
+    error = null; onerror = null;
+    #read(p) { p.then(v => { this.result = v; this.readyState = 2; for (const t of ['load', 'loadend']) { const e = { type: t, target: this, currentTarget: this }; if (this['on' + t]) guard(this['on' + t], this, e); for (const [k, f] of this.#l) if (k === t) guard(f, this, e); } }, why => { this.error = why; this.readyState = 2; const e = { type: 'error', target: this, currentTarget: this }; if (this.onerror) guard(this.onerror, this, e); for (const [k, f] of this.#l) if (k === 'error') guard(f, this, e); }); }
     readAsText(b) { this.#read(b.text()); } readAsArrayBuffer(b) { this.#read(b.arrayBuffer()); } readAsBinaryString(b) { this.#read(b.bytes().then(binary)); } readAsDataURL(b) { this.#read(b.bytes().then(x => `data:${b.type || 'application/octet-stream'};base64,${btoa(binary(x))}`)); } abort() {}
     addEventListener(t, f) { this.#l.push([t, f]); } removeEventListener(t, f) { this.#l = this.#l.filter(x => x[1] !== f); } };
   G.URL.createObjectURL = blobURL; G.URL.revokeObjectURL = u => { u = String(u); if (blobs.has(u)) { leaving.set(u, blobs.get(u)); blobs.delete(u); G_setTimeout(() => leaving.delete(u), 1000); } };
@@ -1158,7 +1212,7 @@ function install(o) {
   patchDom(Math.min(640, o.width || 640));
   speedUpDom(window, document, host.scan);
   speedUpStyles(window, document, knownProperty);
-  addModern(G, window, document, { parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
+  addModern(G, window, document, { files: { isFile, filesOf, choose, activate }, parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
   G.CSSStyleSheet = Sheet;
   addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
   addExtras(G, window, document, { later: G_setTimeout, absolute });
@@ -1383,6 +1437,12 @@ function handle(m) {
   else if (m.t === 'boxes') measured(m);
   else if (m.t === 'scroll') scrolled(m.y);
   else if (m.t === 'goback') { used++; gesture = clock(); history.go(-1); }
+  else if (m.t === 'files') {
+    const ref = byId.get(m.node), node = ref && ref.deref();
+    gesture = clock(); used++;
+    if (isFile(node)) { choose(node, m.files.map(f => new Chosen(f))); guard(() => { fire(node, 'input'); fire(node, 'change'); }); }
+    G_setTimeout(() => { push(true); send({ t: 'done', seq: m.seq }); }, 0);
+  }
   else if (m.t === 'click' || m.t === 'input') {
     const ref = byId.get(m.node), node = ref && ref.deref();
     gesture = clock(); used++;

@@ -35,6 +35,9 @@
 - **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked while you go on browsing, and
   discs are looked into to find their console. Several discs get a playlist. **Games on this card** moves, renames and
   deletes games together with their saves. Unfinished downloads go on after a restart
+- **Installs ports.** A downloaded port goes into the `ports` folder with everything it brings, and can be deleted again. The browser says
+  when it needs PortMaster or files of the original game
+- **Sends files.** Attach a screenshot or a save to a post in a forum, up to 20 MB
 - **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
   zoom with L2 and R2. Or jump between links with the D-pad.
 - **Less typing.** Scan a code with your phone and paste the address there. Or type on the console, with suggestions, letters such as
@@ -158,8 +161,8 @@ If a site is slow or looks wrong, switch **Page style** to simple text or turn *
 off under **Start > Settings**. More in [troubleshooting](docs/TROUBLESHOOTING.md).
 
 > [!NOTE]
-> Only download games you own or that are free to share. The start page links to homebrew
-> and public domain collections.
+> Only download games you own or that are free to share. Ports are programs,
+> so only install those you trust.
 
 ## Under the hood
 

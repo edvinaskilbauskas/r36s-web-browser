@@ -222,6 +222,26 @@ def listing(folder):
     return sorted(out, key=lambda o: (not o[1], o[0].lower()))
 
 
+PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+def newest_pictures(roots, most=60):
+    """The latest pictures next to games, where emulators put their screenshots. Not covers and the like."""
+    found = []
+    for root in roots:
+        for base, inner, names in os.walk(root):
+            deep = os.path.relpath(base, root).count(os.sep) + 1 if base != root else 0
+            inner[:] = [d for d in inner if deep < 2 and not d.startswith(".") and d.lower() not in CLOSED]
+            for name in names:
+                if ext(name) in PICTURES and not name.startswith("."):
+                    path = os.path.join(base, name)
+                    try:
+                        found.append((os.path.getmtime(path), path))
+                    except OSError:
+                        pass
+    return [p for _, p in sorted(found, reverse=True)[:most]]
+
+
 def size(paths):
     total = 0
     for path in paths:

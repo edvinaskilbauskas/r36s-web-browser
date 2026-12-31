@@ -79,6 +79,8 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |
 | `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop, the top of a long page first |
 | `test_kept.py` | pages kept on the card and opened without a network, connections made before a link is pressed |
+| `test_ports.py` | ports recognised in archives and as single files, installed, replaced, listed and deleted |
+| `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
 | `test_follow.py` | the list of links and fields after a script's change: reading on from the middle must give what reading everything gives |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
 | `test_install.sh` | the installers, against a made-up card |
