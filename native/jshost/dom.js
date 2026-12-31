@@ -1003,7 +1003,7 @@ function userInput(node, value, enter) {
 // ------------------------------------------------------------------ sending the page
 const DROP = new Set(['script', 'template', 'object', 'embed', 'audio', 'math', 'noscript', 'meta']);
 const VOID = new Set(['br', 'hr', 'img', 'input', 'wbr', 'source', 'area', 'col', 'base', 'link']);
-const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src']);
+const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src', 'srcset']);
 const NAMES = new Map(), ATTRIBUTES = new Map();     // is it fit for the page we send?
 const goodName = k => { let v = NAMES.get(k); if (v === undefined) NAMES.set(k, v = !DROP.has(k) && /^[a-zA-Z][\w-]*$/.test(k)); return v; };
 const goodAttribute = k => { let v = ATTRIBUTES.get(k); if (v === undefined) ATTRIBUTES.set(k, v = /^[a-zA-Z_][\w:.-]*$/.test(k) && !/^(on|data-t$|data-js)/.test(k)); return v; };

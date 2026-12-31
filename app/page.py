@@ -60,8 +60,18 @@ class Form:
         self.action, self.method, self.fields = action, method, []
 
 
+def decimal(text, other):
+    """The number in there, or the other one."""
+    try:
+        n = float(text)
+        return n if abs(n) < 1e12 else other    # neither inf nor nan
+    except (TypeError, ValueError):
+        return other
+
+
 class Field:
     inner = False
+    scale = (0.0, 100.0, 1.0)   # of kind "range": from, to, step
 
     def __init__(self, form, kind, name, value):
         self.form, self.kind, self.name, self.value = form, kind, name, value
@@ -107,6 +117,39 @@ def clean_url(url):
                                     urllib.parse.quote(parts.path, safe=safe),
                                     urllib.parse.quote(parts.query, safe=safe),
                                     parts.fragment))
+
+
+CANDIDATE = re.compile(r"\s*,*\s*(\S*[^\s,])\s+(\d+)w\s*(?=,|$)")
+WIDE = 853                      # CSS pixels across the screen at the usual zoom
+
+
+def fitting(srcset, sizes):
+    """The smallest picture in srcset that is wide enough here, or None if it does not say how wide they are."""
+    found, at = [], 0
+    while True:
+        m = CANDIDATE.match(srcset, at)
+        if not m:
+            break
+        found.append((int(m.group(2)), m.group(1)))
+        at = m.end()
+    if not found or srcset[at:].strip(" ,\t\n"):
+        return None
+    need = WIDE
+    for size in re.split(r",(?![^(]*\))", sizes):
+        m = re.match(r"\s*(\(.*\))?\s*([\d.]+)(px|vw|r?em)\s*$", size)
+        rule = m and m.group(1)
+        limit = re.match(r"\((max|min)-width:\s*([\d.]+)(px|r?em)\)$", rule) if rule else None
+        if rule and not limit:
+            continue
+        if limit:
+            edge = decimal(limit.group(2), 0) * (1 if limit.group(3) == "px" else 16)
+            if (WIDE > edge) if limit.group(1) == "max" else (WIDE < edge):
+                continue
+        if m:
+            need = decimal(m.group(2), WIDE) * {"px": 1, "vw": WIDE / 100.0}.get(m.group(3), 16)
+        break
+    found.sort()
+    return next((url for w, url in found if w >= need * 0.9), found[-1][1])
 
 
 PLAIN_PATH = re.compile(r"/(?![/.]|l/)(?:[\w~:@!$&*+,;=-]|[./](?![./]|$))*/?(?:\?[\w./~:@!$&*+,;=-]+)?(?:#[\w./~:@!$&*+,;=-]+)?\Z", re.A)
@@ -852,6 +895,10 @@ class Page(HTMLParser):
 
     def _image(self, a, link=None):
         src = a.get("src", "")
+        fits = fitting(a["srcset"], a.get("sizes", "")) if " " in a.get("srcset", "").strip() else None
+        if fits:
+            src = fits
+            self._insert("img", ' src="%s"' % html.escape(src))
         if not src or src.startswith("data:"):
             src = a.get("data-src") or a.get("data-lazy_src") or a.get("data-original") or ""
             if src:
@@ -891,6 +938,8 @@ class Page(HTMLParser):
             field.value = field.default = a.get("data-files", "") if self.js else ""
             field.hint = "Choose files..." if "multiple" in a else "Choose a file..."
             field.multiple, field.accept, field.files = "multiple" in a, a.get("accept", ""), []
+        elif kind == "range":
+            field.scale = tuple(decimal(a.get(k), d) for k, d in (("min", 0.0), ("max", 100.0), ("step", 1.0)))
         elif kind in ("checkbox", "radio"):
             field.value = a.get("value", "on")
             field.checked = field.was_checked = "checked" in a

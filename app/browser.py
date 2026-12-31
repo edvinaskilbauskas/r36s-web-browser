@@ -52,7 +52,7 @@ import splash
 import styled
 import video
 from splash import ease
-from page import Field, Layout, Link, Page, clean_url, film_in, file_type, form_request
+from page import Field, Layout, Link, Page, clean_url, decimal, film_in, file_type, form_request
 
 def spare_memory():
     """Give memory back once it is free. By itself, the C library keeps a store for each of our many threads.
@@ -557,6 +557,31 @@ class Browser:
         far = ease(at)
         self.scr.round(x, y, 40, 20, 10, tuple(int(a + (b - a) * far) for a, b in zip((78, 88, 110), PANEL_HI)))
         self.scr.round(x + 3 + 20 * far, y + 3, 14, 14, 7, (255, 255, 255))
+
+    def slide(self, f):
+        """Move a slider of the page. Returns the new value as text, or None."""
+        low, high, step = f.scale
+        high = max(low, high)
+        at, step = min(high, max(low, decimal(f.value, (low + high) / 2))), step if step > 0 else (high - low) / 1000 or 1
+        jump = max(step, round((high - low) / 20 / step) * step)
+        self.opens()
+        s = self.scr
+        while True:
+            x, y, w, h = self.panel(f.hint or "Choose", 150, "Left/Right move   A OK   B cancel")
+            part = (at - low) / (high - low) if high > low else 0
+            s.round(x, y + 18, w, 8, 4, (50, 58, 76))
+            s.round(x, y + 18, max(8, int(w * part)), 8, 4, (250, 152, 32))
+            s.round(x + int((w - 22) * part), y + 11, 22, 22, 11, (242, 244, 248))
+            text = "%d%%" % round(part * 100)
+            s.text(x + (w - s.measure(text, 16)[0]) // 2, y + 42, text, 16, BAR_FG)
+            s.show()
+            for key in self.events(30):
+                if key == "b":
+                    return None
+                if key == "a":
+                    return "%.10g" % at
+                if key in ("left", "right", "up", "down"):
+                    at = min(high, max(low, low + round((at - low) / step) * step + (jump if key in ("right", "up") else -jump)))
 
     def message(self, title, text):
         self.menu(title, ["OK"], text)
@@ -2783,6 +2808,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     if other.checked != (other is f):
                         other.checked = other is f
                         self.show_field(other)
+        elif f.kind == "range":
+            value = self.slide(f)
+            if value is None:
+                return
+            f.value = value
+            if self.engine and f.jsid:
+                self.show_field(f)
+                self.tell_page({"t": "input", "node": f.jsid, "value": f.value})
+                return
         elif f.kind == "select":
             if f.options:
                 values = [v for _, v in f.options]
