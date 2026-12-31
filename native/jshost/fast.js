@@ -211,7 +211,9 @@ export function speedUpDom(window, document, hostScan) {
   // this one watches nothing, but counts.
   let changes = 0, foundAt = -1;
   const found = new Map(), known = new Map(), watch = document[MUTATION_OBSERVER];
-  watch.observers.add({ get nodes() { changes++; return []; } });
+  // It gets to see where, too: linkedom wants to know whether that is inside of what it watches.
+  const everything = [[{ contains(node) { touch(node); return false; } }, { subtree: true, childList: true }]];
+  watch.observers.add({ get nodes() { changes++; return everything; } });
   watch.active = true;
   const remembered = (map, key) => { if (foundAt !== changes) { foundAt = changes; found.clear(); } return map.get(key); };
   const inPage = el => { for (let p = el.parentNode; p; p = p.parentNode) if (p === document) return true; return false; };
@@ -304,7 +306,73 @@ export function speedUpClasses(document) {
     set(v) { if (this[CLASS_LIST] || read(this, 'class') !== v) old.set.call(this, v); } });
 }
 
+// ------------------------------------------------------------------ element.style
+const kebab = k => k === 'cssFloat' ? 'float' : k.startsWith('--') ? k : (/^(webkit|moz|ms)[A-Z]/.test(k) ? '-' : '') + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+const names = new Map(), nameOf = k => { let n = names.get(k); if (!n) names.set(k, n = kebab(k)); return n; };
+const MARKED = /\s*!\s*important\s*$/i;
+/** "a:b;c:url(d;e)" as a Map. */
+function rulesIn(text) {
+  const out = new Map(), odd = /["'(\\/]/.test(text);
+  const add = s => { const i = s.indexOf(':'); if (i > 0) { let k = s.slice(0, i).trim(); const v = s.slice(i + 1).trim(); if (!k.startsWith('--')) k = k.toLowerCase(); if (k && v) { out.delete(k); out.set(k, v); } } };
+  if (!odd) { for (const s of text.split(';')) add(s); return out; }
+  text = text.replace(/\/\*[^]*?\*\//g, '');
+  let from = 0, depth = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'") { while (++i < text.length && text[i] !== c) if (text[i] === '\\') i++; }
+    else if (c === '(') depth++; else if (c === ')') depth--;
+    else if (c === undefined || c === ';' && depth <= 0) { add(text.slice(from, i)); from = i + 1; }
+  }
+  return out;
+}
+/** What an element's style attribute says. A change goes to the attribute at once, so whoever watches that learns of it; linkedom's own does not tell. */
+class CSSStyleDeclaration {
+  #el; #text = ''; #rules = new Map();
+  constructor(el) { this.#el = el; }
+  #now() { const t = read(this.#el, 'style') ?? ''; if (t !== this.#text) { this.#rules = rulesIn(t); this.#text = t; } return this.#rules; }
+  #write() { const t = Array.from(this.#rules, ([k, v]) => k + ':' + v).join(';'); if (t !== this.#text) { this.#text = t; this.#el.setAttribute('style', t); } }
+  get cssText() { this.#now(); return this.#text; }
+  set cssText(v) { v = String(v ?? ''); if (v !== (read(this.#el, 'style') ?? '')) this.#el.setAttribute('style', v); }
+  get length() { return this.#now().size; }
+  get parentRule() { return null; }
+  item(i) { return [...this.#now().keys()][i] ?? ''; }
+  getPropertyValue(k) { return (this.#now().get(k = String(k)) ?? this.#rules.get(k.toLowerCase()) ?? '').replace(MARKED, ''); }
+  getPropertyPriority(k) { return MARKED.test(this.#now().get(String(k)) ?? '') ? 'important' : ''; }
+  setProperty(k, v, mark) {
+    const rules = this.#now(); k = String(k); v = v === null || v === undefined ? '' : String(v).trim(); if (!k.startsWith('--')) k = k.toLowerCase();
+    if (v) rules.set(k, mark ? v + ' !important' : v); else if (!rules.delete(k)) return;
+    this.#write();
+  }
+  removeProperty(k) { const old = this.getPropertyValue(k); this.setProperty(k, ''); return old; }
+  [Symbol.iterator]() { return [...this.#now().keys()][Symbol.iterator](); }
+}
+const OWN = CSSStyleDeclaration.prototype;
+/** known(name): can this property be drawn? */
+export function speedUpStyles(window, document, known) {
+  let p = Object.getPrototypeOf(document.createElement('i'));
+  while (p && !Object.getOwnPropertyDescriptor(p, 'style')) p = Object.getPrototypeOf(p);
+  const styles = new WeakMap(), real = new WeakMap();
+  const handler = {
+    get(proxy, k) {
+      const s = proxy;
+      if (typeof k === 'symbol') { const v = s[k]; return typeof v === 'function' ? v.bind(s) : v; }
+      if (k in OWN) { const v = s[k]; if (typeof v !== 'function' || k === 'constructor') return v; let mine = real.get(s); if (!mine) real.set(s, mine = {}); return mine[k] ||= v.bind(s); }
+      return /^\d+$/.test(k) ? s.item(+k) || undefined : s.getPropertyValue(nameOf(k));
+    },
+    set(s, k, v) { if (k === 'cssText') s.cssText = v; else if (typeof k === 'string' && !(k in OWN)) s.setProperty(nameOf(k), v); return true; },
+    has(s, k) { return k in OWN || typeof k === 'string' && known(nameOf(k)); },
+    deleteProperty() { return true; },
+  };
+  const make = el => { let s = styles.get(el); if (!s) styles.set(el, s = new Proxy(new CSSStyleDeclaration(el), handler)); return s; };
+  Object.defineProperty(p, 'style', { configurable: true, enumerable: true, get() { return make(this); }, set(v) { make(this).cssText = v; } });
+}
+
 // ------------------------------------------------------------------ markup
+/** What dom.js wrote for an element, kept on it until something in it changes: [markup, ids of the watched in it]. */
+export const WRITTEN = Symbol('written');
+export function touch(node) {
+  for (let p = node; p; p = p.parentNode || p.host) if (p[WRITTEN]) p[WRITTEN] = null;
+}
 export const escapeText = s => {
   if (s.indexOf('&') >= 0) s = s.replaceAll('&', '&amp;');
   return s.indexOf('<') >= 0 ? s.replaceAll('<', '&lt;') : s;

@@ -101,6 +101,8 @@ class Engine:
 
     def __init__(self, url, html, size=(640, 422), ads=False, dark=False):
         self.url, self.origin = url, origin(url)
+        self.behind = False             # did it take long to read the last one?
+        self.newest = None              # the page as its scripts wrote it last
         self.events = queue.Queue()     # for the main loop: (type, message)
         self.alive = True
         self.started = time.time()
@@ -266,14 +268,19 @@ class Engine:
         elif kind == "dom":
             # Parsed here, off the main thread; only the newest one gets drawn.
             began = time.time()
-            page = Page(str(m.get("base") or self.url), "", js=True, embedded=self.embedded)
-            page.feed(str(m["html"])[:net.MAX_PAGE * 2])
-            page.close()
+            url, source = str(m.get("base") or self.url), str(m["html"])[:net.MAX_PAGE * 2]
+            page = Page.follow(self.newest, url, source) if self.newest and not self.embedded else None
+            if not page:
+                page = Page(url, "", js=True, embedded=self.embedded)
+                page.feed(source)
+                page.close()
+            self.newest = page
             page.title = str(m.get("title") or "")[:300]
             page.serial = int(m.get("n") or 0)
             self.events.put(("dom", page))
             took = time.time() - began
-            if took > 0.03:                     # the page's scripts should not be faster than we are
+            if took > 0.03 or self.behind:      # the page's scripts should not be faster than we are
+                self.behind = took > 0.03
                 self.post({"t": "took", "ms": int(took * 1000)})
         elif kind == "cookie":
             net.set_page_cookie(self.url, str(m["v"]))

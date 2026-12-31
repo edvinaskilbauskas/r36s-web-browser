@@ -78,6 +78,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_frames.py` | embedded pages shown in place: which ones, that nothing in them gets out of its box, their styles and forms |
 | `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |
 | `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop, the top of a long page first |
+| `test_follow.py` | the list of links and fields after a script's change: reading on from the middle must give what reading everything gives |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
 | `test_install.sh` | the installers, against a made-up card |
 

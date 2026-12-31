@@ -448,6 +448,29 @@ def main():
     one.wait(lambda: " end" in one.text(), 15)
     one.eng.stop()
     check("newer parts of the language and the page", "wrong:  end" in " ".join(one.text().split(" ")) or "wrong: end" in one.text(), one.text())
+    # A change is told by what is written again; what stayed is kept from the last time.
+    one = Tab(here + "/", """<div id=box>""" + "<p class=c>some words</p>" * 30 + """<b id=a style="color:red">x</b></div><p id=p></p><script>(async () => {
+        const tick = ms => new Promise(ok => setTimeout(ok, ms)), r = {}, s = a.style; await tick(300);
+        s.color = 'blue'; r.set = a.getAttribute('style'); await tick(300);
+        s.setProperty('background', 'url("a;b.png")', 'important'); r.odd = s.background + s.getPropertyPriority('background') + s.length;
+        s.marginTop = '3px'; r.dash = s.getPropertyValue('margin-top'); s.marginTop = ''; r.gone = s.marginTop === '' && s.length === 2; s.removeProperty('background');
+        r.known = 'color' in s && !('nonsense' in s); a.setAttribute('style', 'width:5px'); r.back = s.width + s.color; s.cssText = 'color: green'; r.text = a.getAttribute('style');
+        await tick(300); box.children[3].firstChild.data = 'deep change'; await tick(300); box.children[4].className = 'other';
+        p.textContent = JSON.stringify(r) + ' end'; })().catch(e => { p.textContent = 'broken ' + e + ' end'; })</script>""")
+    changes = []
+    end = time.time() + 15
+    while time.time() < end and " end" not in one.text():
+        one.pump()
+        if one.page.html not in changes[-1:]:
+            changes.append(one.page.html)
+        time.sleep(0.01)
+    one.settle(0.2)
+    one.eng.stop()
+    last = one.page.html
+    check("a style that changes is shown", any("blue" in h and "x</b>" in h for h in changes) and "color: green" in last, last[-300:])
+    check("and so is a change deep inside", last.count("deep change") >= 1 and 'class="other"' in last and last.count("some words") == 29, last[:300])
+    check("the style of an element", all(w in one.text().replace(" ", "") for w in ('"set":"color:blue', 'a;b.png', 'important2"', '"dash":"3px"', '"gone":true',
+          '"known":true', '"back":"5px"', '"text":"color:green')), one.text()[-420:])
     stuck = engine.Engine(here + "/", "<script>for(;;);</script>")
     time.sleep(0.5)
     stuck.stop()

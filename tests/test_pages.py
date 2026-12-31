@@ -169,6 +169,53 @@ def reading(app, base, how):
     check(how + "says when there is no article", app.questions[-1][0] == "Reading view" and app.view.url.endswith("/login"), app.questions[-1])
 
 
+def link_menu(app, base, how):
+    """X: what can be done with a link."""
+    kept = app.data["bookmarks"], app.data["pinned"], list(app.others), app.history
+    app.data["bookmarks"], app.data["pinned"] = [["First", base + "/login"]], []
+    said = lambda: [w for t, o in app.questions[-1:] for w in o]
+
+    def press(url, *answers):
+        app.pointed = 0
+        app.view.focus = next(i for i, (t, _) in enumerate(app.layout.targets) if getattr(t, "url", None) == url)
+        app.answers += answers
+        app.handle("x")
+        settle(app)
+
+    app.go(base + "/words")
+    settle(app)
+    story = next(t.url for t, _ in app.layout.targets if getattr(t, "url", "").endswith("/story"))
+    press(story, "Bookmark the link")
+    name = app.data["bookmarks"][-1][0]
+    check(how + "X: a link is bookmarked under its words", app.data["bookmarks"][-1][1] == story and len(app.data["bookmarks"]) == 2 and
+          name in " ".join(str(i[1]) for i in app.view.page.items if i[0] == "word"), app.data["bookmarks"])
+    press(story, "Open the link in a new page")
+    check(how + "X: a link opens in a new page", app.view.url == story and len(app.others) == len(kept[2]) + 1, app.view.url)
+    app.handle("b")
+    settle(app)
+    app.go("about:home")
+    settle(app)
+    press(story, "Rename the bookmark", "  My   story ")
+    check(how + "X: a bookmark gets another name", app.data["bookmarks"][-1] == ["My story", story] and app.view.url == "about:home" and
+          "My story" in app.view.page.html, app.data["bookmarks"])
+    press(story, "Move the bookmark")
+    check(how + "X: a bookmark moves to the front", [b[0] for b in app.data["bookmarks"]] == ["My story", "First"], app.data["bookmarks"])
+    press(story, "Remove the bookmark")
+    check(how + "X: the first one needs no moving", not any(w.startswith("Move") for w in said()), said())
+    check(how + "X: a bookmark is removed, and only that one", [b[0] for b in app.data["bookmarks"]] == ["First"] and
+          not any(getattr(t, "url", "") == story and "My story" in app.view.page.html for t, _ in app.layout.targets), app.data["bookmarks"])
+    app.view.focus = None
+    app.answers.append("Zoom")
+    app.answers.append("100%")
+    app.handle("x")
+    check(how + "X: the whole menu where there is no link", any("Settings" in o for _, o in app.questions[-2:]), app.questions[-2:])
+    del app.answers[:]
+    app.set_zoom(browser.DEFAULTS["zoom"])
+    settle(app, lambda: not app.zoom_at)
+    app.data["bookmarks"], app.data["pinned"] = kept[:2]
+    app.others[:], app.history = kept[2], []
+
+
 def several(app, base, how):
     app.go(base + "/words")
     settle(app)
@@ -804,6 +851,7 @@ def main():
         frames(app, base, how)
         finding(app, base, how)
         reading(app, base, how)
+        link_menu(app, base, how)
         several(app, base, how)
         if styled:
             top_first(app, base)

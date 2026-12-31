@@ -119,7 +119,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Right stick click | top or end of the page |
 | B | back, cancel; on the start page: close the browser |
 | Y | type an address or search words |
-| X | next link |
+| X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove |
 | Select | skip past the site's menus |
 | Start | menu: bookmarks, find on this page, reading view, open pages, send from phone, history, downloads, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |

@@ -210,6 +210,30 @@ def film_in(page, source):
     return found[0] if found else None
 
 
+def shared(a, b):
+    """How many characters the two begin with in common."""
+    low, high = 0, min(len(a), len(b))
+    while low < high:
+        mid = (low + high + 1) // 2
+        if a[low:mid] == b[low:mid]:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def shared_end(a, b, start):
+    """And how many they end with, not counting the first `start`."""
+    low, high, x, y = 0, min(len(a), len(b)) - start, len(a), len(b)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if a[x - mid:x - low] == b[y - mid:y - low]:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def plain(text):
     return text.replace("&lt;", "<").replace("&quot;", '"').replace("&amp;", "&") if "&" in text else text
 
@@ -277,6 +301,7 @@ class Page(HTMLParser):
         self._button = None
         self._in_title = False
         self._cells = 0
+        self._rests = []        # places where the parser was between things, for follow()
         if source:
             self.feed(source)
             self.close()
@@ -326,20 +351,156 @@ class Page(HTMLParser):
         if done < len(data):
             tokens.append((done, data[done:], None, None))
         start, end, words = self.handle_starttag, self.handle_endtag, self.handle_data
-        for self._at, text, tag, attrs in tokens:
-            if text is not None:
-                if not self._skip:
-                    words(plain(text))
-            elif attrs is None:
-                end(tag)
-            elif self._skip and tag != self._skip[0]:
-                pass
-            elif attrs:
-                start(tag, attributes(attrs) if len(attrs) < 1000 else attributes.__wrapped__(attrs))      # no long data: pictures in memory
-            else:
-                start(tag, ())
+        for n in range(0, len(tokens), 50):
+            if tokens[n][1] is None:
+                self._rest(tokens[n][0])
+            for self._at, text, tag, attrs in tokens[n:n + 50]:         # as in _take()
+                if text is not None:
+                    if not self._skip:
+                        words(plain(text))
+                elif attrs is None:
+                    end(tag)
+                elif self._skip and tag != self._skip[0]:
+                    pass
+                elif attrs:
+                    start(tag, attributes(attrs) if len(attrs) < 1000 else attributes.__wrapped__(attrs))      # no long data: pictures in memory
+                else:
+                    start(tag, ())
         self._at = None
         return True
+
+    def _take(self, at, text, tag, attrs):
+        """One tag or text of what dom.js wrote."""
+        self._at = at
+        if text is not None:
+            if not self._skip:
+                self.handle_data(plain(text))
+        elif attrs is None:
+            self.handle_endtag(tag)
+        elif self._skip and tag != self._skip[0]:
+            pass
+        elif attrs:
+            self.handle_starttag(tag, attributes(attrs) if len(attrs) < 1000 else attributes.__wrapped__(attrs))      # no long data: pictures in memory
+        else:
+            self.handle_starttag(tag, ())
+
+    # -- the same page once more, a little changed
+    def _state(self):
+        """All that what follows depends on, to compare; or None while something is open that is hard to compare."""
+        if self._skip or self._frame or self._taps or self._select or self._option or self._textarea or self._button or self._in_title or self._form \
+                or self._style.link or any(style.link for _, style in self._styles):
+            return None
+        last = self.items[-1] if self.items else None
+        return (self._style.key(), tuple([(tag, style.key()) for tag, style in self._styles]), self._space, self._pre, tuple([tuple(x) for x in self._lists]),
+                self._cells, self.base, self.title, self.refresh, last is not None and last is self._mark,
+                last and (last[0], last[1] if last[0] == "gap" else last[0] == "word" and last[2].link is not None))
+
+    def _rest(self, at):
+        state = self._state()
+        if state:
+            self._rests.append((at, len(self.items), len(self.targets), len(self._marks), self.items[-1] if self.items else None, state,
+                                self._style, list(self._styles)))
+
+    @classmethod
+    def follow(cls, old, url, source):
+        """Page(url, source, js=True) for a source that is mostly that of `old`: only what changed is looked at. None if it cannot be done."""
+        was = old.html
+        if not old._rests or old.embedded or old.shown or old.url != url or "<video" in source or "<VIDEO" in source or not source.startswith(DOCTYPE):
+            return None
+        same = shared(was, source)
+        tail = shared_end(was, source, same)
+        begin = next((r for r in reversed(old._rests) if r[0] < same), None)
+        if not begin:
+            return None
+        moved, ends = len(source) - len(was), len(was) - tail
+        after = [r for r in old._rests if r[0] >= max(ends, begin[0] + 1)]
+        self = cls(url, js=True)
+        self.html = source
+        at, items, targets, marks, last, state, self._style, styles = begin
+        self._styles, self._space, self._pre, self._lists = list(styles), state[2], state[3], [list(x) for x in state[4]]
+        self._cells, self.base, self.title, self.refresh = state[5:9]
+        self.items, self.targets, self._marks = old.items[:items], old.targets[:targets], old._marks[:marks]
+        if last and last[0] == "gap":
+            self.items[-1] = last               # it may have grown later
+        self._mark = self.items[-1] if state[9] else None
+        self._rests = [r for r in old._rests if r[0] <= at]
+        self.drawn = "data-drawn" in source
+
+        done, sheet, count, meets = at, 0, 0, {r[0] + moved: r for r in after}
+        met = None
+        for m in TAG.finditer(source, at):
+            here = m.start()
+            if here < sheet:                    # inside <style>
+                continue
+            if here > done:
+                if source.find("<", done, here) >= 0:
+                    return None
+                self._take(done, source[done:here], None, None)
+            if here in meets:
+                met = meets[here]
+                if self._state() == met[5]:
+                    break
+                met = None
+            count += 1
+            if count % 50 == 0:
+                self._rest(here)
+            end, tag, attrs = m.groups()
+            done = m.end()
+            if end:
+                self._take(here, None, end.lower(), None)
+            elif tag == "style":
+                sheet = done = source.find("</style>", done) + 8
+                if done < 8:
+                    return None
+            else:
+                self._take(here, None, tag.lower(), attrs)
+        else:
+            if source.find("<", done) >= 0:
+                return None
+            if done < len(source):
+                self._take(done, source[done:], None, None)
+        self._at = None
+        kept = [(0, targets)]
+        if met:
+            at, items, targets, marks = met[:4]
+            more, put, new = len(self.items) - items, len(self.targets) - targets, len(self._marks) - marks
+            rest = old._marks[marks:]
+            if (put or moved) and any(isinstance(m[1], tuple) for m in rest):      # an embedded page
+                return None
+            if put:
+                rest = [(p, tag, ' data-t="%d"' % (int(extra[9:-1]) + put) if extra.startswith(' data-t="') else extra) for p, tag, extra in rest]
+            if moved:
+                rest = [(p + moved, tag, extra) for p, tag, extra in rest]
+            self._marks += rest
+            if items and self.items[-1][0] == "gap":
+                self.items[-1] = old.items[items - 1]
+            self.items += old.items[items:]
+            kept.append((len(self.targets), len(self.targets) + len(old.targets) - targets))
+            self.targets += old.targets[targets:]
+            self._rests += [(r[0] + moved, r[1] + more, r[2] + put, r[3] + new) + r[4:] for r in old._rests if r[0] >= at]
+        self._fresh_fields(kept)
+        return self
+
+    def _fresh_fields(self, kept):
+        """Fields that come from an older page go back to what the source says: what was typed is not part of it."""
+        new, forms = {}, {}
+        for first, end in kept:
+            for n in range(first, end):
+                f = self.targets[n]
+                if not isinstance(f, Field):
+                    continue
+                if id(f.form) not in forms:
+                    form = forms[id(f.form)] = Form(f.form.action, f.form.method)
+                    for g in f.form.fields:
+                        copy = new[id(g)] = Field(form, g.kind, g.name, g.default)
+                        copy.jsid, copy.submit_value, copy.disabled, copy.hint, copy.options = g.jsid, g.submit_value, g.disabled, g.hint, g.options
+                        if g.kind in ("checkbox", "radio", "submit", "button", "image"):
+                            copy.value = g.value
+                            copy.checked = copy.was_checked = g.was_checked
+                        form.fields.append(copy)
+                self.targets[n] = new[id(f)]
+        if new:
+            self.items = [("field", new[id(i[1])]) if i[0] == "field" and id(i[1]) in new else i for i in self.items]
 
     def feed_usual(self, data):
         """Does what HTMLParser would. False if there is something in it that better goes that way."""

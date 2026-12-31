@@ -188,6 +188,7 @@ const PROPERTIES = new Set(('all accent-color align-content align-items align-se
   'transform-origin transition translate unicode-bidi user-select vertical-align visibility white-space widows width will-change word-break word-spacing word-wrap z-index line-clamp text-fill-color box-orient background-clip').split(' '));
 const FAMILY = /^(background|border|flex|font|grid|inset|list-style|margin|mask|outline|overflow|padding|scroll-margin|scroll-padding|text-decoration|text-emphasis|transition|column-rule)-[a-z-]+$/;
 const ODD = /\b(anchor|anchor-size|if|sibling-index|sibling-count|shape|paint|element|cross-fade)\(|\b(masonry|grid-lanes|squircle)\b/;
+export const knownProperty = name => name.startsWith('--') || PROPERTIES.has(name.replace(/^-(webkit|moz)-/, '')) || FAMILY.test(name);
 function property(name, value) {
   name = String(name).trim().toLowerCase(); value = String(value).trim();
   if (!value || /[;{}]/.test(value)) return false;

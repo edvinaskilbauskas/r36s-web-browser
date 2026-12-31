@@ -267,6 +267,17 @@ class Browser:
                 high = mid - 1
         return text[:low] + "..."
 
+    def broken(self, url, px, width):
+        """An address over as many lines as it needs, at most 5."""
+        lines = []
+        while url and len(lines) < 4:
+            line = self.fit(url, px, width)
+            if line != url:
+                line = line[:-3]                # without its dots
+            lines.append(line)
+            url = url[len(line):]
+        return "\n".join(lines + ([self.fit(url, px, width)] if url else []))
+
     def wrap(self, text, px, width):
         lines = []
         for para in text.split("\n"):
@@ -1902,7 +1913,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif focus is not None and isinstance(focus, Link):
             s.text(10, s.h - BOTTOM + 5, self.fit(focus.url or "Press A", 13, room - 20), 13, BAR_DIM)
         else:
-            self.hints("A open   B back   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
+            self.hints("A open   B back   X link   Y address   L2/R2 zoom   Start menu", 8, s.h - BOTTOM + 4, s.w)
 
     # ------------------------------------------------------------ the bar at the top
     def tools(self):
@@ -2691,10 +2702,66 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
              ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
              ("Reading", "book-open"), ("Send", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"),
              ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
-             ("Exit", "right-from-bracket"))
+             ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Rename", "pen"), ("Move", "arrow-left"))
 
     def sign(self, words):
         return next((sign for start, sign in self.SIGNS if words.startswith(start)), "")
+
+    def chosen_link(self):
+        """The link that is chosen now, if it leads to a website."""
+        chosen = self.layout.targets[self.view.focus][0] if self.view.focus is not None else None
+        return chosen if isinstance(chosen, Link) and chosen.url and chosen.url.startswith("http") else None
+
+    def open_link_beside(self, link):
+        self.open_beside(lambda: self.go(link.url, referer=self.view.url, hint=link.download, replace=True))
+
+    def words_of(self, link):
+        """What a link says, or its address."""
+        said = "".join((" " if i[3] else "") + i[1] for i in self.view.page.items if i[0] == "word" and i[2].link is link)
+        return " ".join(said.split())[:120] or history.host(link.url)
+
+    def link_menu(self):
+        """What can be done with the chosen link, like the right button of a mouse."""
+        link = self.chosen_link()
+        if not link:
+            self.main_menu()
+            return
+        url, marks, name = link.url, self.data["bookmarks"], self.words_of(link)
+        at = next((n for n, b in enumerate(marks) if b[1] == url), None)
+        pinned = any(p[1] == url for p in self.data["pinned"])
+        if at is not None:
+            name = marks[at][0]
+
+        def keep(what, new, words):
+            self.data[what] = new
+            self.save_data()
+            self.toast = (words, time.time() + 2.5)
+            if self.view.url == "about:home":       # it shows them
+                place = self.view.scroll
+                self.go("about:home", replace=True)
+                self.scroll_to(place)
+
+        def rename():
+            new = " ".join((self.keyboard("Name of the bookmark", name, whole=True) or "").split())
+            if new:
+                keep("bookmarks", marks[:at] + [[new, url]] + marks[at + 1:], "Renamed")
+
+        options = [("Open", self.activate)]
+        if not link.video:
+            options.append(("Open the link in a new page", lambda: self.open_link_beside(link)))
+        if at is None:
+            options.append(("Bookmark the link", lambda: keep("bookmarks", marks + [[name, url]], "Bookmarked")))
+        else:
+            options.append(("Rename the bookmark", rename))
+            if at:
+                options.append(("Move the bookmark to the front", lambda: keep("bookmarks", [marks[at]] + marks[:at] + marks[at + 1:], "Moved")))
+            options.append(("Remove the bookmark", lambda: keep("bookmarks", marks[:at] + marks[at + 1:], "Bookmark removed")))
+        if pinned:
+            options.append(("Unpin from the start page", lambda: keep("pinned", [p for p in self.data["pinned"] if p[1] != url], "Unpinned")))
+        pick = self.menu(self.fit(name, 18, min(self.scr.w - 24, 600) - 60), [o[0] for o in options], self.broken(url, 16, min(self.scr.w - 24, 600) - 28),
+                         signs=[self.sign(o[0]) for o in options])
+        if pick is not None:
+            options[pick][1]()
 
     def main_menu(self):
         view = self.view
@@ -2707,10 +2774,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
             options.append(("Unpin from the start page" if any(p[1] == view.url for p in self.data["pinned"])
                             else "Pin to the start page", self.toggle_pin))
-        focus = self.layout.targets[view.focus][0] if view.focus is not None else None
-        if isinstance(focus, Link) and focus.url and not focus.video and focus.url.startswith("http"):
-            options.append(("Open the link in a new page", lambda: self.open_beside(
-                lambda: self.go(focus.url, referer=view.url, hint=focus.download, replace=True))))
+        link = self.chosen_link()
+        if link and not link.video:
+            options.append(("Open the link in a new page", lambda: self.open_link_beside(link)))
         options.append(("Open pages: %d" % (len(self.others) + 1), self.open_pages))
         if web and not getattr(view, "raw", None):
             options.append(("Find on this page", self.find_words))
@@ -2882,7 +2948,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                      "Left stick: mouse pointer, also for the bar at the top and in menus\nPush it against the edge, or use the right stick: scroll\n"
                      "D-pad: jump between links, and up to the bar\n\x01A or left stick click: open     \x01B back\n"
                      "\x01L1 \x01R1 page up / down     \x01L2 \x01R2 zoom out / in\n"
-                     "Right stick click: top or end of the page\n\x01X next link     \x01Y address or search\n"
+                     "Right stick click: top or end of the page\n\x01X menu of a link     \x01Y address or search\n"
                      "\x01Select skip past the site's menus     \x01Start menu\n\x01Start + \x01Select exit")
 
     # ------------------------------------------------------------ speed
@@ -3603,7 +3669,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     # ------------------------------------------------------------ main loop
     def handle(self, key):
-        if key in ("up", "down", "left", "right", "x", "select", "l1", "r1", "r3") or self.finding:
+        if key in ("up", "down", "left", "right", "select", "l1", "r1", "r3") or self.finding:
             self.flow = 0.0
             self.smoothly(lambda: self.act(key))
         else:
@@ -3651,8 +3717,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif key == "y":
             self.address()
         elif key == "x":
-            self.pointed = 0
-            self.move("right")
+            if self.pointed:
+                self.pointed = time.time()
+                self.settle_aim()
+            self.link_menu()
         elif key == "start":
             self.main_menu()
         elif key == "select":

@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.25.0
+
+- Pages that their scripts keep changing react much faster: a small change on a large page took the script's side and the browser's side
+  about 65 ms, and now 9 (measured on a PC). Only what changed is written, read and laid in order again; the layout itself takes as long as before
+- X opens a menu for the link under the pointer, like the right button of a mouse: its whole address, open it in a new page, bookmark it. For a
+  bookmark on the start page also rename, move to the front and remove. Where there is no link, X opens the menu. It was "next link" before
+- Fixed: when a script changed the style of an element that already had one of its own, the screen often did not show it
+
 ## 0.24.0
 
 - The D-pad reaches the bar at the top: up from the topmost link leads to the address field, left and right to the other buttons, A presses

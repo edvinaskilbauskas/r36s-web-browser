@@ -13,11 +13,11 @@ import 'core-js/actual/atob';
 import 'core-js/actual/btoa';
 import { parseHTML } from 'linkedom';
 import { NEXT, VALUE } from 'linkedom-symbols';
-import { speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
+import { WRITTEN, touch, speedUpStyles, speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
 import { addCanvas, contextOf } from './canvas.js';
 import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
-import { addNewer } from './newer.js';
+import { addNewer, knownProperty } from './newer.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -462,7 +462,7 @@ let batch = 0;
 function place(node) {
   if (!node || !node.isConnected) return null;
   const id = idOf(node);
-  if (!watched.has(id) && watched.size < MOST_WATCHED) { watched.add(id); dirty = true; }
+  if (!watched.has(id) && watched.size < MOST_WATCHED) { watched.add(id); touch(node); dirty = true; }
   return places.get(id) || null;
 }
 /** For getComputedStyle: the styles are pagehost's business, so this is what can be told from here. */
@@ -765,13 +765,13 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
     return ev.defaultPrevented ? false : result;
   });
   for (const t of 'click dblclick mousedown mouseup mouseover mouseout mouseenter mouseleave mousemove pointerdown pointerup touchstart touchend keydown keyup keypress input change submit reset focus blur load error scroll wheel toggle beforetoggle command cancel close animationend transitionend readystatechange'.split(' '))
-    define(N, 'on' + t, { get() { return handlers.get(this)?.set.get(t) ?? null; }, set(f) { bindHandler(this, t).set.set(t, typeof f === 'function' ? f : null); if (t === 'click' && f) { clickable.add(this); dirty = true; } } });
+    define(N, 'on' + t, { get() { return handlers.get(this)?.set.get(t) ?? null; }, set(f) { bindHandler(this, t).set.set(t, typeof f === 'function' ? f : null); if (t === 'click' && f) { clickable.add(this); if (this.nodeType === 1) touch(this); dirty = true; } } });
 
   // Elements that listen for clicks can be focused with the d-pad.
   const add = ET.addEventListener;
   method(ET, 'addEventListener', function (type, f, o) {
     if (!f || !until(o, () => this.removeEventListener(type, f, o))) return;
-    if (type === 'click' && this.nodeType === 1 && !/^(html|body|main)$/.test(this.localName)) { clickable.add(this); dirty = true; }
+    if (type === 'click' && this.nodeType === 1 && !/^(html|body|main)$/.test(this.localName) && !clickable.has(this)) { clickable.add(this); touch(this); dirty = true; }
     return add.call(this, type, f, o);
   });
 
@@ -933,7 +933,7 @@ class Sheet {
   /** The styles in force; own is the text of the <style> element, if it has one. */
   css(own = this.#text) { return this.disabled ? '' : (this.#cut ? '' : own + '\n') + (this.#added.size || this.#cut ? this.#rules.filter(r => this.#cut || this.#added.has(r)).map(r => r.cssText).join('\n') : ''); }
 }
-const sheetOf = n => { let s = sheets.get(n); if (!s) { sheets.set(n, s = new Sheet()); s.ownerNode = n; } return s; };
+const sheetOf = n => { let s = sheets.get(n); if (!s) { sheets.set(n, s = new Sheet()); s.ownerNode = n; touch(n); } return s; };
 
 /** The styles of a web component hold inside it only: its element gets their numbers, and they are nested in a rule for those. */
 const scopes = new Map();
@@ -961,16 +961,22 @@ function painted(el) {
 }
 
 function serialize() {
-  const out = [], seen = new Set(), written = new Set(); let size = 0;
+  const out = [], seen = new Set(), written = new Set(), inOrder = []; let size = 0;
+  let stored = 0;       // how much markup is kept inside the current element, at all levels
+  let odd = 0;          // counts what does not only depend on the document: around that nothing is kept
   const style = (css, media) => { css = css.replace(/<\/style/gi, ''); size += css.length; out.push(`<style${media ? ` media="${escapeAttribute(media)}"` : ''}>`, css, '</style>'); };
   const walk = (node, depth) => {
-    if (size > 4e6 || depth > 400) return;
+    if (size > 4e6 || depth > 400) { odd++; return; }
     const type = node.nodeType, inside = c => walk(c, depth + 1);
     if (type === 3) { const s = escapeText(node.data ?? node.textContent); size += s.length; out.push(s); return; }
     if (type === 11) { eachChild(node, inside); return; }
     if (type !== 1) return;
     const name = node.localName;
     if (!goodName(name)) return;
+    const kept = node[WRITTEN];
+    if (kept) { out.push(kept[0]); size += kept[0].length; stored += kept[2]; for (const id of kept[1]) { seen.add(id); inOrder.push(id); } return; }
+    const from = out.length, before = size, already = odd, ids0 = inOrder.length, outside = stored;
+    if (name === 'canvas' || name === 'slot' || node.shadowRoot || name === 'video' && !node.hasAttribute('src') || name === 'style' && sheets.has(node)) odd++;
     if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(sheets.has(node) ? sheets.get(node).css(node.textContent) : node.textContent, node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
     if (name === 'dialog' && !node.hasAttribute('open') || node.hasAttribute('popover') && !node.hasAttribute('data-popover-open')) return;
@@ -993,7 +999,7 @@ function serialize() {
     if (own.length) s += ` data-scope="${own.map(x => x[0]).join(' ')}"`;
     const control = CONTROL.has(name);
     const id = watched.size && ids.get(node);
-    if (id && watched.has(id)) { seen.add(id); s += ` data-jsn="${id}"`; }
+    if (id && watched.has(id)) { seen.add(id); inOrder.push(id); s += ` data-jsn="${id}"`; }
     // Containers that listen on behalf of what is inside them are not targets.
     if (control || (listens || clickable.has(node)) &&
         !node.querySelector('a[href],button,input,select,textarea,[onclick]') && node.textContent.length < 300)
@@ -1010,6 +1016,10 @@ function serialize() {
       for (const c of kids.length ? kids : node.childNodes) walk(c, depth + 1);
     } else eachChild(node, inside);
     out.push(`</${name}>`);
+    if (odd === already && size - before > 60 && size - before < 12000 && stored - outside < 3 * (size - before)) {      // not the same text at every level
+      const all = out.splice(from).join('');
+      out.push(all); stored += all.length; node[WRITTEN] = [all, inOrder.slice(ids0), stored - outside];
+    }
   };
   // Style sheets anywhere in the document count, wherever they are.
   const adopted = [...document.adoptedStyleSheets || []].map(x => x.css ? x.css() : '').join('\n');
@@ -1147,6 +1157,7 @@ function install(o) {
   };
   patchDom(Math.min(640, o.width || 640));
   speedUpDom(window, document, host.scan);
+  speedUpStyles(window, document, knownProperty);
   addModern(G, window, document, { parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
   G.CSSStyleSheet = Sheet;
   addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
