@@ -299,6 +299,14 @@ def main():
     check("modern JavaScript", "failed: []" in late.text(), late.text())
     late.eng.stop()
 
+    one = Tab(here + "/", """<p id=o></p><iframe id=f></iframe><script>
+        const r = [], N = Node.prototype, d = document.createElement('div'), x = document.createTextNode('x'), y = document.createElement('i');
+        N.appendChild.call(d, x); N.insertBefore.call(d, y, x); r.push(d.innerHTML === '<i></i>x'); N.removeChild.call(d, y); r.push(d.innerHTML === 'x');
+        const l = f.contentWindow.location; r.push(l !== location); l.replace('/inside'); r.push(f.src.endsWith('/inside') && location.pathname === '/');
+        o.textContent = 'got ' + r</script>""")
+    check("nodes placed as Svelte does, and the address of a frame", "got true,true,true,true" in one.text() and not any(k == "nav" for k, m in one.other), (one.text(), one.other))
+    one.eng.stop()
+
     more = Tab(here + "/", NEWER)
     more.wait(lambda: "failed" in more.text() or "threw" in more.text())
     check("newer JavaScript", "failed: []" in more.text(), more.text()[:1500])

@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.30.0
+
+- Pages move: parts that fade or slide in once do so, and so does what a click, the pointer or a script changes. Larger things may keep moving too.
+  "Moving pictures" in the settings switches all of it off
+- Larger sticky sections stay on the screen, such as a picture beside its text or cards that cover each other. A menu beside the text
+  that is longer than the screen stays with its end in sight
+- Icons and drawings (SVG) look as they should: icons from a shared file, styles, masks, patterns and cut-outs
+- Closer to other browsers in many places: letter and word spacing, gaps between blocks, rows and grids, scroll boxes, and pictures whose
+  address comes from a variable
+- Fixed: websites made with Svelte stayed empty, and a hidden frame could take the whole page to another address (react.dev)
+
 ## 0.29.0
 
 - Free games: a new page, on the start page and in the menu, with 52 homebrew games for Game Boy, Game Boy Advance and NES. A puts one into

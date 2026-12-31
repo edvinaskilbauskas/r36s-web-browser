@@ -182,8 +182,10 @@ browser on a small console, so some things are out of reach:
 - **No** big web apps such as Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
   often asks for such a check before it shows results; the browser then searches with another engine, if you like without asking each time
-- GIF pictures move, and so do small things that keep turning, blinking or bouncing. Other animations show how they end.
-  Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Small headers, bars at the bottom and menus beside the text stay on the screen; larger parts that would stick to it scroll along
+- GIF pictures move, and so do things that keep turning, blinking or bouncing, or that fade or slide in once. Very large ones, and animations
+  of anything but place, turn, size and opacity, show how they end.
+  Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Headers, bars at the bottom, menus beside the text and larger sticky sections stay on the screen,
+  unless they would hide most of it
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.
 The settings can allow them, but ads themselves are never shown, so a site that insists on

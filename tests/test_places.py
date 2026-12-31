@@ -238,8 +238,8 @@ def main():
     check("but still not everything", int(app.view.page.title) <= int(few) + 12, app.view.page.title)
 
     app.go(here + "/bar")
-    spin(lambda: len(app.layout.bars) == 2 and app.painter.complete(0))
-    check("headers that stay, nothing tall", [int(b[0].h) for b in app.layout.bars] == [50, 30] and app.stuck() == [], app.stuck())
+    spin(lambda: len(app.layout.bars) == 3 and app.painter.complete(0))
+    check("headers that stay, and a tall part", sorted(int(b[0].h) for b in app.layout.bars) == [30, 50, 300] and app.covered() == 0, app.layout.bars)
 
     def colors(*heights):
         spin(lambda: app.painter.complete(app.view.scroll) and not app.loading(), 3)

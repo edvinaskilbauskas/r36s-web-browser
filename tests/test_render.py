@@ -237,16 +237,45 @@ MODERN = {
     'imgset type': '#t{background:image-set("a.avif" type("image/avif"),linear-gradient(green,green) 1x)}',
     'screen': 'body{background:green}#t{background:black;mix-blend-mode:screen}',
     'difference': 'body{background:green}#t{background:black;mix-blend-mode:difference}',
+    '@media calc': '#t{background:red}@media (min-width:calc(100px + 200px)){#t{background:green}}',
+    '@media calc no': '#t{background:green}@media (max-width:calc(100px + 20px)){#t{background:red}}',
     'clip path hole': 'body{background:green}#t{background:red;clip-path:path(evenodd,"M0 0H100V40H0ZM5 5H60V35H5Z")}',
+}
+
+SPRITE = """<svg xmlns="http://www.w3.org/2000/svg"><symbol id="box" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol></svg>"""
+FILES["/sprite.svg"] = ("image/svg+xml", SPRITE.encode())
+FILES["/deep/v.css"] = ("text/css", b":root{--pic:url(dot.png)}")
+FILES["/deep/dot.png"] = ("image/png", png(8, 8, (0, 128, 0)))
+# Each page is green at (20, 20) of a white page without margins, and red where something is not in its place.
+GREEN = {
+    "svg use": "<svg style='display:none'><symbol id=a viewBox='0 0 9 9'><rect width=9 height=9 /></symbol></svg><svg width=40 height=40 style='fill:green'><use href=#a /></svg>",
+    "svg use elsewhere": "<svg width=40 height=40 fill=green><use href='sprite.svg#box' /></svg>",
+    "svg style": "<svg width=40 height=40><style>.x{fill:green}</style><rect class=x width=40 height=40 /></svg>",
+    "svg page style": "<style>.p path{fill:green}</style><svg class=p width=40 height=40><path d='M0 0H40V40H0Z'/></svg>",
+    "svg currentColor": "<svg width=40 height=40 style='color:green;stroke:currentColor;stroke-width:40'><path d='M0 20H40'/></svg>",
+    "svg mask": "<svg width=40 height=40><mask id=m><rect width=40 height=30 fill=#fff /></mask><rect width=40 height=40 fill=green /><rect y=30 width=40 height=40 fill=red mask='url(#m)'/><rect y=15 width=40 height=9 fill=green mask='url(#m)'/></svg>",
+    "svg clip": "<svg width=40 height=40><clipPath id=k><rect width=10 height=40 /></clipPath><rect width=40 height=40 fill=green /><rect width=40 height=40 fill=red clip-path='url(#k)'/></svg>",
+    "svg size in em": "<svg style='font-size:20px' width=2em height=2em viewBox='0 0 9 9'><rect width=9 height=9 fill=green /></svg>",
+    "letter-spacing": "<div style='font:10px/40px monospace;letter-spacing:12px;float:left;overflow:hidden;background:green'>aa</div>",
+    "word-spacing": "<div style='font:10px/40px monospace;word-spacing:30px;float:left;background:green'>a a</div>",
+    "flow-root": "<div style='display:flow-root;background:green'><div style='float:left;height:40px'></div></div>",
+    "flow-root beside a float": "<div style='float:left;width:15px;height:40px;background:red'></div><div style='display:flow-root'><div style='margin-left:-0px;height:40px;background:green'></div></div>",
+    "margins of an empty block": "<div style='height:1px'></div><div style='margin:16px 0'></div><div style='margin:16px 0'></div><div style='height:9px;background:green'></div>",
+    "spaces are no item": "<div style='display:flex;white-space:pre;width:80px;justify-content:space-between'>   <b style='width:40px;height:40px;background:green'></b>   </div>",
+    "max-width in a row": "<div style='display:flex'><div><b style='display:block;width:300px;max-width:10px;height:40px'></b></div><b style='width:40px;height:40px;background:green'></b></div>",
+    "address in a variable": "<link rel=stylesheet href=deep/v.css><div style='background:var(--pic);height:40px'></div>",
+    "z-index calc": "<style>div{position:absolute;width:40px;height:40px}</style><div style='z-index:calc(1 + 2);background:green'></div><div style='z-index:2;background:red'></div>",
+    "order calc": "<div style='display:flex'><b style='width:40px;height:40px;background:red'></b><b style='order:calc(-1 * 1);width:40px;height:40px;background:green'></b></div>",
+    "main is a block": "<main style='height:40px;background:green'></main>",
 }
 
 
 class Shown:
     """A page, laid out at one screen pixel per CSS pixel, and its first strip."""
 
-    def __init__(self, url, html, zoom=16, height=480, dark=False):
+    def __init__(self, url, html, zoom=16, height=480, dark=False, motion=True):
         self.page = Page(url, html)
-        self.p = styled.Painter(url, Scr, 422, True, dark=dark)
+        self.p = styled.Painter(url, Scr, 422, True, motion, dark=dark)
         self.p.load(self.page, zoom, False)
         self.layout, end = None, time.time() + 15 * SLOW
         while time.time() < end and self.p.alive and not self.layout:
@@ -271,6 +300,52 @@ class Shown:
 
 def close(a, b, by=6):
     return all(abs(x - y) <= by for x, y in zip(a, b))
+
+
+def comes_in(here):
+    """What fades or slides in once, and what a changed class moves."""
+    page = """<style>body{margin:0}div{position:absolute;left:0;width:100px;height:40px;background:red}@keyframes in{from{transform:translateX(300px);opacity:0}}
+        #far{top:3000px;animation:in 9s both}#one{animation:in 1s linear both}#two{top:50px;transition:transform 1s linear}#two.on{transform:translateX(300px)}</style>
+        <div id=one></div><div id=two class="%s"></div><div id=far></div>"""
+
+    def film(p, seconds):
+        """Where the red parts were in each picture that came."""
+        seen, end = [], time.time() + seconds * SLOW
+        while time.time() < end:
+            p.newest()
+            try:
+                number, _, _, parts = p.fresh_frames.get(timeout=0.05)
+            except styled.queue.Empty:
+                continue
+            for x, y, w, h, pixels in parts:
+                row = [x + i for i in range(w) if pixels[(h // 2 * w + i) * 4 + 2] > 200 > 150 > pixels[(h // 2 * w + i) * 4]]
+                if row:
+                    seen.append((y, row[0]))
+        return seen
+    one = Shown(here, page % "", height=96)
+    first = one.at(50, 20)
+    seen = [x for y, x in film(one.p, 1.5) if y < 40]
+    check("a part slides in once", first == (255, 255, 255) and len(seen) > 4 and seen == sorted(seen, reverse=True) and seen[-1] < 60 < seen[0], (first, seen))
+    one.p.send(b"T", struct.pack("<iii", 0, 640, 96))
+    one.pixels = one.p.painted.get(timeout=15 * SLOW)[4]
+    check("and then belongs to the page", one.at(50, 20) == (255, 0, 0) and not film(one.p, 0.3), one.at(50, 20))
+    one.p.load(Page(here, page % "on"), 16, False)
+    film(one.p, 0.3)
+    one.p.send(b"T", struct.pack("<iii", 0, 640, 96))
+    seen = film(one.p, 1.5)
+    check("a changed class moves it there, and nothing else again", len(seen) > 4 and {y for y, x in seen} <= {48, 49, 50} and
+          seen == sorted(seen) and seen[0][1] < 200 < seen[-1][1], seen)
+    one.p.stop()
+    # Where it rests is itself a moved place, as with windows in the middle of the screen.
+    one = Shown(here, "<style>body{margin:0}div{width:100px;height:40px;background:red;transform:translateX(200px);animation:in .5s both}@keyframes in{from{opacity:0}}</style><div></div>", height=96)
+    seen = film(one.p, 1)
+    one.p.send(b"T", struct.pack("<iii", 0, 640, 96))
+    one.pixels = one.p.painted.get(timeout=15 * SLOW)[4]
+    check("a moved part that fades in stays there", seen and {x for y, x in seen} == {200} and one.at(250, 20) == (255, 0, 0) != one.at(50, 20), (seen, one.at(250, 20)))
+    one.p.stop()
+    one = Shown(here, page % "", height=96, motion=False)
+    check("or is there at once, if nothing may move", one.at(50, 20) == (255, 0, 0) and not film(one.p, 0.3), one.at(50, 20))
+    one.p.stop()
 
 
 def scopes(here):
@@ -483,6 +558,16 @@ def main():
         missing = [name for name, ok in zip(MODERN, pool.map(green, MODERN.values())) if not ok]
     check("modern CSS (%d rules)" % len(MODERN), not missing, missing)
 
+    def looks_green(name):
+        one = Shown(here, "<!DOCTYPE html><style>body{margin:0}</style>" + GREEN[name], height=96)
+        seen = one.at(20, 20)
+        one.p.stop()
+        return close(seen, (0, 128, 0), 3)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        missing = [name for name, ok in zip(GREEN, pool.map(looks_green, GREEN)) if not ok]
+    check("pictures and places (%d pages)" % len(GREEN), not missing, missing)
+    comes_in(here)
+
     # Places on a page with 100 x 40 boxes, and what color is there.
     page = """<style>body{margin:0;font:bold 40px/40px sans-serif}div{position:absolute;width:100px;height:40px;overflow:hidden}
         @keyframes in{from{opacity:0;transform:translateX(-90px)}to{opacity:1;transform:none}}@keyframes red{to{background:red}}
@@ -500,7 +585,7 @@ def main():
         <div style="top:100px;left:10px;width:40px;background:red;transform:rotate(90deg);transform-origin:0 100%"></div>
         <div style="top:200px;left:50px;width:40px;background:red;animation:turn 1s linear infinite"></div>
         <div style="top:200px;left:150px;width:40px;background:red;animation:turn 1s linear 2"></div>"""
-    one = Shown("http://127.0.0.1:1/", page)
+    one = Shown("http://127.0.0.1:1/", page, motion=False)
     white, red = (255, 255, 255), (255, 0, 0)
     letters = [one.at(x, 20) for x in range(100)]
     want = {"letters": any(r > 180 and b < 80 for r, g, b in letters[:30]) and any(b > 180 and r < 80 for r, g, b in letters[70:]) and one.at(50, 1) == white,
@@ -511,6 +596,8 @@ def main():
             "progress": one.at(310, 70) != one.at(390, 70), "canvas": close(one.at(420, 70), red) and one.at(480, 70) == white,
             "text in a drawing": any(close(one.at(x, 70), red) for x in range(500, 540)), "turned": close(one.at(30, 150), red) and one.at(30, 120) == white}
     check("newer CSS", all(want.values()), [k for k, v in want.items() if not v])
+    one.p.stop()
+    one = Shown("http://127.0.0.1:1/", page)
     check("what keeps turning is told", len(one.p.movers) == 1, one.p.movers)
     one.p.stop()
 
@@ -562,6 +649,13 @@ def main():
            "<div style='transform:rotate(45deg);width:1e7px;height:1e7px;background:red'>x</div><div style='transform:matrix(0,0,0,0,0,0)'>y</div>",
            "<div style='display:-webkit-box;-webkit-line-clamp:-5'>a<br>b</div><div style='-webkit-line-clamp:99999999999;display:-webkit-box'>a</div>",
            "<progress max=0 value=nan></progress><meter min=5 max=1 value=1e30></meter><input type=range min=9 max=9>", "<canvas data-drawn><canvas><svg></canvas>",
+           "<svg width=9 height=9><g id=a><use href=#b /></g><g id=b><use href=#a /><use href=#b /></g><use href='#a' /></svg>",
+           "<svg width=9 height=9><mask id=m mask='url(#m)'><rect mask='url(#m)' width=1e30 height=nan /></mask><rect width=9 height=9 mask='url(#m)' fill='url(#p)'/>"
+           "<pattern id=p width=1e-9 height=1e-9><rect fill='url(#p)' width=9 height=9 /></pattern></svg>",
+           "<svg width=1e9em height=-5vw viewBox='nan 0 1e-30 1e30'>" + "<g transform='scale(1e9)' opacity=.5>" * 2000 + "<path d='M0 0L1e30 nan'/></svg>",
+           "<svg width=9 height=9><style>" + "g " * 3000 + "{fill:red}*{}}{</style><g class=' ' style='fill:url('><circle r=1e30 stroke=red stroke-dasharray='1e-30 0'/></g></svg>",
+           "<p style='letter-spacing:1e30px;word-spacing:-1e30em'>a b c</p><div style='letter-spacing:nanpx;z-index:calc(1/0);order:calc(1e99)'>x</div>",
+           "<style>@keyframes a{from{opacity:0}}*{animation:a 1e30s 3;transition:all 1e30s,,x 5}#b{animation:a 1s 1e30;transition:opacity -5s}</style><i id=b>x</i>y",
            "<svg viewBox='0 0 9 9'><text>&#x110000;<tspan font-size=1e30>x</text></svg><svg width=9 height=9><text transform='matrix(1' x=1e30>y",
            "<div style='background:linear-gradient(red,blue);background-clip:text;width:1e6px;height:1e6px;color:transparent'>x", "<table>" * 100 + "x", "<svg width=9999999 height=9999999><rect width=1 height=1></svg>",
            "<div style='width:0;overflow-wrap:break-word'>a <span style='margin-left:5px'>"

@@ -1639,10 +1639,10 @@ index 410a3eb..157a550 100644
                     const font_metrics& fm, text_align align, document_mode mode,
                     css_direction dir = css_direction_ltr, bool ellipsis = false)
 diff --git a/include/litehtml/render_item.h b/include/litehtml/render_item.h
-index ac4d711..7759057 100644
+index ac4d711..5a1f8d0 100644
 --- a/include/litehtml/render_item.h
 +++ b/include/litehtml/render_item.h
-@@ -66,29 +66,37 @@ namespace litehtml
+@@ -66,29 +66,38 @@ namespace litehtml
          std::shared_ptr<element>                  m_element;
          std::weak_ptr<render_item>                m_parent;
          std::vector<std::shared_ptr<render_item>> m_children;
@@ -1673,6 +1673,7 @@ index ac4d711..7759057 100644
          position               m_pos;
          // Applied only after layout; removed before any subsequent layout pass.
          size m_translation;
++        bool m_painted_shift = false; // it was animated when it was laid out: painting moves it, not the layout
          // Arguments of the last render(): the item can be laid out again in place without the
          // parent once its own box is known to be definite.
 -        containing_block_context   m_cb_context;
@@ -1686,7 +1687,7 @@ index ac4d711..7759057 100644
          bool                       m_outer_floats = false;
          size                       m_intrinsic_min_size;
          size                       m_intrinsic_max_size;
-@@ -98,7 +106,7 @@ namespace litehtml
+@@ -98,7 +107,7 @@ namespace litehtml
          pixel_t                    m_flow_content_height         = 0_px; // natural in-flow content height of the last block layout
          position                   m_bounds; // bounding box of the element
          bool                       m_skip = false;
@@ -1695,7 +1696,7 @@ index ac4d711..7759057 100644
          bool                       m_height_dependent             = false;
          uint64_t                   m_height_dependency_generation = 0;
  
-@@ -118,7 +126,7 @@ namespace litehtml
+@@ -118,7 +127,7 @@ namespace litehtml
              litehtml::margins        border_box;
              pixel_t                  result = 0_px;
          };
@@ -1704,7 +1705,7 @@ index ac4d711..7759057 100644
          struct layout_cache
          {
              layout_entry entries[layout_entries_count];
-@@ -131,12 +139,13 @@ namespace litehtml
+@@ -131,12 +140,13 @@ namespace litehtml
          bool                          m_layout_stale = false;
          // Set on stale items and their ancestors, so ensure_layout_tree() visits only those branches.
          bool m_stale_subtree = false;
@@ -1720,7 +1721,7 @@ index ac4d711..7759057 100644
          // Resolved bidi direction of this text run on the line it was placed on; a text fragment carries the
          // direction resolved for its line item, a plain inline-text item the direction of the whole run.
          css_direction m_text_direction = css_direction_ltr;
-@@ -272,12 +281,12 @@ namespace litehtml
+@@ -272,12 +282,12 @@ namespace litehtml
  
          const containing_block_context& cb_context() const
          {
@@ -1735,7 +1736,7 @@ index ac4d711..7759057 100644
          }
  
          // The formatting context this item was laid out in had floats, so it cannot be laid out
-@@ -298,6 +307,7 @@ namespace litehtml
+@@ -298,6 +308,7 @@ namespace litehtml
          }
  
          void update_intrinsic_size();
@@ -1743,7 +1744,7 @@ index ac4d711..7759057 100644
          // Drops the cached intrinsic sizes after a layout step changed the borders a box is laid out
          // with; the intrinsic size of a table cell depends on the collapsed borders of its slot.
          void    invalidate_intrinsic_sizes() const;
-@@ -410,13 +420,17 @@ namespace litehtml
+@@ -410,13 +421,17 @@ namespace litehtml
              m_skip = val;
          }
  
@@ -1763,7 +1764,7 @@ index ac4d711..7759057 100644
          }
          void clear_ellipsis_text()
          {
-@@ -613,15 +627,15 @@ namespace litehtml
+@@ -613,15 +628,15 @@ namespace litehtml
          // its own otherwise.
          margins paint_border_widths() const
          {
@@ -1784,7 +1785,7 @@ index ac4d711..7759057 100644
              return ret;
          }
  
-@@ -635,12 +649,12 @@ namespace litehtml
+@@ -635,12 +650,12 @@ namespace litehtml
          // The collapsed borders the table resolved for this item, painted instead of the element's own ones.
          const std::optional<borders>& paint_borders() const
          {
@@ -1799,7 +1800,7 @@ index ac4d711..7759057 100644
          }
  
          void reset_paint_borders()
-@@ -984,15 +998,15 @@ namespace litehtml
+@@ -984,15 +999,15 @@ namespace litehtml
          // box is not fragmented.
          const position::vector& fragment_boxes() const
          {
@@ -1818,7 +1819,7 @@ index ac4d711..7759057 100644
          }
          // The column rules of a multi-column container: the left border box of every rule,
          // relative to pos(). nullptr when the box has no rules.
-@@ -1018,6 +1032,8 @@ namespace litehtml
+@@ -1018,6 +1033,8 @@ namespace litehtml
              return !m_stacking_context.expired();
          }
          // Calculate the bounding box of the element, including its children.
@@ -1827,7 +1828,7 @@ index ac4d711..7759057 100644
          void calc_bounds();
  
          void clear_text_fragments()
-@@ -1053,8 +1069,8 @@ namespace litehtml
+@@ -1053,8 +1070,8 @@ namespace litehtml
          }
          void set_text_fragment_range(size_t offset, size_t length)
          {
@@ -1838,7 +1839,7 @@ index ac4d711..7759057 100644
          }
          void set_is_text_fragment(bool v)
          {
-@@ -1186,6 +1202,9 @@ namespace litehtml
+@@ -1186,6 +1203,9 @@ namespace litehtml
      };
  
      // Paints an element together with any opacity, mask, blend and transform layer around it.
@@ -7628,7 +7629,7 @@ index dc79d14..fa33a6c 100644
          {
              return;
 diff --git a/src/render_item.cpp b/src/render_item.cpp
-index 8d7e381..fd99fab 100644
+index 8d7e381..66ecdb6 100644
 --- a/src/render_item.cpp
 +++ b/src/render_item.cpp
 @@ -48,11 +48,17 @@ namespace
@@ -7781,6 +7782,15 @@ index 8d7e381..fd99fab 100644
  }
  
  void litehtml::render_item::calc_outlines(pixel_t parent_width)
+@@ -895,7 +953,7 @@ void litehtml::render_item::render_positioned(render_type rt)
+ 
+ bool litehtml::render_item::has_transform() const
+ {
+-    return !css().get_transform().empty() &&
++    return (!css().get_transform().empty() || (src_el()->is_animated() && (m_translation.width != pixel_t(0.0f) || m_translation.height != pixel_t(0.0f)))) &&
+            !is_one_of(css().get_display(), display_inline, display_inline_text, display_none, display_contents) &&
+            supports_atomic_painting(css());
+ }
 @@ -906,6 +964,10 @@ bool litehtml::render_item::has_paint_transform() const
      {
          return false;
@@ -7792,7 +7802,26 @@ index 8d7e381..fd99fab 100644
      for(const auto& op : css().get_transform())
      {
          if(op.type != transform_translate)
-@@ -1011,18 +1073,24 @@ int litehtml::render_item::stacking_z_index() const
+@@ -913,7 +975,7 @@ bool litehtml::render_item::has_paint_transform() const
+             return true;
+         }
+     }
+-    return false;
++    return m_painted_shift;
+ }
+ 
+ bool litehtml::render_item::compute_paint_transform(pixel_t x, pixel_t y, transform_matrix& out) const
+@@ -938,7 +1000,8 @@ bool litehtml::render_item::compute_paint_transform(pixel_t x, pixel_t y, transf
+ 
+     const double cx = bx + ox;
+     const double cy = by + oy;
+-    transform_matrix cur{1.0, 0.0, 0.0, 1.0, cx, cy};
++    // What began to move after the layout is already where it will rest: go back from there.
++    transform_matrix cur{1.0, 0.0, 0.0, 1.0, cx - static_cast<double>(m_translation.width), cy - static_cast<double>(m_translation.height)};
+ 
+     for(const auto& op : css().get_transform())
+     {
+@@ -1011,18 +1074,24 @@ int litehtml::render_item::stacking_z_index() const
      return css().get_z_index();
  }
  
@@ -7825,7 +7854,7 @@ index 8d7e381..fd99fab 100644
  }
  
  bool litehtml::render_item::is_viewport_fixed() const
-@@ -1045,7 +1113,7 @@ void litehtml::render_item::reset_translations()
+@@ -1045,12 +1114,13 @@ void litehtml::render_item::reset_translations()
  {
      m_pos.x -= m_translation.width;
      m_pos.y -= m_translation.height;
@@ -7834,7 +7863,25 @@ index 8d7e381..fd99fab 100644
      {
          fragment.x -= m_translation.width;
          fragment.y -= m_translation.height;
-@@ -1072,7 +1140,7 @@ void litehtml::render_item::apply_translation()
+     }
+-    m_translation = {};
++    m_translation   = {};
++    m_painted_shift = false;
+     for(const auto& child : m_children)
+     {
+         child->reset_translations();
+@@ -1059,7 +1129,9 @@ void litehtml::render_item::reset_translations()
+ 
+ void litehtml::render_item::apply_translation()
+ {
+-    if(has_transform() && !has_paint_transform())
++    m_painted_shift = false;
++    m_painted_shift = has_paint_transform();
++    if(has_transform() && !m_painted_shift)
+     {
+         const auto& ops = css().get_transform();
+         for(const auto& op : ops)
+@@ -1072,7 +1144,7 @@ void litehtml::render_item::apply_translation()
          }
          m_pos.x += m_translation.width;
          m_pos.y += m_translation.height;
@@ -7843,7 +7890,7 @@ index 8d7e381..fd99fab 100644
          {
              fragment.x += m_translation.width;
              fragment.y += m_translation.height;
-@@ -1104,7 +1172,7 @@ bool litehtml::render_item::register_stacking_child(const std::shared_ptr<render
+@@ -1104,7 +1176,7 @@ bool litehtml::render_item::register_stacking_child(const std::shared_ptr<render
      const bool creates_context = el->creates_stacking_context();
      if(el->src_el()->is_positioned() || creates_context)
      {
@@ -7852,7 +7899,7 @@ index 8d7e381..fd99fab 100644
          el->m_stacking_context = stacking_parent;
      } else
      {
-@@ -1115,7 +1183,7 @@ bool litehtml::render_item::register_stacking_child(const std::shared_ptr<render
+@@ -1115,7 +1187,7 @@ bool litehtml::render_item::register_stacking_child(const std::shared_ptr<render
  
  void litehtml::render_item::refresh_stacking_children(const std::shared_ptr<render_item>& stacking_parent)
  {
@@ -7861,7 +7908,7 @@ index 8d7e381..fd99fab 100644
      m_has_stacked_descendants = false;
  
      for(const auto& el : m_children)
-@@ -1136,7 +1204,7 @@ void litehtml::render_item::render_positioned_children(render_item&
+@@ -1136,7 +1208,7 @@ void litehtml::render_item::render_positioned_children(render_item&
                                                         const std::shared_ptr<render_item>& stacking_parent,
                                                         const position& view_port, render_type rt)
  {
@@ -7870,7 +7917,7 @@ index 8d7e381..fd99fab 100644
      m_has_stacked_descendants = false;
  
      for(auto& el : m_children)
-@@ -1147,11 +1215,13 @@ void litehtml::render_item::render_positioned_children(render_item&
+@@ -1147,11 +1219,13 @@ void litehtml::render_item::render_positioned_children(render_item&
              (el_position == element_position_fixed && rt != render_no_fixed)))
          {
              auto* block = &containing_block;
@@ -7886,7 +7933,7 @@ index 8d7e381..fd99fab 100644
                      {
                          block = ancestor.get();
                          break;
-@@ -2096,7 +2166,7 @@ bool litehtml::render_item::creates_stacking_context() const
+@@ -2096,7 +2170,7 @@ bool litehtml::render_item::creates_stacking_context() const
      }
  
      const auto& css = src_el()->css();
@@ -7895,7 +7942,7 @@ index 8d7e381..fd99fab 100644
      {
          return true;
      }
-@@ -2128,13 +2198,28 @@ bool litehtml::render_item::creates_stacking_context() const
+@@ -2128,13 +2202,28 @@ bool litehtml::render_item::creates_stacking_context() const
      }
      // https://drafts.fxtf.org/compositing-1/#mix-blend-mode — a blend mode other than normal
      // creates a stacking context. Table internal boxes are excluded for the same reason as opacity.
@@ -7925,7 +7972,7 @@ index 8d7e381..fd99fab 100644
  void litehtml::render_item::calc_bounds()
  {
      // Bounds are tracked for hidden boxes too: their descendants can restore visibility.
-@@ -2307,6 +2392,11 @@ void litehtml::render_item::calc_document_size_impl(litehtml::size& sz, pixel_t
+@@ -2307,6 +2396,11 @@ void litehtml::render_item::calc_document_size_impl(litehtml::size& sz, pixel_t
              }
              if(!is_scrollable_overflow(css().get_overflow_y()))
              {
@@ -7937,7 +7984,7 @@ index 8d7e381..fd99fab 100644
                  child_size.height = 0_px;
              }
              bool scrolls_left = css().get_direction() == css_direction_rtl;
-@@ -2395,9 +2485,9 @@ void litehtml::render_item::draw_stacking_context(uint_ptr hdc, pixel_t x, pixel
+@@ -2395,9 +2489,9 @@ void litehtml::render_item::draw_stacking_context(uint_ptr hdc, pixel_t x, pixel
      bool process = true;
      if(clip)
      {
@@ -7950,7 +7997,7 @@ index 8d7e381..fd99fab 100644
          if(!clip->does_intersect(&bounds))
          {
              process = false;
-@@ -2542,9 +2632,9 @@ void litehtml::render_item::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, co
+@@ -2542,9 +2636,9 @@ void litehtml::render_item::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, co
  
      if(clip && flag != draw_positioned)
      {
@@ -7963,7 +8010,7 @@ index 8d7e381..fd99fab 100644
          if(!clip->does_intersect(&bounds))
          {
              return;
-@@ -2699,6 +2789,12 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
+@@ -2699,6 +2793,12 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
      pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y, pixel_t doc_x, pixel_t doc_y, draw_flag flag, int zindex,
      const std::function<bool(const std::shared_ptr<render_item>&)>& check, const render_item* stacking_context)
  {
@@ -7976,7 +8023,7 @@ index 8d7e381..fd99fab 100644
      // In-flow passes are bounded by every ancestor's overflow box, so the box can be checked here as an
      // optimization. Positioned descendants are only clipped up to their containing block; is_point_visible()
      // validates the candidates instead. overflow does not apply to display:inline, and it has no m_pos box,
-@@ -2710,9 +2806,7 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
+@@ -2710,9 +2810,7 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
  
      if(flag != draw_positioned)
      {
@@ -7987,7 +8034,7 @@ index 8d7e381..fd99fab 100644
          if(!bounds.is_point_inside(x, y))
          {
              return nullptr;
-@@ -2730,6 +2824,10 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
+@@ -2730,6 +2828,10 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_child_by_point(
      for(auto i = children.crbegin(); i != children.crend() && !ret; std::advance(i, 1))
      {
          const auto& el         = *i;
@@ -7998,7 +8045,7 @@ index 8d7e381..fd99fab 100644
          const bool  el_hittable = el->is_hit_target();
  
          if(el->src_el()->css().get_display() == display_inline_text)
-@@ -2993,9 +3091,7 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_element_by_point(
+@@ -2993,9 +3095,7 @@ std::shared_ptr<litehtml::element> litehtml::render_item::get_element_by_point(
      }
  
      bool process  = true;
@@ -8009,7 +8056,7 @@ index 8d7e381..fd99fab 100644
      if(!bounds.is_point_inside(x, y))
      {
          process = false;
-@@ -3239,11 +3335,11 @@ void litehtml::render_item::get_rendering_boxes(const std::function<void(const p
+@@ -3239,11 +3339,11 @@ void litehtml::render_item::get_rendering_boxes(const std::function<void(const p
  
      if(!inline_processed)
      {
@@ -8023,7 +8070,7 @@ index 8d7e381..fd99fab 100644
              {
                  position box = fragment;
                  scroll_box(box);
-@@ -3730,9 +3826,9 @@ void litehtml::render_item::clip_to_first_column(const fragment_shifts& shifts,
+@@ -3730,9 +3830,9 @@ void litehtml::render_item::clip_to_first_column(const fragment_shifts& shifts,
          return; // no content of its own, or the whole content is in one column
      }
      // The box is cut at the column it starts in; the rest of it is painted as further fragments.
