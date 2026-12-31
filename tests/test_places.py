@@ -337,6 +337,37 @@ def main():
         way.append(link())
     check("the directions pass over what is hidden", way[:3] == ["1", "5", "4"], way)
 
+    # ---- up into the bar
+    app.scroll_to(0)
+    app.pointed, app.view.focus = 0, None
+    app.act("down")
+    first, way = link(), []
+    for key in ("up", "up", "right", "right", "right", "left", "left", "left", "left", "left"):
+        app.act(key)
+        way.append(app.over)
+    check("up from the first link leads to the address, and sideways through the bar", first == "1" and app.view.focus is None and
+          way == ["address", "address", "mark", "pages", "menu", "pages", "mark", "address", "home", "reload"], (first, way))
+    spin(lambda: False, 0.3)
+    x, y = next(t[:2] for t in app.tools() if t[4] == "reload")
+    app.draw_page()
+    check("the chosen part has a frame", pixel(x + 16, y - 1 - browser.TOP) == tuple(browser.FOCUS), pixel(x + 16, y - 1 - browser.TOP))
+    used, use = [], app.use
+    app.use = used.append
+    app.act("a")
+    again = app.over
+    app.act("right")
+    app.act("right")
+    app.act("a")
+    app.use = use
+    check("A uses it", used == ["reload", "address"] and again == "reload" and app.over is None, (used, again, app.over))
+    app.act("up")
+    app.act("down")
+    check("down leads back to the page", app.over is None and link() == "1", (app.over, link()))
+    app.act("up")
+    app.pointed, app.pointer = time.time(), [300, 200]
+    check("the pointer takes over", app.over is None, app.over)
+    app.pointed = app.at_bar = 0
+
     # ---- parts that stay
     app.go(here + "/stay")
     spin(still)

@@ -917,6 +917,7 @@ class Container : public lh::document_container
         Affine there;
         std::vector<Filter> filters;
         Shape shape;
+        int blend = lh::mix_blend_mode_normal;
     };
     std::vector<Aside> asides;
     std::vector<const lh::clipping*> fences;        // clips that are left to the surface below
@@ -971,6 +972,7 @@ class Container : public lh::document_container
                 if(!p) continue;
                 unsigned n = by ? k * ((by[x] >> 24) + 1) >> 8 : k;
                 if(n < 256) p = scale(p, n);
+                if(a.blend) p = blended(p, into[x], a.blend);
                 if(c.rounds.empty()) over(into[x], p);
                 else over(into[x], p, c.cover(float(x) + 0.5f, float(y) + 0.5f));
             }
@@ -1618,6 +1620,13 @@ class Container : public lh::document_container
         if(turned) close_aside();
         else if(matrices.size() > 1) matrices.pop_back();
     }
+    void push_blend(lh::uint_ptr, lh::mix_blend_mode mode, const lh::position& bounds, const lh::clipping* clip) override
+    {
+        open_aside(here(bounds), clip_of(clip));
+        fence(clip);
+        asides.back().blend = mode;
+    }
+    void pop_blend(lh::uint_ptr) override { close_aside(); }
     void push_effects(lh::uint_ptr, const lh::paint_effects& e, const lh::position& border, const lh::position& bounds, const lh::clipping* clip) override
     {
         const float k = now().sx;
@@ -2816,7 +2825,8 @@ int main(int argc, char** argv)
 
     // The last ones are what every browser does, but litehtml leaves to its users.
     const std::string master = std::string(lh::master_css) +
-        "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden]{display:none}"
+        "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden],[popover]:not([data-popover-open]){display:none}"
+        "[popover]{position:fixed;inset:0;margin:auto;width:fit-content;height:fit-content;padding:.25em;border:solid;overflow:auto;color:#000;background:#fff}"
         "progress,meter{display:inline-block;width:160px;height:8px;border-radius:4px;vertical-align:middle;overflow:hidden;font-size:0}"
         "input[type=range]{width:130px;height:16px;border:0;padding:0;margin:2px;color:transparent;vertical-align:middle}"
         "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}"

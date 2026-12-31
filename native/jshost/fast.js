@@ -6,7 +6,7 @@
  * linkedom keeps a document as one linked list: an element, its attributes, its content,
  * its end, and so on. Walking that directly beats asking every node through its getters.
  */
-import { NEXT, END, VALUE, CLASS_LIST } from 'linkedom-symbols';
+import { NEXT, END, VALUE, CLASS_LIST, MUTATION_OBSERVER } from 'linkedom-symbols';
 import Tokenizer from 'html-tokenizer';
 import { Parser } from 'htmlparser2';
 
@@ -207,6 +207,14 @@ function search(root, groups, found) {
 
 export function speedUpDom(window, document, hostScan) {
   scan = hostScan;
+  // What was found stays found until something changes. linkedom asks every observer about each change, at once:
+  // this one watches nothing, but counts.
+  let changes = 0, foundAt = -1;
+  const found = new Map(), known = new Map(), watch = document[MUTATION_OBSERVER];
+  watch.observers.add({ get nodes() { changes++; return []; } });
+  watch.active = true;
+  const remembered = (map, key) => { if (foundAt !== changes) { foundAt = changes; found.clear(); } return map.get(key); };
+  const inPage = el => { for (let p = el.parentNode; p; p = p.parentNode) if (p === document) return true; return false; };
   const element = document.createElement('i');
   const owner = (from, name) => { let p = from; while (p && !Object.prototype.hasOwnProperty.call(p, name)) p = Object.getPrototypeOf(p); return p; };
   const put = (from, name, make) => {
@@ -219,15 +227,20 @@ export function speedUpDom(window, document, hostScan) {
   const all = old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;
     if (!groups) return old.call(this, selector);
-    const out = new List();
+    const out = new List(), key = this === document ? '*' + selector : null, before = key && remembered(found, key);
+    if (before) { for (const el of before) out.push(el); return out; }
     search(this, groups, el => { out.push(el); });
+    if (key && out.length < 500 && found.size < 300) found.set(key, [...out]);
     return out;
   };
   const one = old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;
     if (!groups) return old.call(this, selector);
+    const key = this === document ? '1' + selector : null, before = key ? remembered(found, key) : undefined;
+    if (before !== undefined) return before;
     let out = null;
     search(this, groups, el => { out = el; return true; });
+    if (key && found.size < 300) found.set(key, out);
     return out;
   };
   const seen = new Set();
@@ -243,20 +256,32 @@ export function speedUpDom(window, document, hostScan) {
       ['getElementById', old => function (id) {
         if (!html(this)) return old.call(this, id);
         id = String(id);
-        const end = this[END];
-        for (let n = this[NEXT]; (n = scan(n, end, 'id', '=', id)); n = n[NEXT]) {
-          if (n.nodeType === ELEMENT) {         // a template: not what is inside, though linkedom looks there too
-            if (read(n, 'id') === id) return n;
-            n = n[END];
-          } else if (n.ownerElement !== this) return n.ownerElement;
+        if (this === document) {
+          const el = known.get(id);
+          if (el && read(el, 'id') === id && inPage(el)) return el;
+          const key = '#' + id, before = remembered(found, key);
+          if (before !== undefined) return before;
+          const now = byId.call(this, id);
+          if (now) { if (known.size > 500) known.clear(); known.set(id, now); } else if (found.size < 300) found.set(key, null);
+          return now;
         }
-        return null;
+        return byId.call(this, id);
       }]]) {
       const p = owner(from, name);
       if (!p || seen.has(p[name])) continue;
       put(from, name, make);
       seen.add(p[name]);
     }
+  }
+  function byId(id) {
+    const end = this[END];
+    for (let n = this[NEXT]; (n = scan(n, end, 'id', '=', id)); n = n[NEXT]) {
+      if (n.nodeType === ELEMENT) {         // a template: not what is inside, though linkedom looks there too
+        if (read(n, 'id') === id) return n;
+        n = n[END];
+      } else if (n.ownerElement !== this) return n.ownerElement;
+    }
+    return null;
   }
   put(E, 'matches', old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;

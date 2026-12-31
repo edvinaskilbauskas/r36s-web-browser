@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.24.0
+
+- The D-pad reaches the bar at the top: up from the topmost link leads to the address field, left and right to the other buttons, A presses
+  them, and down leads back to the page
+- Clearer icons in the bar and the menu, from Font Awesome
+- More of what new sites are written for. CSS: blend modes, rounding and trigonometry in calc(), hwb() colors, image-set(), clip-path with
+  path(), xywh() and rect(), and selectors such as :popover-open, :defined and :dir(). Scripts: popovers, buttons that open dialogs by themselves,
+  one open section at a time in <details>, encryption (AES, HMAC, all SHA kinds), listeners that end with a signal, honest answers to
+  CSS.supports(), a correct Range and Selection, performance marks, cookieStore, and animations that end where they should
+- Scripts find elements by their id about 200 times faster on large pages, and repeated searches about 10 times
+
 ## 0.23.0
 
 - Smoother: the bars, and the page behind a dialog, are drawn once and kept, so a picture takes less than half the work while scrolling and a

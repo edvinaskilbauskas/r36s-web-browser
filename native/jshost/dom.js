@@ -16,7 +16,8 @@ import { NEXT, VALUE } from 'linkedom-symbols';
 import { speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
 import { addCanvas, contextOf } from './canvas.js';
 import { addExtras } from './extras.js';
-import { ReadableStream, addModern, drain, mediaMatches, preferDark } from './modern.js';
+import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
+import { addNewer } from './newer.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -84,6 +85,7 @@ class Headers {
   set(k, v) { this.#m.set(String(k).toLowerCase(), String(v)); }
   get(k) { return this.#m.get(String(k).toLowerCase()) ?? null; }
   has(k) { return this.#m.has(String(k).toLowerCase()); }
+  getSetCookie() { return []; }
   delete(k) { this.#m.delete(String(k).toLowerCase()); }
   forEach(f, self) { for (const [k, v] of this.#m) f.call(self, v, k, this); }
   keys() { return this.#m.keys(); } values() { return this.#m.values(); }
@@ -164,7 +166,7 @@ class File extends Blob { constructor(p, name, o) { super(p, o); this.name = nam
 
 class FormData {
   #p = [];
-  constructor(form) { if (form) this.#p = formEntries(form); }
+  constructor(form, by) { if (form) this.#p = formEntries(form, by); }
   append(k, v) { this.#p.push([String(k), v instanceof Blob ? v : String(v)]); }
   set(k, v) { this.delete(k); this.append(k, v); }
   get(k) { const e = this.#p.find(p => p[0] === k); return e ? e[1] : null; }
@@ -276,9 +278,16 @@ function problem(e) {
 }
 
 // ------------------------------------------------------------------ window events
+/** { signal } ends a listener. False: it has already. */
+function until(o, stop) {
+  const signal = o && typeof o === 'object' && o.signal;
+  if (!signal) return true;
+  if (signal.aborted) return false;
+  signal.addEventListener('abort', stop); return true;
+}
 const listeners = {
   m: new Map(),
-  add(type, f, o) { if (!f) return; if (!this.m.has(type)) this.m.set(type, []); const l = this.m.get(type); if (!l.some(x => x.f === f)) l.push({ f, once: !!(o && o.once) }); },
+  add(type, f, o) { if (!f || !until(o, () => this.remove(type, f))) return; if (!this.m.has(type)) this.m.set(type, []); const l = this.m.get(type); if (!l.some(x => x.f === f)) l.push({ f, once: !!(o && o.once) }); },
   remove(type, f) { const l = this.m.get(type); if (l) this.m.set(type, l.filter(x => x.f !== f)); },
   dispatch(type, ev) {
     for (const x of [...(this.m.get(type) || [])]) { if (x.once) this.remove(type, x.f); guard(x.f, G, ev); }
@@ -414,12 +423,16 @@ let imports = {};
 host.resolve = (from, name) => {
   const mapped = imports[name] ?? (() => { const p = Object.keys(imports).filter(k => k.endsWith('/') && name.startsWith(k)).sort((a, b) => b.length - a.length)[0]; return p && imports[p] + name.slice(p.length); })();
   if (mapped) return absolute(mapped, base);
+  if (/^(data|blob):/i.test(name)) return name;
   if (!/^([./]|https?:)/.test(name)) throw new TypeError('cannot resolve module ' + name);
   const url = absolute(name, /^https?:/.test(from) ? from : base);
   if (!url || !/^https?:/.test(url)) throw new TypeError('bad module address');
   return url;
 };
 host.source = url => {
+  const own = local(url, true);
+  if (own) return /json/i.test(own.type) ? `export default ${own.body}` : own.body;
+  if (/^(data|blob):/i.test(url)) throw new TypeError('cannot load module');
   const message = { t: 'script', url, module: true }, a = askSync(message);
   if (a.error || a.status >= 400) throw new TypeError('cannot load module ' + url);
   if ((budget -= a.size ?? a.body.length) < 0) throw new Error('script budget used up');
@@ -427,7 +440,7 @@ host.source = url => {
 };
 
 // ------------------------------------------------------------------ DOM additions
-let nextId = 0;
+let nextId = 0, newer;
 const ids = new WeakMap(), byId = new Map();
 const clickable = new WeakSet();
 function idOf(node) {
@@ -451,6 +464,30 @@ function place(node) {
   const id = idOf(node);
   if (!watched.has(id) && watched.size < MOST_WATCHED) { watched.add(id); dirty = true; }
   return places.get(id) || null;
+}
+/** For getComputedStyle: the styles are pagehost's business, so this is what can be told from here. */
+const INLINE = new Set('a abbr b bdi bdo br cite code data dfn em font i img input kbd label mark q s samp select small span strong sub sup svg textarea time u var button canvas video audio'.split(' '));
+function shownAs(e) {
+  if (!e || e.nodeType !== 1) return 'block';
+  const name = e.localName;
+  if (e.hasAttribute('hidden') || /^(head|script|style|template|title|meta|link|noscript)$/.test(name) || name === 'dialog' && !e.hasAttribute('open') || e.hasAttribute('popover') && !e.hasAttribute('data-popover-open')) return 'none';
+  return INLINE.has(name) ? /^(button|input|select|textarea)$/.test(name) ? 'inline-block' : 'inline' : { li: 'list-item', table: 'table', tr: 'table-row', td: 'table-cell', th: 'table-cell', tbody: 'table-row-group', thead: 'table-header-group' }[name] || 'block';
+}
+/** A CSS variable: from the style attributes around it, or what the page's own <style> gives the whole page. */
+function variable(e, name) {
+  for (let n = e; n && n.nodeType === 1; n = n.parentNode) { const v = n.style && n.getAttribute('style') && n.style.getPropertyValue(name); if (v) return v; }
+  let found = '', near = Infinity;
+  const want = new RegExp(`(?:^|[;{\\s])${name.replace(/[^\w-]/g, '\\$&')}\\s*:\\s*([^;}]*)`, 'g');
+  for (const s of document.querySelectorAll('style')) {
+    const css = s.textContent; if (css.length > 300000 || !css.includes(name)) continue;
+    for (const m of css.matchAll(/([^{};]+)\{([^{}]*)\}/g)) {
+      if (!m[2].includes(name)) continue;
+      const values = [...m[2].matchAll(want)]; if (!values.length) continue;
+      let depth = 0;      // the nearest one it is set on counts, and there the last rule
+      try { for (let n = e; n && n.nodeType === 1 && depth <= near; n = n.parentNode, depth++) if (n.matches(m[1].trim())) { near = depth; found = values[values.length - 1][1].trim(); break; } } catch {}
+    }
+  }
+  return found;
 }
 const isRoot = e => e === document.documentElement || e === document.body;
 function rectOf(e, guess) {
@@ -594,7 +631,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   });
   for (const k of ['scrollTo', 'scroll']) method(E, k, function (x, y) { if (isRoot(this)) scrollPage(scrollArgs(x, y)); });
   method(E, 'scrollBy', function (x, y) { if (isRoot(this)) scrollPage(view.y + (+scrollArgs(x, y) || 0)); });
-  for (const k of ['setPointerCapture', 'releasePointerCapture', 'showPopover', 'hidePopover'])
+  for (const k of ['setPointerCapture', 'releasePointerCapture'])
     method(E, k, () => {});
   method(E, 'animate', () => ({ finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, finish() {}, addEventListener() {}, set onfinish(f) { G_setTimeout(f, 0); } }));
   method(E, 'getAnimations', () => []);
@@ -727,12 +764,13 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
     if (this.nodeType && ev.bubbles && !ev.cancelBubble) listeners.dispatch(ev.type, ev);
     return ev.defaultPrevented ? false : result;
   });
-  for (const t of 'click dblclick mousedown mouseup mouseover mouseout mouseenter mouseleave mousemove pointerdown pointerup touchstart touchend keydown keyup keypress input change submit reset focus blur load error scroll wheel toggle animationend transitionend readystatechange'.split(' '))
+  for (const t of 'click dblclick mousedown mouseup mouseover mouseout mouseenter mouseleave mousemove pointerdown pointerup touchstart touchend keydown keyup keypress input change submit reset focus blur load error scroll wheel toggle beforetoggle command cancel close animationend transitionend readystatechange'.split(' '))
     define(N, 'on' + t, { get() { return handlers.get(this)?.set.get(t) ?? null; }, set(f) { bindHandler(this, t).set.set(t, typeof f === 'function' ? f : null); if (t === 'click' && f) { clickable.add(this); dirty = true; } } });
 
   // Elements that listen for clicks can be focused with the d-pad.
   const add = ET.addEventListener;
   method(ET, 'addEventListener', function (type, f, o) {
+    if (!f || !until(o, () => this.removeEventListener(type, f, o))) return;
     if (type === 'click' && this.nodeType === 1 && !/^(html|body|main)$/.test(this.localName)) { clickable.add(this); dirty = true; }
     return add.call(this, type, f, o);
   });
@@ -810,6 +848,7 @@ function activate(node) {
   if (box) node.checked = type === 'radio' ? true : !before;
   if (!clickEvent(node)) { if (box) node.checked = before; return; }
   if (box) { fire(node, 'input'); fire(node, 'change'); return; }
+  if (newer.press(node)) return;
   const button = node.closest('button,input');
   if (button && button.form && !button.hasAttribute('disabled') && (button.localName === 'button' ? !/^(button|reset)$/i.test(button.getAttribute('type') || '') : /^(submit|image)$/i.test(button.getAttribute('type') || ''))) {
     if (fire(button.form, 'submit', { submitter: button })) submitForm(button.form, button);
@@ -824,7 +863,7 @@ function activate(node) {
     return;
   }
   const details = node.closest('summary') && node.closest('details');
-  if (details) details.toggleAttribute('open');
+  if (details) newer.details(details, !details.hasAttribute('open'));
   const label = node.closest('label');
   if (label) { const f = label.htmlFor || label.getAttribute('for'); const c = f ? document.getElementById(f) : label.querySelector('input'); if (c && c !== node) activate(c); }
 }
@@ -934,7 +973,7 @@ function serialize() {
     if (!goodName(name)) return;
     if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(sheets.has(node) ? sheets.get(node).css(node.textContent) : node.textContent, node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
-    if (name === 'dialog' && !node.hasAttribute('open')) return;
+    if (name === 'dialog' && !node.hasAttribute('open') || node.hasAttribute('popover') && !node.hasAttribute('data-popover-open')) return;
     // page.py makes a box of it, which opens what is in there.
     if (name === 'iframe' && !/^(?!about:|javascript:|data:|blob:)./.test((node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src') || '').trim())) return;
     const drawn = name === 'canvas' ? contextOf(node) : null, behind = drawn ? drawn._style() : '';
@@ -1037,7 +1076,7 @@ function install(o) {
     open: u => { if (u && clock() - gesture < 3000) navigate(u); return null; }, close() {}, print() {}, stop() {}, focus() {}, blur() {},
     scrollTo: (x, y) => scrollPage(scrollArgs(x, y)), scroll: (x, y) => scrollPage(scrollArgs(x, y)), scrollBy: (x, y) => scrollPage(view.y + (+scrollArgs(x, y) || 0)), moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
     getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt: () => null }),
-    getComputedStyle: e => { const inl = e && e.style; const base = { display: 'block', visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', width: 'auto', height: 'auto', boxSizing: 'content-box', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || base[k] || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
+    getComputedStyle: e => { const inl = e && e.style; const base = { display: shownAs(e), visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', width: 'auto', height: 'auto', boxSizing: 'content-box', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || (String(k).startsWith('--') ? variable(e, k) : base[k] ?? base[String(k).replace(/-([a-z])/g, (_, c) => c.toUpperCase())]) || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
     matchMedia: q => ({ matches: mediaMatches(q, G.innerWidth, G.innerHeight), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
     crypto: { getRandomValues: a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < b.length; i++) b[i] = random() & 255; return a; },
       randomUUID: () => { const h = () => (random() & 0xffff).toString(16).padStart(4, '0'); return `${h()}${h()}-${h()}-4${h().slice(1)}-a${h().slice(1)}-${h()}${h()}${h()}`; }, subtle: undefined },
@@ -1112,6 +1151,7 @@ function install(o) {
   G.CSSStyleSheet = Sheet;
   addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
   addExtras(G, window, document, { later: G_setTimeout, absolute });
+  newer = addNewer(G, window, document, { later: G_setTimeout, fire, sha256, changed: () => { dirty = true; } });
 }
 
 // ------------------------------------------------------------------ life of a page

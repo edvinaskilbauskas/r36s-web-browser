@@ -204,7 +204,7 @@ export function mediaMatches(query, width, height) {
 }
 
 // ------------------------------------------------------------------ SHA-256, for crypto.subtle.digest
-function sha256(bytes) {
+export function sha256(bytes) {
   const K = [], H = []; let n = 2;
   const frac = x => (x - Math.floor(x)) * 4294967296 | 0;
   while (K.length < 64) { let prime = true; for (let i = 2; i * i <= n; i++) if (n % i === 0) { prime = false; break; } if (prime) { if (H.length < 8) H.push(frac(Math.sqrt(n))); K.push(frac(Math.cbrt(n))); } n++; }

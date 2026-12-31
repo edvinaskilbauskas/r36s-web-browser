@@ -15,6 +15,7 @@ these projects, under their own terms:
 | [Brotli](https://github.com/google/brotli), the decoder | unpacking fonts of websites | MIT |
 | [libarchive](https://libarchive.org) | reading .7z and .rar files | BSD 2-Clause |
 | [liblzma](https://tukaani.org/xz/), the decoder | the same | 0BSD |
+| [Font Awesome Free](https://fontawesome.com), a selection | icons in the bar and the menu | [OFL 1.1](app/fonts/LICENSE-FontAwesome.txt) |
 | DejaVu and Liberation fonts | text | [DejaVu](app/fonts/LICENSE-DejaVu.txt), [OFL 1.1](app/fonts/LICENSE-Liberation.txt) |
 
 Full license texts: [app/js/LICENSES.txt](app/js/LICENSES.txt),

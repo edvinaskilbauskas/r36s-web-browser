@@ -187,6 +187,7 @@ class Browser:
         self.auto = 0               # things scripts did on their own since then
         self.pointer = [self.scr.w / 2.0, self.scr.h / 2.0]
         self.pointed = 0            # when it last moved; 0: the directions are used instead
+        self.at_bar = None          # the part of the bar the directions are on
         self.toast = ("", 0)        # a short note, and until when to show it
         self.noticed = (self.toast, 0)      # the one on the screen, and since when
         self.unsettled = False      # the picture was drawn in the middle of a movement
@@ -422,8 +423,8 @@ class Browser:
                 top = y + note_h + (i - first) * 30
                 spots.append((x - 8, top, w + 16, 30, i))
                 if signs:
-                    wide = self.scr.measure(signs[i], 17)[0]
-                    self.scr.text(x + 10 - wide / 2.0, top + 3, signs[i], 17, PANEL_HI if i == pos else BAR_DIM)
+                    if signs[i]:
+                        self.scr.icon(x + 10, top + 14, signs[i], 15, PANEL_HI if i == pos else BAR_DIM)
                 self.scr.text(x + indent, top + 3, self.fit(options[i], 17, w - indent), 17, (255, 255, 255) if i == pos else BAR_FG)
             if len(options) > rows:
                 self.scr.round(x + w + 11, y + note_h + (rows * 30 - 24) * pos // max(1, len(options) - 1),
@@ -487,8 +488,8 @@ class Browser:
                 right = x + w - (0 if chosen is None else 20)
                 self.scr.text(right - size, top + 6, value, 16, ink if here else soft)
                 if chosen is not None:
-                    self.scr.text(right + 9, top + 4, "\u203a", 19, soft, True)
-                    self.scr.text(right - size - 17, top + 4, "\u2039", 19, soft, True)
+                    self.scr.icon(right + 13, top + 14, "chevron-right", 11, soft)
+                    self.scr.icon(right - size - 13, top + 14, "chevron-left", 11, soft)
             keys, moved = self.dialog()
             if moved:
                 steered, over = True, self.pointed_at(spots)
@@ -1919,7 +1920,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     @property
     def over(self):
-        """The part of the bar the pointer is on, or None."""
+        """The part of the bar the pointer is on, or the directions; or None."""
+        if self.at_bar and not self.pointed:
+            return self.at_bar if self.view else None
         if not self.pointed or not self.data["pointer"] or self.pointer[1] >= TOP or not self.view:
             return None
         return self.pointed_at([(x, 0, w + 1, TOP, name) for x, _, w, _, name in self.tools()])
@@ -1945,7 +1948,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         turning = bool(note or self.loading()) and not (over == "reload" and self.stoppable())
         still = all(self.glows.get(t[4], 0.0) == (1.0 if t[4] == over and self.can(t[4]) else 0.0) for t in self.tools())
         key = (over, view.url, view.page.title if view.page and not web else "", len(self.others), self.can("back"), self.can("forward"), turning,
-               over == "reload" and self.stoppable(), any(b[1] == view.url for b in self.data["bookmarks"])) if still else None
+               over == "reload" and self.stoppable(), bool(self.at_bar and not self.pointed), any(b[1] == view.url for b in self.data["bookmarks"])) if still else None
         s.kept("bar", key, (0, 0, s.w, TOP), lambda: self.paint_bar(turning, over))
         if turning:
             x, y = next(t[:2] for t in self.tools() if t[4] == "reload")
@@ -1966,6 +1969,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             else:
                 lit = goal
             self.glows[name] = lit
+            if name == self.at_bar and not self.pointed:
+                r = h // 2 if name == "address" else 8
+                s.round(x - 2, y - 2, w + 4, h + 4, r + 2, FOCUS)
+                s.round(x, y, w, h, r, BAR)
             if name == "address":
                 s.round(x, y, w, h, h // 2, (42, 49, 65))
                 if lit:
@@ -1991,8 +1998,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 s.round(x, y, w, h, 8, (90, 102, 130) if name == "mark" else (62, 72, 94), int(255 * lit))
             color = BAR_FG if self.can(name) else (84, 92, 110)
             if name == "reload" and hot and self.stoppable():
-                for n in (-1, 1):
-                    s.line(x + w / 2 - 6, y + h / 2 - 6 * n, x + w / 2 + 6, y + h / 2 + 6 * n, 3, color)
+                s.icon(x + w / 2, y + h / 2, "xmark", 18, color)
             elif name == "reload" and turning:
                 pass                            # draw_bar() has something that turns there
             elif name == "pages":
@@ -2000,13 +2006,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 text = str(len(self.others) + 1)
                 s.text(x + 16 - s.measure(text, 12, True)[0] / 2.0, y + 8, text, 12, color, True)
             elif name == "menu":
-                for n in range(3):
-                    s.fill(x + 8, y + 8 + n * 6, 16, 2, color)
+                s.icon(x + w / 2, y + h / 2, "bars", 17, color)
             else:
                 marked = name == "mark" and any(b[1] == view.url for b in self.data["bookmarks"])
-                sign = {"back": "\u2190", "forward": "\u2192", "reload": "\u21bb", "home": "\u2302", "mark": "\u2605" if marked else "\u2606"}[name]
-                wide, high = s.measure(sign, 20)
-                s.text(x + (w - wide) / 2.0, y + (h - high) / 2.0, sign, 20, PANEL_HI if marked else color)
+                sign = {"back": "arrow-left", "forward": "arrow-right", "reload": "rotate-right", "home": "house", "mark": "star" if marked else "o:star"}[name]
+                s.icon(x + w / 2, y + h / 2, sign, 16, PANEL_HI if marked else color)
 
     def use(self, tool):
         """A press on the bar."""
@@ -2156,6 +2160,18 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.painter:
             self.painter.leave()
         step = 1 if direction in ("down", "right") else -1
+        if self.at_bar:
+            if direction in ("left", "right"):
+                names = [t[4] for t in sorted(self.tools()) if self.can(t[4]) or t[4] == self.at_bar]
+                at = names.index(self.at_bar) if self.at_bar in names else names.index("address")
+                self.at_bar = names[max(0, min(len(names) - 1, at + step))]
+                return
+            if direction == "up":
+                return
+            self.at_bar = view.focus = None         # down, into the page
+        elif direction == "up" and view.focus is None and not view.scroll:
+            self.at_bar = "address"
+            return
         current = view.focus
         if current is not None and not self.on_screen(current):
             current = view.focus = None
@@ -2191,6 +2207,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 view.focus = fresh[0] if step > 0 else fresh[-1]
             elif view.focus is not None and not self.on_screen(view.focus):
                 view.focus = None
+        elif direction == "up":                     # nothing above it any more: the bar is next
+            self.at_bar, view.focus = "address", None
 
     # ------------------------------------------------------------ parts that scroll sideways
     def side_here(self):
@@ -2669,10 +2687,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.save_data()
         self.go(view.url, view.data, view.referer, replace=True)
 
-    SIGNS = (("Type", "\u270e"), ("Start", "\u2302"), ("Reload", "\u21bb"), ("Remove", "\u2605"), ("Bookmark", "\u2606"), ("Unpin", "\u25c6"),
-             ("Pin", "\u25c7"), ("Open the", "\u2197"), ("Open pages", "\u2750"), ("Find", "\u26b2"), ("Back", "\u25a4"), ("Reading", "\u00b6"),
-             ("Send", "\u260e"), ("History", "\u25f7"), ("Downloads", "\u21e9"), ("Games", "\u265f"), ("Zoom", "\u2295"), ("Scripts", "\u26a1"),
-             ("Settings", "\u2699"), ("Buttons", "\u2328"), ("Update", "\u21e7"), ("Exit", "\u2715"))
+    SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
+             ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
+             ("Reading", "book-open"), ("Send", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"),
+             ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
+             ("Exit", "right-from-bracket"))
 
     def sign(self, words):
         return next((sign for start, sign in self.SIGNS if words.startswith(start)), "")
@@ -2861,7 +2880,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def help(self):
         self.message("Buttons",
                      "Left stick: mouse pointer, also for the bar at the top and in menus\nPush it against the edge, or use the right stick: scroll\n"
-                     "D-pad: jump between links\n\x01A or left stick click: open     \x01B back\n"
+                     "D-pad: jump between links, and up to the bar\n\x01A or left stick click: open     \x01B back\n"
                      "\x01L1 \x01R1 page up / down     \x01L2 \x01R2 zoom out / in\n"
                      "Right stick click: top or end of the page\n\x01X next link     \x01Y address or search\n"
                      "\x01Select skip past the site's menus     \x01Start menu\n\x01Start + \x01Select exit")
@@ -3593,9 +3612,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def act(self, key):
         view = self.view
         if key in ("a", "l3") and self.over:
-            self.pointed = time.time()
-            self.use(self.over)
+            tool = self.over
+            if self.pointed:
+                self.pointed = time.time()
+            elif tool in ("home", "address", "pages", "menu"):
+                self.at_bar = None                  # these lead elsewhere; the others may be wanted again
+            self.use(tool)
             return
+        if self.pointed or key not in ("up", "down", "left", "right"):
+            self.at_bar = None
         if self.finding and self.finding[1] and key in ("a", "x", "b"):
             if key == "b":
                 self.finding = None

@@ -28,7 +28,7 @@ index 8904a35..3fc10a6 100644
          {
              return std::to_string(static_cast<int>(type)) + ":" + std::to_string(value) + ":" + name +
 diff --git a/include/litehtml/css_length.h b/include/litehtml/css_length.h
-index a0023e5..be1fd69 100644
+index a0023e5..0d97793 100644
 --- a/include/litehtml/css_length.h
 +++ b/include/litehtml/css_length.h
 @@ -10,6 +10,9 @@
@@ -189,6 +189,15 @@ index a0023e5..be1fd69 100644
      }
  
      inline css_units css_length::units() const
+@@ -144,6 +214,8 @@ namespace litehtml
+         return m_units;
+     }
+ 
++    // The number that calc(), sin() ... make, if it is one.
++    bool calc_number(const css_token& token, double& out);
+ } // namespace litehtml
+ 
+ #endif // LITEHTML_CSS_LENGTH_H
 diff --git a/include/litehtml/css_properties.h b/include/litehtml/css_properties.h
 index 1a54ba8..fe1454b 100644
 --- a/include/litehtml/css_properties.h
@@ -1134,7 +1143,7 @@ index 042f972..9718d0e 100644
          // `content` property against the document-wide quote nesting level. Returns true when any content
          // was regenerated.
 diff --git a/include/litehtml/document_container.h b/include/litehtml/document_container.h
-index be42e31..104891b 100644
+index be42e31..d52f90a 100644
 --- a/include/litehtml/document_container.h
 +++ b/include/litehtml/document_container.h
 @@ -19,6 +19,7 @@
@@ -1165,7 +1174,13 @@ index be42e31..104891b 100644
          virtual void pop_mask(litehtml::uint_ptr /*hdc*/) {}
  
          // Blending (https://drafts.fxtf.org/compositing-1/#mix-blend-mode). litehtml calls
-@@ -156,9 +159,32 @@ namespace litehtml
+@@ -151,14 +154,37 @@ namespace litehtml
+         // calls into an isolated surface and composite that surface onto what is below it with the
+         // given blend mode. Calls nest. A container that cannot blend may ignore both calls; such
+         // elements are then drawn normally. Blending never affects layout, hit testing or focus.
+-        virtual void push_blend(litehtml::uint_ptr /*hdc*/, litehtml::mix_blend_mode /*mode*/) {}
++        virtual void push_blend(litehtml::uint_ptr /*hdc*/, litehtml::mix_blend_mode /*mode*/, const litehtml::position& /*bounds*/, const litehtml::clipping* /*clip*/) {}
+         virtual void pop_blend(litehtml::uint_ptr /*hdc*/) {}
  
          // 2D CSS transforms (https://drafts.csswg.org/css-transforms-1/). litehtml calls push_transform()
          // before drawing a transformed element and its stacking context subtree, and pop_transform() after.
@@ -1668,10 +1683,10 @@ index ac4d711..8fe44e6 100644
                              const position* clip, const clipping* draw_clipping, const clipping* cur_clipping,
                              const clipping* abs_clipping, const clipping* fixed_clipping);
 diff --git a/include/litehtml/string_id.h b/include/litehtml/string_id.h
-index d5c7380..1f66af5 100644
+index d5c7380..582d79b 100644
 --- a/include/litehtml/string_id.h
 +++ b/include/litehtml/string_id.h
-@@ -170,7 +170,21 @@ namespace litehtml
+@@ -170,7 +170,22 @@ namespace litehtml
          _pointer_events_,
  
          // Details open attribute is appended here for the same reason.
@@ -1681,6 +1696,7 @@ index d5c7380..1f66af5 100644
 +        // Media features that describe the reader's preferences, and separate transform properties.
 +        _prefers_color_scheme_, _light_, _dark_, _prefers_reduced_motion_, _reduce_, _no_preference_,
 +        _prefers_contrast_, _more_, _less_, _custom_, _prefers_reduced_transparency_, _forced_colors_,
++        _empty_, _defined_, _popover_open_, _modal_, _required_, _optional_, _read_only_, _read_write_, _update_, _slow_, _fast_, _dynamic_range_, _video_dynamic_range_, _standard_, _high_, _color_gamut_, _srgb_, _p3_, _rec2020_, _inverted_colors_, _inverted_, _overflow_block_, _overflow_inline_, _scroll_, _paged_,
 +        _display_mode_, _browser_, _standalone_, _fullscreen_, _scripting_, _property_, _translate_, _scale_,
 +        _rotate_, _font_face_,
 +
@@ -2167,10 +2183,20 @@ index 0000000..0ee8f29
 +    }
 +} // namespace litehtml
 diff --git a/src/css_length.cpp b/src/css_length.cpp
-index befe651..6bb5d84 100644
+index befe651..507e0f0 100644
 --- a/src/css_length.cpp
 +++ b/src/css_length.cpp
-@@ -9,6 +9,21 @@
+@@ -1,14 +1,31 @@
+ #include "html.h"
+ #include "css_length.h"
++#include "css_parser.h"
+ #include <algorithm>
+ #include <cmath>
+ #include <limits>
++#include <map>
+ #include <iomanip>
+ #include <memory>
+ #include <sstream>
  
  namespace litehtml
  {
@@ -2192,7 +2218,120 @@ index befe651..6bb5d84 100644
      struct css_math_expression
      {
          enum operation
-@@ -137,6 +152,14 @@ namespace litehtml
+@@ -20,8 +37,91 @@ namespace litehtml
+             quotient,
+             minimum,
+             maximum,
+-            clamp
++            clamp,
++            // the functions from here on
++            round_nearest,
++            round_up,
++            round_down,
++            round_to_zero,
++            modulo,
++            remainder,
++            absolute,
++            signum,
++            sine,
++            cosine,
++            tangent,
++            arcsine,
++            arccosine,
++            arctangent,
++            arctangent2,
++            power,
++            root,
++            hypotenuse,
++            logarithm,
++            exponential
+         };
++        static const char* function_name(operation op)
++        {
++            static const char* const names[] = {"round(", "round(up, ", "round(down, ", "round(to-zero, ", "mod(", "rem(", "abs(", "sign(", "sin(",
++                                                "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(", "pow(", "sqrt(", "hypot(", "log(", "exp("};
++            return names[op - round_nearest];
++        }
++        double apply(double basis) const
++        {
++            const double a = args[0]->evaluate(basis), b = args.size() > 1 ? args[1]->evaluate(basis) : 1;
++            switch(op)
++            {
++            case round_nearest:
++                return std::isinf(b) ? 0 : std::floor(a / b + 0.5) * b;
++            case round_up:
++                return std::ceil(a / b) * b;
++            case round_down:
++                return std::floor(a / b) * b;
++            case round_to_zero:
++                return std::trunc(a / b) * b;
++            case modulo:
++                return a - b * std::floor(a / b);
++            case remainder:
++                return std::fmod(a, b);
++            case absolute:
++                return std::fabs(a);
++            case signum:
++                return a > 0 ? 1 : a < 0 ? -1 : a;
++            case sine:
++                return std::sin(a);
++            case cosine:
++                return std::cos(a);
++            case tangent:
++                return std::tan(a);
++            case arcsine:
++                return std::asin(a) * 180 / std::acos(-1.0); // angles that come out are degrees
++            case arccosine:
++                return std::acos(a) * 180 / std::acos(-1.0);
++            case arctangent:
++                return std::atan(a) * 180 / std::acos(-1.0);
++            case arctangent2:
++                return std::atan2(a, b) * 180 / std::acos(-1.0);
++            case power:
++                return std::pow(a, b);
++            case root:
++                return std::sqrt(a);
++            case logarithm:
++                return args.size() > 1 ? std::log(a) / std::log(b) : std::log(a);
++            case exponential:
++                return std::exp(a);
++            default:
++                {
++                    double sum = 0;
++                    for(const auto& arg : args)
++                    {
++                        const double x  = arg->evaluate(basis);
++                        sum            += x * x;
++                    }
++                    return std::sqrt(sum);
++                }
++            }
++        }
++
+         operation                                               op               = literal;
+         double                                                  value            = 0;
+         css_units                                               unit             = css_units_none;
+@@ -62,7 +162,7 @@ namespace litehtml
+                 text << std::setprecision(std::numeric_limits<double>::max_digits10) << value << suffix;
+                 return text.str();
+             }
+-            const char* name      = op == minimum ? "min(" : op == maximum ? "max(" : op == clamp ? "clamp(" : "calc(";
++            const char* name      = op == minimum ? "min(" : op == maximum ? "max(" : op == clamp ? "clamp(" : op > clamp ? function_name(op) : "calc(";
+             const char* separator = op == sum          ? " + "
+                                     : op == difference ? " - "
+                                     : op == product    ? " * "
+@@ -100,6 +200,10 @@ namespace litehtml
+             {
+                 return unit == css_units_percentage ? (length_power ? basis * value / 100 : value / 100) : value;
+             }
++            if(op > clamp)
++            {
++                return apply(basis);
++            }
+             double result = args[0] ? args[0]->evaluate(basis) : -std::numeric_limits<double>::infinity();
+             if(op == clamp)
+             {
+@@ -137,6 +241,14 @@ namespace litehtml
          }
      };
  
@@ -2207,8 +2346,15 @@ index befe651..6bb5d84 100644
      namespace
      {
          using expression = std::shared_ptr<const css_math_expression>;
-@@ -212,7 +235,7 @@ namespace litehtml
+@@ -210,9 +322,14 @@ namespace litehtml
+                         {
+                             node->percentage_power = 1;
                          }
++                    } else if(token.type == DIMENSION && is_one_of(lowcase(token.unit()), "deg", "rad", "grad", "turn"))
++                    {
++                        // An angle is only good for sin() and its like here: a number, in radians.
++                        const auto unit  = lowcase(token.unit());
++                        node->value     *= unit == "deg" ? std::acos(-1.0) / 180 : unit == "grad" ? std::acos(-1.0) / 200 : unit == "turn" ? 2 * std::acos(-1.0) : 1;
                      } else if(token.type == DIMENSION)
                      {
 -                        const auto unit = css_values(css_units_strings).value_index(lowcase(token.unit()));
@@ -2216,7 +2362,81 @@ index befe651..6bb5d84 100644
                          if(!unit || *unit == css_units_none || *unit == css_units_percentage)
                          {
                              return nullptr;
-@@ -440,26 +463,26 @@ namespace litehtml
+@@ -316,6 +433,64 @@ namespace litehtml
+                 return index == tokens.size() ? result : nullptr;
+             }
+ 
++            // round() mod() rem() abs() sign() sin() ... exp()
++            static expression other_function(const std::string& name, const css_token& token, int options, int depth)
++            {
++                static const std::map<std::string, std::pair<math::operation, int>> known = {
++                    {"round", {math::round_nearest, 2}}, {"mod", {math::modulo, 2}},          {"rem", {math::remainder, 2}},
++                    {"abs", {math::absolute, 1}},        {"sign", {math::signum, 1}},         {"sin", {math::sine, 1}},
++                    {"cos", {math::cosine, 1}},          {"tan", {math::tangent, 1}},         {"asin", {math::arcsine, 1}},
++                    {"acos", {math::arccosine, 1}},      {"atan", {math::arctangent, 1}},     {"atan2", {math::arctangent2, 2}},
++                    {"pow", {math::power, 2}},           {"sqrt", {math::root, 1}},           {"hypot", {math::hypotenuse, 0}},
++                    {"log", {math::logarithm, 0}},       {"exp", {math::exponential, 1}}};
++                const auto found = known.find(name);
++                if(found == known.end())
++                {
++                    return nullptr;
++                }
++                auto node = std::make_shared<math>();
++                node->op  = found->second.first;
++                auto list = parse_comma_separated_list(token.value);
++                if(name == "round" && !list.empty())
++                {
++                    css_token_vector first;
++                    std::copy_if(list[0].begin(), list[0].end(), std::back_inserter(first), [](const css_token& t) { return t.type != WHITESPACE; });
++                    const std::string how = first.size() == 1 ? first[0].ident() : "";
++                    if(is_one_of(how, "nearest", "up", "down", "to-zero"))
++                    {
++                        node->op = how == "up" ? math::round_up : how == "down" ? math::round_down : how == "to-zero" ? math::round_to_zero : math::round_nearest;
++                        list.erase(list.begin());
++                    }
++                }
++                for(const auto& part : list)
++                {
++                    auto arg = math_parser(part, options, depth + 1).parse();
++                    if(!arg || (!node->args.empty() && (arg->length_power != node->args[0]->length_power || arg->percentage_power != node->args[0]->percentage_power)))
++                    {
++                        return nullptr;
++                    }
++                    node->percentage       = node->percentage || arg->percentage;
++                    node->needs_conversion = node->needs_conversion || arg->needs_conversion;
++                    node->tree_depth       = std::max(node->tree_depth, arg->tree_depth + 1);
++                    node->args.push_back(arg);
++                }
++                const int  want  = found->second.second, count = static_cast<int>(node->args.size());
++                const bool plain = count && node->args[0]->length_power == 0 && node->args[0]->percentage_power == 0;
++                if(!count || node->tree_depth > 128 || (want && count != want && !(name == "round" && count == 1 && plain)) || (name == "log" && count > 2))
++                {
++                    return nullptr;
++                }
++                if(node->op <= math::absolute || node->op == math::hypotenuse) // these keep what they are given
++                {
++                    node->length_power     = node->args[0]->length_power;
++                    node->percentage_power = node->args[0]->percentage_power;
++                } else if(!plain && node->op != math::signum && node->op != math::arctangent2)
++                {
++                    return nullptr;
++                }
++                return node;
++            }
++
+             static expression function(const css_token& token, int options, int depth = 0)
+             {
+                 if(depth > 128)
+@@ -329,7 +504,7 @@ namespace litehtml
+                 }
+                 if(name != "min" && name != "max" && name != "clamp")
+                 {
+-                    return nullptr;
++                    return other_function(name, token, options, depth);
+                 }
+                 auto node    = std::make_shared<math>();
+                 node->op     = name == "min" ? math::minimum : name == "max" ? math::maximum : math::clamp;
+@@ -440,26 +615,26 @@ namespace litehtml
  
      bool css_length::has_percentage() const
      {
@@ -2250,7 +2470,7 @@ index befe651..6bb5d84 100644
          }
          return m_units == css_units_percentage && std::fpclassify(m_value) != FP_ZERO;
      }
-@@ -470,7 +493,7 @@ namespace litehtml
+@@ -470,7 +645,7 @@ namespace litehtml
          {
              return 0;
          }
@@ -2259,7 +2479,7 @@ index befe651..6bb5d84 100644
      }
  
      pixel_t css_length::calc_percent(pixel_t width) const
-@@ -479,9 +502,9 @@ namespace litehtml
+@@ -479,9 +654,9 @@ namespace litehtml
          {
              return 0_px;
          }
@@ -2271,7 +2491,7 @@ index befe651..6bb5d84 100644
              if(m_units == css_units_percentage)
              {
                  value *= width.value();
-@@ -493,13 +516,13 @@ namespace litehtml
+@@ -493,13 +668,13 @@ namespace litehtml
  
      void css_length::resolve_units(const std::function<float(float, css_units)>& convert)
      {
@@ -2288,7 +2508,25 @@ index befe651..6bb5d84 100644
          }
          if(!has_percentage())
          {
-@@ -540,8 +563,7 @@ namespace litehtml
+@@ -513,6 +688,17 @@ namespace litehtml
+         }
+     }
+ 
++    bool calc_number(const css_token& token, double& out)
++    {
++        const auto expr = token.type == CV_FUNCTION ? math_parser::function(token, f_number) : nullptr;
++        if(!expr || expr->length_power || expr->percentage_power)
++        {
++            return false;
++        }
++        out = expr->evaluate(0);
++        return std::isfinite(out);
++    }
++
+     bool css_length::from_token(const css_token& token, int options, css_values keywords)
+     {
+         if(token.type == CV_FUNCTION)
+@@ -540,8 +726,7 @@ namespace litehtml
              {
                  return false;
              }
@@ -2298,7 +2536,7 @@ index befe651..6bb5d84 100644
              m_is_predefined = false;
              m_units         = unit;
              m_value         = 0;
-@@ -570,7 +592,7 @@ namespace litehtml
+@@ -570,7 +755,7 @@ namespace litehtml
                  return false;
              }
  
@@ -2307,7 +2545,7 @@ index befe651..6bb5d84 100644
              // note: 1none and 1\% are invalid
              if(!idx.has_value() || idx.value() == css_units_none || idx.value() == css_units_percentage)
              {
-@@ -615,17 +637,17 @@ namespace litehtml
+@@ -615,17 +800,17 @@ namespace litehtml
  
      std::string css_length::to_string() const
      {
@@ -3423,6 +3661,35 @@ index f0cf112..291e2df 100644
      {
          if(s.color.alpha == 0)
          {
+diff --git a/src/css_selector.cpp b/src/css_selector.cpp
+index 7d2e3d2..d9e804f 100644
+--- a/src/css_selector.cpp
++++ b/src/css_selector.cpp
+@@ -473,6 +473,12 @@ namespace litehtml
+             }
+             return selector;
+         }
++        if(name == "dir")
++        {
++            css_attribute_selector selector(select_pseudo_class, name);
++            selector.value = lowcase(get_repr(token.value));
++            return selector;
++        }
+         if(name == "lang") // https://www.w3.org/TR/selectors-4/#the-lang-pseudo
+         {
+             css_attribute_selector selector(select_pseudo_class, name);
+@@ -521,6 +527,11 @@ namespace litehtml
+             // for :host outside a shadow tree. Listed here so that a rule such as `:root, :host { ... }`
+             // keeps its other selectors instead of being dropped entirely.
+             "host",
++            // Matched against the attributes, see html_tag::select_pseudoclass.
++            "defined", "popover-open", "modal", "open", "required", "optional", "read-only", "read-write",
++            // Never the case here, but the other selectors of the rule are to hold.
++            "fullscreen", "-webkit-full-screen", "picture-in-picture", "autofill", "-webkit-autofill", "indeterminate", "user-invalid",
++            "user-valid", "invalid", "valid", "in-range", "out-of-range", "playing", "paused", "muted", "current", "past", "future",
+         };
+         return supported_simple_pseudo_classes.count(lowcase(name)) == 1;
+     }
 diff --git a/src/document.cpp b/src/document.cpp
 index 3e60d40..51d2e9f 100644
 --- a/src/document.cpp
@@ -5431,8 +5698,21 @@ index f05dd1d..f3cb0af 100644
              {
                  stretch_full_width   = true;
                  stretch_render_width = full_width;
+diff --git a/src/gradient.cpp b/src/gradient.cpp
+index f6bc45d..ce5afda 100644
+--- a/src/gradient.cpp
++++ b/src/gradient.cpp
+@@ -226,7 +226,7 @@ namespace litehtml
+     template <class T> // T == css_length or float
+     bool parse_color_stop_list(const std::vector<css_token_vector>& list, gradient& grad, document_container* container)
+     {
+-        if(list.size() < 2) // at least two color-stops must be present
++        if(list.size() < 2 && (list.empty() || list[0].size() != 3)) // two color stops, or one with two places
+         {
+             return false;
+         }
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
-index 24b701e..7bfdc99 100644
+index 24b701e..6697875 100644
 --- a/src/html_tag.cpp
 +++ b/src/html_tag.cpp
 @@ -4,6 +4,7 @@
@@ -5860,7 +6140,55 @@ index 24b701e..7bfdc99 100644
                  if(attr.name == _after_)
                  {
                      if(selector.m_attrs.size() == 1 && selector.m_tag == star_id && m_tag != __tag_after_)
-@@ -785,7 +1145,7 @@ namespace litehtml
+@@ -682,6 +1042,47 @@ namespace litehtml
+ 
+         switch(sel.name)
+         {
++        case _dir_:
++            {
++                std::string dir = "ltr";
++                for(element::ptr el = shared_from_this(); el; el = el->parent())
++                {
++                    const char* own = el->get_attr("dir");
++                    if(own && is_one_of(lowcase(own), "ltr", "rtl"))
++                    {
++                        dir = lowcase(own);
++                        break;
++                    }
++                }
++                return dir == trim(sel.value) ? select_match : select_no_match;
++            }
++        case _empty_:
++            for(const auto& child : children())
++            {
++                if(!child->is_comment())
++                {
++                    return select_no_match;
++                }
++            }
++            break;
++        case _defined_:
++            break;
++        case _popover_open_:
++            return get_attr("data-popover-open") ? select_match : select_no_match;
++        case _modal_:
++            return m_tag == _dialog_ && get_attr("open") ? select_match : select_no_match;
++        case _open_:
++            return get_attr("open") ? select_match : select_no_match;
++        case _required_:
++        case _optional_:
++            return is_one_of(tag(), _input_, _select_, _textarea_) && (get_attr("required") != nullptr) == (sel.name == _required_)
++                       ? select_match
++                       : select_no_match;
++        case _read_only_:
++        case _read_write_:
++            return (is_one_of(tag(), _input_, _textarea_) && !get_attr("readonly") && !is_disabled()) == (sel.name == _read_write_)
++                       ? select_match
++                       : select_no_match;
+         case _only_child_:
+             if(!el_parent || !el_parent->is_only_child(shared_from_this(), false))
+             {
+@@ -785,7 +1186,7 @@ namespace litehtml
                  append_descendants = [&](const element::ptr& source, std::vector<element::ptr>& result) {
                      for(const auto& child : source->children())
                      {
@@ -5869,7 +6197,7 @@ index 24b701e..7bfdc99 100644
                          {
                              continue;
                          }
-@@ -803,7 +1163,7 @@ namespace litehtml
+@@ -803,7 +1204,7 @@ namespace litehtml
                      {
                          for(const auto& child : source->children())
                          {
@@ -5878,7 +6206,7 @@ index 24b701e..7bfdc99 100644
                              {
                                  result.push_back(child);
                              }
-@@ -819,7 +1179,7 @@ namespace litehtml
+@@ -819,7 +1220,7 @@ namespace litehtml
                          bool found_source = false;
                          for(const auto& sibling : sibling_parent->children())
                          {
@@ -5887,7 +6215,7 @@ index 24b701e..7bfdc99 100644
                              {
                                  continue;
                              }
-@@ -1057,6 +1417,25 @@ namespace litehtml
+@@ -1057,6 +1458,25 @@ namespace litehtml
                  add_attr_property(_direction_, {css_token(IDENT, value)});
              }
          }
@@ -5913,7 +6241,7 @@ index 24b701e..7bfdc99 100644
          for(auto& el : m_children)
          {
              el->parse_attributes();
-@@ -1315,7 +1694,8 @@ namespace litehtml
+@@ -1315,7 +1735,8 @@ namespace litehtml
          const pixel_t reach      = box_shadow_reach(m_css->get_box_shadows());
          position      reach_box  = border_box_in;
          reach_box               += margins{reach, reach, reach, reach};
@@ -5923,7 +6251,7 @@ index 24b701e..7bfdc99 100644
          {
              return;
          }
-@@ -1462,6 +1842,13 @@ namespace litehtml
+@@ -1462,6 +1883,13 @@ namespace litehtml
          if(bg)
          {
              int num_layers = bg->get_layers_number();
@@ -5937,7 +6265,7 @@ index 24b701e..7bfdc99 100644
              for(int i = num_layers - 1; i >= 0; i--)
              {
                  background_layer layer;
-@@ -1492,6 +1879,12 @@ namespace litehtml
+@@ -1492,6 +1920,12 @@ namespace litehtml
  
                  bg->draw_layer(hdc, i, layer, get_document()->container(), clip_chain);
              }
@@ -5950,7 +6278,7 @@ index 24b701e..7bfdc99 100644
          }
          position padding_box  = shadow_box;
          padding_box          -= border_widths;
-@@ -1587,9 +1980,42 @@ namespace litehtml
+@@ -1587,9 +2021,42 @@ namespace litehtml
          }
      }
  
@@ -5993,7 +6321,7 @@ index 24b701e..7bfdc99 100644
          // In the collapsing border model the borders of the internal table boxes are resolved and
          // painted by the table grid, and the table's own border is replaced by the outer collapsed
          // ones (CSS 2.1 17.6.2).
-@@ -1715,6 +2141,8 @@ namespace litehtml
+@@ -1715,6 +2182,8 @@ namespace litehtml
                                                            const position* clip, const clipping* clip_chain,
                                                            const std::shared_ptr<render_item>& ri)
      {
@@ -6002,7 +6330,7 @@ index 24b701e..7bfdc99 100644
          const bool paint_own_borders =
              m_css->get_border_collapse() != border_collapse_collapse ||
              !(is_one_of(m_css->get_display(), display_table_row, display_table_row_group, display_table_header_group,
-@@ -2096,35 +2524,24 @@ namespace litehtml
+@@ -2096,35 +2565,24 @@ namespace litehtml
                                                                       bool                apply_pseudo /*= true*/,
                                                                       bool*               is_pseudo /*= 0*/)
      {
@@ -6053,7 +6381,7 @@ index 24b701e..7bfdc99 100644
          }
          return nullptr;
      }
-@@ -2132,33 +2549,22 @@ namespace litehtml
+@@ -2132,33 +2590,22 @@ namespace litehtml
      litehtml::element::ptr litehtml::html_tag::find_sibling(const element::ptr& el, const css_selector& selector,
                                                              bool apply_pseudo /*= true*/, bool* is_pseudo /*= 0*/)
      {
@@ -6099,7 +6427,7 @@ index 24b701e..7bfdc99 100644
              }
          }
          return nullptr;
-@@ -2295,7 +2701,9 @@ namespace litehtml
+@@ -2295,7 +2742,9 @@ namespace litehtml
  
              usel.m_used = false;
  
@@ -6111,7 +6439,7 @@ index 24b701e..7bfdc99 100644
                  int apply = select(*usel.m_selector, false);
  
 diff --git a/src/media_query.cpp b/src/media_query.cpp
-index a914b18..d75ff16 100644
+index a914b18..366d7b5 100644
 --- a/src/media_query.cpp
 +++ b/src/media_query.cpp
 @@ -7,6 +7,8 @@
@@ -6123,7 +6451,7 @@ index a914b18..d75ff16 100644
      namespace
      {
          constexpr auto less_than_or_equal_to    = u'\u2A7D';
-@@ -112,6 +114,19 @@ namespace litehtml
+@@ -112,6 +114,31 @@ namespace litehtml
              return compare(pointer_keyword(feat.pointer));
          case _any_pointer_:
              return compare(pointer_keyword(feat.any_pointer));
@@ -6140,10 +6468,22 @@ index a914b18..d75ff16 100644
 +            return compare(_browser_);
 +        case _scripting_:
 +            return compare(_enabled_);
++        case _update_:
++            return compare(_slow_);
++        case _dynamic_range_:
++        case _video_dynamic_range_:
++            return compare(_standard_);
++        case _color_gamut_:
++            return compare(_srgb_);
++        case _inverted_colors_:
++            return compare(_none_);
++        case _overflow_block_:
++        case _overflow_inline_:
++            return compare(_scroll_);
          default:
              assert(0); // must never happen, unknown media features are handled in parse_media_feature
              return false;
-@@ -528,6 +543,19 @@ namespace litehtml
+@@ -528,6 +555,26 @@ namespace litehtml
          {"pointer",             {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
          {"any-pointer",         {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
  
@@ -6159,10 +6499,26 @@ index a914b18..d75ff16 100644
 +        {"forced-colors",                {_discrete_, _keyword_, {_none_, _active_}}},
 +        {"display-mode",                 {_discrete_, _keyword_, {_browser_, _standalone_, _fullscreen_}}},
 +        {"scripting",                    {_discrete_, _keyword_, {_none_, _enabled_}}},
++        {"update",                       {_discrete_, _keyword_, {_none_, _slow_, _fast_}}},
++        {"dynamic-range",                {_discrete_, _keyword_, {_standard_, _high_}}},
++        {"video-dynamic-range",          {_discrete_, _keyword_, {_standard_, _high_}}},
++        {"color-gamut",                  {_discrete_, _keyword_, {_srgb_, _p3_, _rec2020_}}},
++        {"inverted-colors",              {_discrete_, _keyword_, {_none_, _inverted_}}},
++        {"overflow-block",               {_discrete_, _keyword_, {_none_, _scroll_, _paged_}}},
++        {"overflow-inline",              {_discrete_, _keyword_, {_none_, _scroll_}}},
 +
          ////////////////////////////////////////////////
          // Deprecated Media Features
          ////////////////////////////////////////////////
+@@ -587,7 +634,7 @@ namespace litehtml
+                 std::string    unit          = lowcase(val[0].unit());
+                 constexpr auto allowed_units = split_css_values<4>("dpi;dpcm;dppx;x"); // x == dppx
+                 // The allowed range of <resolution> values always excludes negative values
+-                if(css_values(allowed_units).has(unit) || val[0].n.number < 0)
++                if(!css_values(allowed_units).has(unit) || val[0].n.number < 0)
+                 {
+                     return false;
+                 }
 diff --git a/src/render_inline_context.cpp b/src/render_inline_context.cpp
 index dc79d14..fa33a6c 100644
 --- a/src/render_inline_context.cpp
@@ -6242,7 +6598,7 @@ index dc79d14..fa33a6c 100644
          {
              return;
 diff --git a/src/render_item.cpp b/src/render_item.cpp
-index 8d7e381..aedb3df 100644
+index 8d7e381..1a17d19 100644
 --- a/src/render_item.cpp
 +++ b/src/render_item.cpp
 @@ -48,11 +48,17 @@ namespace
@@ -6263,7 +6619,7 @@ index 8d7e381..aedb3df 100644
      const float                   opacity   = el->src_el()->css().get_opacity();
      litehtml::document::ptr       doc       = el->src_el()->get_document();
      litehtml::document_container* container = doc->container();
-@@ -65,9 +71,18 @@ void litehtml::draw_element_layer(const std::shared_ptr<litehtml::render_item>&
+@@ -65,18 +71,27 @@ void litehtml::draw_element_layer(const std::shared_ptr<litehtml::render_item>&
      const bool transformed =
          el->has_paint_transform() && el->creates_stacking_context() && el->compute_paint_transform(x, y, xform);
  
@@ -6283,7 +6639,9 @@ index 8d7e381..aedb3df 100644
          doc->enter_paint_transform();
      }
      if(blended)
-@@ -76,7 +91,7 @@ void litehtml::draw_element_layer(const std::shared_ptr<litehtml::render_item>&
+     {
+-        container->push_blend(hdc, blend);
++        container->push_blend(hdc, blend, bounds, draw_clipping);
      }
      if(layer)
      {
@@ -6635,7 +6993,7 @@ index ded6d69..ef61af2 100644
              {
                  table_cell* cell = m_grid->cell(col, row);
 diff --git a/src/style.cpp b/src/style.cpp
-index 165b2ff..d8e98af 100644
+index 165b2ff..fd55f5e 100644
 --- a/src/style.cpp
 +++ b/src/style.cpp
 @@ -295,7 +295,7 @@ namespace litehtml
@@ -6797,7 +7155,52 @@ index 165b2ff..d8e98af 100644
              {
                  clip_found = true;
              } else
-@@ -3972,25 +4078,28 @@ namespace litehtml
+@@ -2935,6 +3041,44 @@ namespace litehtml
+             return true;
+         }
+ 
++        // image-set(): the first that can be shown and is meant for a screen like this one
++        if(tok.type == CV_FUNCTION && is_one_of(lowcase(tok.name()), "image-set", "-webkit-image-set"))
++        {
++            const css_token_vector* best = nullptr;
++            const auto              list = parse_comma_separated_list(tok.value);
++            for(const auto& item : list)
++            {
++                bool plain = item.size() == 1, known = !item.empty();
++                for(const auto& t : item)
++                {
++                    plain = plain || (t.type == DIMENSION && is_one_of(lowcase(t.unit()), "x", "dppx") && t.n.number <= 1);
++                    if(t.type == CV_FUNCTION && lowcase(t.name()) == "type" && t.value.size() == 1)
++                    {
++                        known = is_one_of(lowcase(t.value[0].str()), "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml");
++                    }
++                }
++                if(known && (!best || plain))
++                {
++                    best = &item;
++                    if(plain)
++                    {
++                        break;
++                    }
++                }
++            }
++            if(!best)
++            {
++                return false;
++            }
++            if((*best)[0].type == STRING)
++            {
++                bg_image.type = image::type_url;
++                bg_image.url  = trim((*best)[0].str());
++                return true;
++            }
++            return lowcase((*best)[0].name()) != "image-set" && parse_bg_image((*best)[0], bg_image, container);
++        }
++
+         if(parse_gradient(tok, bg_image.m_gradient, container))
+         {
+             bg_image.type = image::type_gradient;
+@@ -3972,25 +4116,28 @@ namespace litehtml
  
      void style::add_parsed_property(string_id name, const property_value& propval)
      {
@@ -7551,10 +7954,57 @@ index 3873c64..22fccf4 100644
              {
                  // Universal ::selection rules are collected by the document once; only the scoped ones are kept
 diff --git a/src/web_color.cpp b/src/web_color.cpp
-index 4893bcc..0e4fd81 100644
+index 4893bcc..62fe0d2 100644
 --- a/src/web_color.cpp
 +++ b/src/web_color.cpp
-@@ -477,9 +477,339 @@ namespace litehtml
+@@ -3,6 +3,8 @@
+ 
+ #include <cmath>
+ #include "css_parser.h"
++#include "css_length.h"
++#include <functional>
+ #include "os_types.h"
+ #include "document_container.h"
+ 
+@@ -394,7 +396,7 @@ namespace litehtml
+     // https://drafts.csswg.org/css-color-4/#the-hsl-notation
+     bool parse_hsl_func(const css_token& tok, web_color& color)
+     {
+-        if(tok.type != CV_FUNCTION || !is_one_of(lowcase(tok.name()), "hsl", "hsla"))
++        if(tok.type != CV_FUNCTION || !is_one_of(lowcase(tok.name()), "hsl", "hsla", "hwb"))
+         {
+             return false;
+         }
+@@ -453,6 +455,28 @@ namespace litehtml
+         // no percent calculation needed for sat and lit because 0% ~ 0, 100% ~ 100
+         float sat = s.val();
+         float lit = l.val();
++        if(lowcase(tok.name()) == "hwb") // https://drafts.csswg.org/css-color-4/#the-hwb-notation
++        {
++            if(n != 1)
++            {
++                return false;
++            }
++            float white = clamp(sat / 100, 0, 1), black = clamp(lit / 100, 0, 1), c[3];
++            if(white + black > 1)
++            {
++                white /= white + black;
++                black  = 1 - white;
++            }
++            hsl_to_rgb(hue, 100, 50, c[0], c[1], c[2]);
++            for(float& x : c)
++            {
++                x = clamp(x, 0, 1) * (1 - white - black) + white;
++            }
++            const double to[3] = {c[0], c[1], c[2]};
++            const auto   byte_ = [](double x) { return static_cast<byte>(std::lround(std::min(1.0, std::max(0.0, x)) * 255)); };
++            color              = web_color(byte_(to[0]), byte_(to[1]), byte_(to[2]), byte_(a.units() == css_units_percentage ? a.val() / 100 : a.val()));
++            return true;
++        }
+         // For historical reasons, if the saturation is less than 0% it is clamped to 0% at parsed-value time, before
+         // being converted to an sRGB color.
+         if(sat < 0)
+@@ -477,9 +501,364 @@ namespace litehtml
      }
  
      // https://drafts.csswg.org/css-color-5/#typedef-color-function
@@ -7562,8 +8012,7 @@ index 4893bcc..0e4fd81 100644
 +    // Colors in other spaces are converted to sRGB as they are read.
 +    // https://drafts.csswg.org/css-color-4/#color-conversion-code
 +    namespace
-     {
--        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color);
++    {
 +        struct color_channels
 +        {
 +            double v[3] = {0, 0, 0};
@@ -7750,6 +8199,31 @@ index 4893bcc..0e4fd81 100644
 +            } else if(t.type == PERCENTAGE)
 +            {
 +                out = t.n.number / 100.0 * (at_ == 4 ? 1.0 : full[at_]);
++            } else if(t.type == CV_FUNCTION)
++            {
++                // calc(l - .1): the letters stand for the numbers of the color it starts from
++                css_token                                   sum = t;
++                const std::function<void(css_token_vector&)> fill = [&](css_token_vector& list) {
++                    for(auto& x : list)
++                    {
++                        const std::string id = x.type == IDENT ? x.ident() : "";
++                        const size_t      k  = id.size() == 1 ? std::string(names).find(id) : std::string::npos;
++                        if(from && (id == "alpha" || k != std::string::npos))
++                        {
++                            x = css_token(NUMBER, static_cast<float>(id == "alpha" ? known.a : known.v[k] * (rgb ? 255 : 1)), css_number_number);
++                        } else if(x.type == CV_FUNCTION || x.type == ROUND_BLOCK)
++                        {
++                            fill(x.value);
++                        }
++                    }
++                };
++                fill(sum.value);
++                double value;
++                if(!calc_number(sum, value))
++                {
++                    return false;
++                }
++                out = value / (rgb && at_ < 3 ? 255.0 : 1.0);
 +            } else if(polar && at_ == 2 && parse_angle(t, angle))
 +            {
 +                out = angle;
@@ -7890,13 +8364,14 @@ index 4893bcc..0e4fd81 100644
 +    }
 +
 +    bool parse_func_color(const css_token& tok, web_color& color, document_container* container)
-+    {
+     {
+-        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color);
 +        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color) || parse_wide_func(tok, color, container) ||
 +               parse_color_mix(tok, color, container) || parse_light_dark(tok, color, container);
      }
  
      std::string resolve_name(const std::string& name, document_container* container)
-@@ -523,7 +853,7 @@ namespace litehtml
+@@ -523,7 +902,7 @@ namespace litehtml
      // https://drafts.csswg.org/css-color-5/#typedef-color
      bool parse_color(const css_token& tok, web_color& color, document_container* container)
      {

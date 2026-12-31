@@ -4,6 +4,8 @@
 No screen needed, only localhost is contacted. Run: python3 tests/test_scripts.py
 """
 
+import hashlib
+import hmac
 import http.server
 import os
 import sys
@@ -362,6 +364,90 @@ def main():
         p.textContent = r.join(' ');</script>""")
     one.eng.stop()
     check("forms and fields by their name", "function 7 7 2 IMG string  3 3" in one.page.html, one.text())
+    one = Tab(here + "/", """<p id=p></p><script>(async () => {
+        const S = crypto.subtle, k = Uint8Array.from({length: 32}, (_, i) => i), d = Uint8Array.from({length: 100}, (_, i) => i), r = [];
+        const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
+        for (const n of [0, 1, 55, 56, 111, 112, 300]) for (const how of ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']) r.push(hex(await S.digest(how, new Uint8Array(n).fill(7))).slice(0, 12));
+        for (const how of ['SHA-1', 'SHA-256', 'SHA-512']) for (const size of [5, 32, 200]) {
+          const key = await S.importKey('raw', new Uint8Array(size).fill(9), {name: 'HMAC', hash: how}, false, ['sign', 'verify']), mark = await S.sign('HMAC', key, d);
+          r.push(hex(mark).slice(0, 12)); if (!await S.verify('HMAC', key, mark, d) || await S.verify('HMAC', key, mark, k)) r.push('verify'); }
+        for (const [how, size] of [[{name: 'AES-GCM', iv: k.slice(0, 12), additionalData: new TextEncoder().encode('extra')}, 32], [{name: 'AES-GCM', iv: k.slice(0, 16)}, 16],
+            [{name: 'AES-CBC', iv: k.slice(0, 16)}, 24], [{name: 'AES-CTR', counter: new Uint8Array(16).fill(255), length: 128}, 16]]) {
+          const key = await S.importKey('raw', k.slice(0, size), how.name, false, ['encrypt', 'decrypt']), c = await S.encrypt(how, key, d);
+          r.push(hex(await S.digest('SHA-256', c)).slice(0, 12)); if (hex(await S.decrypt(how, key, c)) !== hex(d)) r.push('back');
+          if (how.additionalData) { new Uint8Array(c)[3] ^= 1; r.push(await S.decrypt(how, key, c).then(() => 'read', e => e.name)); } }
+        r.push(await S.exportKey('raw', await S.importKey('raw', k, 'AES-GCM', false, [])).then(() => 'out', e => e.name));
+        p.textContent = r.join(' '); })().catch(e => { p.textContent = 'broken ' + e; })</script>""")
+    one.wait(lambda: "InvalidAccess" in one.text() or "broken" in one.text(), 15)
+    one.eng.stop()
+    ways, numbers = ("sha1", "sha256", "sha384", "sha512"), bytes(range(100))
+    want = [hashlib.new(how, b"\7" * n).hexdigest()[:12] for n in (0, 1, 55, 56, 111, 112, 300) for how in ways]
+    want += [hmac.new(b"\t" * size, numbers, how).hexdigest()[:12] for how in ("sha1", "sha256", "sha512") for size in (5, 32, 200)]
+    want += ["ca7dfc3a2453", "OperationError", "8b85b2ccff50", "7473d1e72758", "35361638adde", "InvalidAccessError"]      # as another program encrypts it
+    check("encryption", one.text().split() == want, (one.text().split(), want))
+
+    one = Tab(here + "/", """<button id=a popovertarget=m>menu</button><div id=m popover>choices <button id=x popovertarget=m popovertargetaction=hide>shut</button></div>
+        <div id=n popover>second</div><button id=c commandfor=dl command=show-modal>ask</button><dialog id=dl>question <button id=q commandfor=dl command=close value=ok>fine</button></dialog>
+        <details name=g open id=d1><summary id=s1>one</summary>first</details><details name=g id=d2><summary id=s2>two</summary>other</details><p id=p></p><script>
+        const log = t => { p.textContent += t + ' '; };
+        for (const x of [m, n]) { x.addEventListener('beforetoggle', e => log(x.id + '?' + e.newState)); x.addEventListener('toggle', e => log(x.id + '!' + e.newState + x.matches(':popover-open'))); }
+        dl.addEventListener('close', () => log('closed:' + dl.returnValue)); d2.addEventListener('toggle', () => log('d2:' + d1.open + d2.open));
+        </script>""")
+    seen = ["choices" in one.text(), "question" in one.text()]
+    def press(label, what):
+        words = [i[2].link for i in one.page.items if i[0] == "word" and i[1] == label]
+        one.act("click", lambda n: n in words or isinstance(n, Field) and n.label() == label)
+        one.wait(lambda: what in one.text(), 5)
+        one.settle(0.2)
+        return one.text()
+    text = press("menu", "m!opentrue")
+    seen += ["m?open m!opentrue" in text, "choices" in text]
+    text = press("shut", "m!closedfalse")
+    seen += ["m?closed m!closedfalse" in text, "choices" in text]
+    press("menu", "m!opentrue m?closed m!closedfalse m?open m!opentrue")
+    text = press("ask", "question")
+    seen += ["question" in text, "choices" in text]
+    text = press("fine", "closed:ok")
+    seen += ["closed:ok" in text, "question" in text]
+    text = press("two", "d2:falsetrue")
+    seen += ["d2:falsetrue" in text]
+    one.eng.stop()
+    check("popovers, buttons that open things, one <details> at a time", seen == [False, False, True, True, True, False, True, False, True, False, True], (seen, text))
+
+    one = Tab(here + "/", """<style>:root{--c:red;--n: 4px}.k{--c:blue}</style><div class=k><i id=e>x</i></div><form id=f><input name=i value=1><button id=b name=b value=v>s</button></form><p id=p></p><script>(async () => {
+        const r = {}, tick = ms => new Promise(ok => setTimeout(ok, ms));
+        const sent = [...new FormData(f, b)].join(';'); r.submitter = sent === 'i,1;b,v' || sent && [...new FormData(f)].join(';') === 'i,1';
+        const c = new AbortController(); let n = 0; b.addEventListener('zz', () => n++, {signal: c.signal}); addEventListener('zz', () => n++, {signal: c.signal});
+        b.dispatchEvent(new Event('zz')); dispatchEvent(new Event('zz')); c.abort(); b.dispatchEvent(new Event('zz')); dispatchEvent(new Event('zz')); r.signal = n === 2;
+        r.variables = getComputedStyle(e).getPropertyValue('--c') === 'blue' && getComputedStyle(f).getPropertyValue('--c') === 'red' && getComputedStyle(e).getPropertyValue('--n') === '4px';
+        r.supports = CSS.supports('display', 'grid') && CSS.supports('(display: grid) and (not (display: masonry))') && !CSS.supports('nonsense', '1') && CSS.supports('selector(a > b)') && !CSS.supports('width: anchor-size(width)');
+        r.escape = CSS.escape('1a.b') === '\\\\31 a\\\\.b' && CSS.escape('-') === '\\\\-';
+        performance.mark('a'); performance.mark('b', {startTime: performance.getEntriesByName('a')[0].startTime + 5}); r.measure = performance.measure('m', 'a', 'b').duration === 5 && performance.getEntriesByType('measure').length === 1;
+        let done = ''; const a = e.animate([{opacity: 0}, {opacity: 0.5, marginTop: '3px'}], {duration: 20, fill: 'forwards'}); a.onfinish = () => { done += 'f'; }; await a.finished; await tick(5);
+        r.animation = done === 'f' && e.style.opacity === '0.5' && e.style.marginTop === '3px' && a.playState === 'finished';
+        const b2 = e.animate({opacity: [0, 1]}, 500); b2.cancel(); r.cancelled = await b2.finished.then ? b2.playState === 'idle' && e.style.opacity === '0.5' : false;
+        await cookieStore.set('ck', 'one'); r.cookies = (await cookieStore.get('ck')).value === 'one';
+        r.modules = (await import('data:text/javascript,export default 5')).default === 5 && (await import('data:application/json,{"a":1}', {with: {type: 'json'}})).default.a === 1
+          && (await import(URL.createObjectURL(new Blob(['export const z = 8'], {type: 'text/javascript'})))).z === 8;
+        // what was found before must not be given again once the page changed
+        const all = q => document.querySelectorAll(q).length, id = i => document.getElementById(i), box = document.createElement('div'); box.innerHTML = '<u id=u1 class=w>1</u><u id=u2>2</u>';
+        const steps = [all('.w'), id('u1'), document.querySelector('#u2')]; document.body.append(box); steps.push(all('.w'), id('u1') === box.firstChild, document.querySelector('#u2') === box.lastChild);
+        box.lastChild.classList.add('w'); steps.push(all('.w')); box.firstChild.className = ''; steps.push(all('.w')); box.firstChild.id = 'u3'; steps.push(id('u1'), !!id('u3')); box.lastChild.setAttribute('class', 'w x'); steps.push(all('.w.x'));
+        box.lastChild.removeAttribute('class'); steps.push(all('.w')); box.innerHTML = '<u class=w id=u1></u>'; steps.push(all('.w'), !!id('u1'), id('u3')); const range = document.createRange(); range.selectNodeContents(box); range.deleteContents(); steps.push(all('.w'), id('u1'));
+        box.innerHTML = '<u class=w id=u1></u>'; steps.push(all('.w')); box.remove(); steps.push(all('.w'), id('u1')); const list = document.querySelectorAll('form'); list.length = 0; steps.push(all('form'));
+        const div = document.createElement('div'), R = document.createRange(), cut = []; document.body.append(div);
+        const fill = () => { div.innerHTML = '<b>one</b>two<i>th<u>re</u>e</i>four'; };
+        const seen = f => { const h = document.createElement('div'); h.append(f); return h.innerHTML; };
+        fill(); R.setStart(div.firstChild.firstChild, 1); R.setEnd(div.querySelector('u').firstChild, 1); cut.push(R + '', seen(R.cloneContents()), seen(R.extractContents()), div.innerHTML, R.collapsed && R.startContainer === div && R.startOffset);
+        fill(); R.setStart(div.childNodes[1], 1); R.setEnd(div.childNodes[1], 2); R.surroundContents(document.createElement('s')); cut.push(div.innerHTML);
+        fill(); R.setStartBefore(div.querySelector('i')); R.setEndAfter(div.querySelector('i')); R.deleteContents(); cut.push(div.innerHTML); R.insertNode(document.createElement('hr')); cut.push(div.innerHTML, R.intersectsNode(div.querySelector('hr')));
+        getSelection().selectAllChildren(div); cut.push(getSelection() + '', getSelection().getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, R)); cut.push(seen(R.createContextualFragment('<q>x</q>'))); div.remove();
+        r.range = cut.join('|') === 'netwothr|<b>ne</b>two<i>th<u>r</u></i>|<b>ne</b>two<i>th<u>r</u></i>|<b>o</b><i><u>e</u>e</i>four|1|<b>one</b>t<s>w</s>o<i>th<u>re</u>e</i>four|<b>one</b>twofour|<b>one</b>two<hr>four|true|onetwofour|-1|<q>x</q>' || cut.join('|').replaceAll('<', '(');
+        r.found = JSON.stringify(steps) === '[0,null,null,1,true,true,2,1,null,true,1,0,1,true,null,0,null,1,0,null,1]' || JSON.stringify(steps);
+        p.textContent = 'wrong: ' + Object.keys(r).filter(k => r[k] !== true).map(k => r[k] ? k + r[k] : k).join() + ' end'; })().catch(e => { p.textContent = 'broken ' + e + e.stack + ' end'; })</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("newer parts of the language and the page", "wrong:  end" in " ".join(one.text().split(" ")) or "wrong: end" in one.text(), one.text())
     stuck = engine.Engine(here + "/", "<script>for(;;);</script>")
     time.sleep(0.5)
     stuck.stop()

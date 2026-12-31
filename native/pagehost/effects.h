@@ -19,6 +19,40 @@ struct Affine       // x' = a x + c y + x0, y' = b x + d y + y0
     }
 };
 
+/** mix-blend-mode: what to paint over d so that it looks as if s was mixed with it. */
+static Px blended(Px s, Px d, int mode)
+{
+    const unsigned sa = s >> 24, da = d >> 24;
+    if(!sa || !da) return s;
+    Px out = sa << 24;
+    for(int shift = 0; shift < 24; shift += 8)
+    {
+        const float ps = float(s >> shift & 255), a = min(1.f, ps / float(sa)), b = min(1.f, float(d >> shift & 255) / float(da));
+        auto hard = [](float x, float y) { return x <= .5f ? 2 * x * y : 1 - 2 * (1 - x) * (1 - y); };
+        float m = a;
+        switch(mode)
+        {
+        case lh::mix_blend_mode_multiply: m = a * b; break;
+        case lh::mix_blend_mode_screen: m = a + b - a * b; break;
+        case lh::mix_blend_mode_overlay: m = hard(b, a); break;
+        case lh::mix_blend_mode_darken: m = min(a, b); break;
+        case lh::mix_blend_mode_lighten: m = max(a, b); break;
+        case lh::mix_blend_mode_color_dodge: m = b <= 0 ? 0 : a >= 1 ? 1 : min(1.f, b / (1 - a)); break;
+        case lh::mix_blend_mode_color_burn: m = b >= 1 ? 1 : a <= 0 ? 0 : 1 - min(1.f, (1 - b) / a); break;
+        case lh::mix_blend_mode_hard_light: m = hard(a, b); break;
+        case lh::mix_blend_mode_soft_light:
+            m = a <= .5f ? b - (1 - 2 * a) * b * (1 - b) : b + (2 * a - 1) * ((b <= .25f ? ((16 * b - 12) * b + 4) * b : sqrtf(b)) - b); break;
+        case lh::mix_blend_mode_difference: m = fabsf(a - b); break;
+        case lh::mix_blend_mode_exclusion: m = a + b - 2 * a * b; break;
+        case lh::mix_blend_mode_plus_lighter: m = min(1.f, a + b); break;
+        default: break;
+        }
+        const float k = float(da) / 255;
+        out |= Px(min(float(sa), (1 - k) * ps + k * m * float(sa)) + .5f) << shift;
+    }
+    return out;
+}
+
 /** Puts a turned picture on another one, smoothly. */
 static void put_turned(Surface& from, Surface& to, const Affine& there, const Affine& back, const Clip& clip)
 {
@@ -470,13 +504,21 @@ static Shape read_shape(const std::string& text, const Box& b, float em, float z
         for(int i = 0; i < 4; i++) out.box.rx[i] = rx, out.box.ry[i] = ry;
         out.box.settle();
     }
-    else if(name == "inset")
+    else if(name == "inset" || name == "xywh" || name == "rect")
     {
         std::vector<float> sides, corners;
         const auto rounded = std::find(words.begin(), words.end(), "round");
         for(auto i = words.begin(); i != rounded; ++i) sides.push_back(length_of(*i, sides.size() % 2 ? w : h, em) * zoom);
         for(auto i = rounded; i != words.end() && *i != "/"; ++i) if(*i != "round") corners.push_back(length_of(*i, w, em) * zoom);
         if(sides.empty()) return out;
+        if(name != "inset")                         // left, top, width, height; or where the sides are, from the corner at the top left
+        {
+            if(sides.size() != 4) return out;
+            for(size_t i = 0; i < 4; i++) sides[i] = length_of(words[i], name == "rect" ? (i % 2 ? w : h) : (i % 2 ? h : w), em) * zoom;
+            const float wide = b.x1 - b.x0, high = b.y1 - b.y0;
+            if(name == "xywh") sides = {sides[1], wide - sides[0] - sides[2], high - sides[1] - sides[3], sides[0]};
+            else sides = {words[0] == "auto" ? 0 : sides[0], words[1] == "auto" ? 0 : wide - sides[1], words[2] == "auto" ? 0 : high - sides[2], words[3] == "auto" ? 0 : sides[3]};
+        }
         auto side = [](const std::vector<float>& v, size_t i) { return v.empty() ? 0.f : v[i < v.size() ? i : i == 3 && v.size() > 1 ? 1 : 0]; };
         out.kind = Shape::ROUND;
         out.box = Box{b.x0 + side(sides, 3), b.y0 + side(sides, 0), b.x1 - side(sides, 1), b.y1 - side(sides, 2)};
@@ -492,6 +534,39 @@ static Shape read_shape(const std::string& text, const Box& b, float em, float z
             if(xy.size() != 2 || out.points.size() > 500) return out;
             out.points.emplace_back(place(xy[0], true), place(xy[1], false));
         }
+        if(out.points.size() > 2) out.kind = Shape::POINTS;
+    }
+    else if(name == "path")
+    {
+        const size_t from = all[0].inside.find_first_of("\"'"), to = all[0].inside.find_last_of("\"'");
+        if(from == std::string::npos || to <= from + 1 || to - from > 20000) return out;
+        out.even_odd = all[0].inside.compare(0, 7, "evenodd") == 0;
+        const std::string d = all[0].inside.substr(from + 1, to - from - 1);
+        if(d.find_first_of("<>\"'") != std::string::npos) return out;
+        std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"" + d + "\"/></svg>";
+        NSVGimage* im = nsvgParse(&svg[0], "px", 96);
+        if(!im) return out;
+        // The parts hang together by lines there and back, which enclose nothing.
+        for(NSVGshape* shape = im->shapes; shape; shape = shape->next)
+            for(NSVGpath* p = shape->paths; p && out.points.size() < 4000; p = p->next)
+            {
+                const size_t start = out.points.size();
+                auto add = [&](float x, float y) { out.points.emplace_back(b.x0 + x * zoom, b.y0 + y * zoom); };
+                add(p->pts[0], p->pts[1]);
+                for(int i = 0; i + 3 < p->npts; i += 3)
+                {
+                    const float* q = &p->pts[i * 2];
+                    for(int n = 1; n <= 8; n++)
+                    {
+                        const float t = float(n) / 8, u = 1 - t, k0 = u * u * u, k1 = 3 * u * u * t, k2 = 3 * u * t * t, k3 = t * t * t;
+                        add(k0 * q[0] + k1 * q[2] + k2 * q[4] + k3 * q[6], k0 * q[1] + k1 * q[3] + k2 * q[5] + k3 * q[7]);
+                    }
+                }
+                const auto first = out.points[start], origin = out.points[0];
+                out.points.push_back(first);
+                if(start) out.points.push_back(origin);
+            }
+        nsvgDelete(im);
         if(out.points.size() > 2) out.kind = Shape::POINTS;
     }
     return out;

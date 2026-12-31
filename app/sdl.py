@@ -129,6 +129,11 @@ FALLBACK_PAD = ("%s,%s,x:b2,a:b1,b:b0,y:b3,back:b12,start:b13,dpleft:b10,dpdown:
                 "dpright:b11,dpup:b8,leftshoulder:b4,lefttrigger:b6,rightshoulder:b5,"
                 "righttrigger:b7,leftstick:b14,rightstick:b15,leftx:a0,lefty:a1,"
                 "rightx:a2,righty:a3,platform:Linux,")
+# Icons.ttf has these, in this order: names of Font Awesome, "o:" for the outlined kind. See scripts/make_icons.py
+ICONS = {n: chr(0xe000 + i) for i, n in enumerate("""
+    arrow-left arrow-right rotate-right xmark house star o:star bars pen thumbtack thumbtack-slash arrow-up-right-from-square o:clone
+    magnifying-glass file-lines book-open mobile-screen clock-rotate-left download gamepad magnifying-glass-plus code gear circle-question
+    circle-arrow-up right-from-bracket chevron-left chevron-right""".split())}
 CJK = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
 
@@ -308,11 +313,11 @@ class Screen:
     def font(self, px, bold):
         key = (px, bold)
         if key not in self.fonts:
-            path = os.path.join(self.font_dir, "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
+            path = os.path.join(self.font_dir, "Icons.ttf" if bold == "icons" else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
             font = OpenFont(path.encode(), px)
             if not font:
                 raise SystemExit("Missing font: %s" % path)
-            if hasattr(ttf, "TTF_AddFallbackFont"):
+            if bold != "icons" and hasattr(ttf, "TTF_AddFallbackFont"):
                 for extra in CJK:
                     other = OpenFont(extra.encode(), px) if os.path.exists(extra) else None
                     if other:
@@ -355,6 +360,11 @@ class Screen:
             Copy(self.ren, hit[0], None, C.byref(Rect(int(x), int(y), hit[1], hit[2])))
             if alpha < 255:
                 TextureAlpha(hit[0], 255)
+
+    def icon(self, x, y, name, px, color, alpha=255):
+        """With its middle at x, y."""
+        w, h = self.measure(ICONS[name], px, "icons")
+        self.text(round(x - w / 2.0), round(y - h / 2.0), ICONS[name], px, color, "icons", alpha)
 
     def fill(self, x, y, w, h, color, alpha=255):
         SetDrawColor(self.ren, color[0], color[1], color[2], alpha)

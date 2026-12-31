@@ -209,7 +209,9 @@ def pointer(app, base, play, check, stick, styled):
     play("b")
     app.pointed = time.time()
     play("up")
-    check("directions put the pointer away", not app.pointed and app.view.focus is not None)
+    away = not app.pointed and app.over == "address"        # nothing above: the bar
+    play("down")
+    check("directions put the pointer away", away and app.over is None and app.view.focus is not None, (away, app.over, app.view.focus))
 
     # Zoom, from the middle of the page.
     app.scroll_to(1200)

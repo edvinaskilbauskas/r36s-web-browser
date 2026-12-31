@@ -112,7 +112,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | --- | --- |
 | Left stick | mouse pointer, also for the bar at the top, menus and the keyboard; push it against the edge to scroll |
 | Right stick | scroll; to the side in wide tables, code and rows of pictures |
-| D-pad | jump between links, scroll |
+| D-pad | jump between links, scroll; up from the top of a page to the bar, left and right in it, down again to the page |
 | A, left stick click | open, press, type into a field |
 | L1 / R1 | page up / down |
 | L2 / R2 | zoom out / in |
