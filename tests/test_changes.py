@@ -166,7 +166,19 @@ def sheet(r):
                 ["flex", "block", "inline-block", "none", "grid", "inline"]), "--c:" + r.choice(COLORS), "color:var(--c)", "float:left",
             "position:relative;left:9px", "width:50%", "text-transform:uppercase", "overflow:hidden;height:40px", "overflow:hidden;height:%dpx" % r.randint(230, 500),
             "overflow:auto;height:60px", "position:fixed;bottom:0;width:100%", "position:absolute;top:%dpx" % r.randint(0, 90)])))
-    out += containers(random.Random(len(out[-1]) * 1000 + len(out)))
+    more = random.Random(len(out[-1]) * 1000 + len(out))
+    out += containers(more)
+    # What the parts of a page that stay the same must not be mistaken in.
+    if more.random() < 0.4:
+        out.append(more.choice(["html{overflow-x:hidden;height:100%}", "html,body{height:100%}body{overflow:auto}", "html{overflow-y:scroll;height:100%}",
+                                "body{display:flex;flex-direction:column;min-height:100vh}", "body{overflow-x:hidden}", "body{display:grid;grid-template-columns:1fr 2fr}"]))
+    for _ in range(more.choice([0, 1, 3, 6])):
+        out.append("%s{%s}" % (compound(more), more.choice([
+            "transform:translateX(%dpx)" % more.randint(-20, 20), "transform:scale(.8)", "opacity:.5", "position:relative;z-index:%d" % more.randint(-1, 3), "display:contents",
+            "display:flex;flex-wrap:wrap;gap:%dpx" % more.randint(0, 9), "display:grid;grid-template-columns:repeat(2,1fr)", "flex:1;min-width:0", "height:50%",
+            "max-height:%dpx;overflow-y:auto" % more.randint(20, 600), "columns:2", "display:inline-flex", "align-self:center", "position:sticky;top:0", "float:right;width:40%",
+            "white-space:nowrap;overflow-x:auto", "position:absolute;inset:0", "width:max-content", "min-height:%dvh" % more.randint(20, 110), "display:list-item;list-style:upper-roman",
+            "aspect-ratio:2", "margin-top:-%dpx" % more.randint(1, 20), "visibility:hidden", "display:table-cell", "display:inline-table"])))
     return "\n".join(out)
 
 
@@ -241,7 +253,7 @@ def run(seed, steps=12):
             finally:
                 other.close()
             kept += how == "changed"
-            if said != want or pixels != picture:
+            if not close_to(said, want) or pixels != picture:
                 return kept, (seed, step, how, "places" if said != want else "pixels", before, now)
     except TimeoutError:
         return kept, (seed, step, "", "end: it hangs", before, now)
@@ -250,10 +262,58 @@ def run(seed, steps=12):
     return kept, None
 
 
+def close_to(a, b):
+    """The same, but for the last bit of a position: a sum of the same numbers in another order."""
+    if a == b:
+        return True
+    if [(k, len(x)) for k, x in a] != [(k, len(x)) for k, x in b]:
+        return False
+    for (_, x), (_, y) in zip(a, b):
+        i = 0
+        while x != y and i < len(x):
+            if x[i] == y[i]:
+                i += 1
+                continue
+            for at in range(max(0, i - 3), i + 1):
+                if at + 4 <= len(x):
+                    p, q = struct.unpack_from("<f", x, at)[0], struct.unpack_from("<f", y, at)[0]
+                    if 0.01 < abs(p) < 100000 and abs(p - q) <= abs(p) * 3e-7:
+                        break
+            else:
+                return False
+            i = at + 4
+    return True
+
+
+def repeated(seed):
+    """A sheet that says some rules again, some of them in @media, @layer or for more than one selector, must mean
+    what it would if none of them looked the same."""
+    r = random.Random(seed)
+    rules = [x for x in sheet(r).split("\n") if not x.startswith("@")]
+    rules = [x.replace("}", " !important}") if r.random() < 0.15 and "content" not in x and ";" not in x else x for x in rules]
+    rules = [compound(r) + "," + x if r.random() < 0.2 and x[0] != ":" else x for x in rules]
+    parts = [r.choice(["%s", "%s", "%s", "@media (min-width:100px){%s}", "@media (min-width:9000px){%s}", "@layer one{%s}", "@layer two{%s}", "@layer{%s}", "@supports (color:red){%s}",
+                       "div{&%s}", "@container (width>200px){%s}", "@scope (.a){%s}"]) for _ in range(6)]
+    said = [r.choice(parts) % "\n".join(r.choices(rules, k=r.randint(1, 6))) for _ in range(14)]
+    count = iter(range(10 ** 6))
+    apart = ["".join(c if c != "}" or x[i - 1] == "}" else ";x-%d:1}" % next(count) for i, c in enumerate(x)) for x in said]
+    body, shown = Node("body", {}, [node(r) for _ in range(5)]), []
+    for css in (said, apart):
+        one = Host()
+        try:
+            shown.append(one.show(page(body, "\n".join(css)))[1:])
+        except TimeoutError:
+            shown.append(())
+        finally:
+            one.close()
+    return shown[0] == shown[1] != ()
+
+
 def main():
     first, count = int(sys.argv[1]) if len(sys.argv) > 1 else 1, int(sys.argv[2]) if len(sys.argv) > 2 else 60
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
         done = list(pool.map(run, range(first, first + count)))
+        twice = [first + i for i, ok in enumerate(pool.map(repeated, range(first, first + count))) if not ok]
     bad = [b for _, b in done if b]
     kept = sum(k for k, _ in done)
     for seed, step, how, what, _, _ in bad[:12]:
@@ -261,7 +321,8 @@ def main():
     if "-v" in sys.argv and bad:
         print(bad[0][4], "\n----\n", bad[0][5])
     print("%s  changed pages are like new ones (%d of %d changes kept the page)" % ("FAIL" if bad else "PASS", kept, count * 12))
-    ok = not bad and kept > count * 4
+    print("%s  rules that are said again %s" % ("FAIL" if twice else "PASS", twice[:12] or ""))
+    ok = not bad and not twice and kept > count * 4
     print("\nall checks passed" if ok else "\nFAILED")
     return not ok
 

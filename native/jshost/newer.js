@@ -2,7 +2,8 @@
  * What newer sites build on: popovers and buttons that open them, one open <details> of a group, marks and
  * measures, animations that end where they should, encryption, CSS.supports() with an honest answer.
  */
-const { Promise, Object, Array, Map, Set, Math, String, Number, Uint8Array, Uint32Array, ArrayBuffer, BigInt, Symbol, TypeError, isNaN } = globalThis;
+import { pseudos } from 'css-pseudos';
+const { Promise, Object, Array, Map, WeakMap, Set, Math, String, Number, Uint8Array, Uint32Array, ArrayBuffer, BigInt, Symbol, TypeError, isNaN } = globalThis;
 
 // ------------------------------------------------------------------ encryption
 const rol = (x, n) => x << n | x >>> 32 - n;
@@ -298,6 +299,66 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
 
   if (G.crypto) put(G.crypto, 'subtle', subtle(G, sha256));
 
+  // ---- names that scripts look for, though few make one of them
+  const kind = (name, is, Base) => {
+    if (G[name] !== undefined) return;
+    const K = Base ? class extends Base {} : class { constructor() { throw new TypeError('Illegal constructor'); } };
+    Object.defineProperty(K, 'name', { configurable: true, value: name });
+    if (is) Object.defineProperty(K, Symbol.hasInstance, { configurable: true, value: is });
+    put(G, name, K);
+  };
+  const lists = window.NodeList;
+  kind('HTMLCollection', x => x instanceof lists); kind('Window', x => x === G); kind('XMLDocument', null, window.Document);
+  kind('CDATASection', x => !!x && x.nodeType === 4, window.Text); kind('ProcessingInstruction', x => !!x && x.nodeType === 7, window.CharacterData);
+  for (const n of ['NamedNodeMap', 'DOMStringMap', 'MessagePort', 'PerformanceEntry', 'StyleSheetList', 'TouchList', 'TimeRanges', 'MediaError']) kind(n);
+  const isTag = (...tags) => x => !!x && x.nodeType === 1 && tags.includes(x.localName);
+  kind('HTMLModElement', isTag('ins', 'del'), window.HTMLElement); kind('HTMLParamElement', isTag('param'), window.HTMLElement); kind('HTMLDListElement', isTag('dl'), window.HTMLElement);
+  add('external', {}); add('clientInformation', G.navigator); add('crossOriginIsolated', false); add('originAgentCluster', false);
+  for (const n of ['menubar', 'toolbar', 'locationbar', 'personalbar', 'scrollbars', 'statusbar']) add(n, { visible: true });
+  if (!('webkitMatchesSelector' in E)) put(E, 'webkitMatchesSelector', function (s) { return this.matches(s); });
+  if (!('lookupNamespaceURI' in N)) put(N, 'lookupNamespaceURI', function (prefix) { return prefix ? null : (this.nodeType === 9 ? this.documentElement : this).namespaceURI || null; });
+  // Attributes with a property of another name: el.ariaLabel, el.role
+  const mirror = (p, name, attribute) => { if (!(name in p)) Object.defineProperty(p, name, { configurable: true, get() { return this.getAttribute(attribute); }, set(v) { v === null || v === undefined ? this.removeAttribute(attribute) : this.setAttribute(attribute, String(v)); } }); };
+  mirror(E, 'role', 'role');
+  for (const n of 'ActiveDescendant Atomic AutoComplete Busy Checked ColCount ColIndex ColSpan Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText'.split(' '))
+    mirror(E, 'aria' + n, 'aria-' + n.toLowerCase());
+  if (!('enterKeyHint' in El)) Object.defineProperty(El, 'enterKeyHint', { configurable: true, get() { return this.getAttribute('enterkeyhint') || ''; }, set(v) { this.setAttribute('enterkeyhint', v); } });
+  if (!('translate' in El)) Object.defineProperty(El, 'translate', { configurable: true, get() { const e = this.closest('[translate]'); return !e || e.getAttribute('translate') !== 'no'; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); } });
+
+  // ---- <template>: a copy has a copy of the content as well, also of what a script put there
+  const T = window.HTMLTemplateElement && window.HTMLTemplateElement.prototype, own = T && Object.getOwnPropertyDescriptor(T, 'content');
+  if (own && own.get) {
+    let filled = false;
+    const copy = E.cloneNode, F = window.DocumentFragment.prototype, copyAll = F.cloneNode;
+    const seen = new WeakMap();       // what the content was made of: new HTML makes it anew
+    Object.defineProperty(T, 'content', { configurable: true, get() {
+      const first = this.firstChild, was = seen.get(this);
+      if (!first) filled = true;
+      if (first !== (was || null)) {
+        const inside = own.get.call(this);
+        if (was) { while (inside.firstChild) inside.firstChild.remove(); own.get.call(this); }
+        seen.set(this, first);
+      }
+      return own.get.call(this);
+    } });
+    let at = T, html; while (at && !(html = Object.getOwnPropertyDescriptor(at, 'innerHTML'))) at = Object.getPrototypeOf(at);
+    if (html) Object.defineProperty(T, 'innerHTML', { configurable: true, get() {
+      if (this.hasChildNodes()) return html.get.call(this);
+      const div = document.createElement('div'); div.appendChild(this.content.cloneNode(true)); return div.innerHTML;
+    }, set(v) { html.set.call(this, v); if (!this.firstChild) { const inside = own.get.call(this); while (inside.firstChild) inside.firstChild.remove(); seen.delete(this); } } });
+    const templates = (n, out) => { for (const c of n.childNodes) if (c.nodeType === 1) c.localName === 'template' ? out.push(c) : templates(c, out); return out; };
+    const refill = (from, to) => { if (from.hasChildNodes()) return; const inside = own.get.call(from), into = own.get.call(to); if (inside.hasChildNodes() && !into.hasChildNodes()) into.appendChild(inside.cloneNode(true)); };
+    const whole = plainly => function (deep) {
+      const made = plainly.call(this, deep);
+      if (!filled || !deep || !made) return made;
+      if (this.localName === 'template') { refill(this, made); return made; }
+      const from = templates(this, []);
+      if (from.length) templates(made, []).forEach((t, i) => { if (from[i]) refill(from[i], t); });
+      return made;
+    };
+    put(E, 'cloneNode', whole(copy)); put(F, 'cloneNode', whole(copyAll));
+  }
+
   // ---- popovers
   const OPEN = 'data-popover-open', isOpen = n => n.hasAttribute(OPEN);
   const show = (n, v) => {
@@ -314,9 +375,22 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
     Object.defineProperty(E, name, { configurable: true, get() { const id = this.getAttribute(attribute); return id ? document.getElementById(id) : null; }, set(v) { if (v) { v.id ||= 'p' + Math.random().toString(36).slice(2); this.setAttribute(attribute, v.id); } else this.removeAttribute(attribute); } });
 
   // :popover-open and the like are attributes here
-  const plain = s => typeof s === 'string' && s.includes(':') ? s.replace(/:popover-open\b/g, `[${OPEN}]`).replace(/:modal\b/g, ':is(dialog)[open]').replace(/:open\b/g, '[open]').replace(/:defined\b/g, ':not(_)') : s;
+  const plain = s => typeof s === 'string' && s.includes(':') ? s.replace(/:popover-open\b/g, `[${OPEN}]`).replace(/:modal\b/g, ':is(dialog)[open]').replace(/:open\b/g, '[open]').replace(/:defined\b/g, ':not(_)').replace(/:read-(only|write)\b/g, ':x-$1') : s;
   for (const p of new Set([E, window.Document && window.Document.prototype, window.DocumentFragment && window.DocumentFragment.prototype, Object.getPrototypeOf(document), document]))
     for (const k of ['matches', 'closest', 'querySelector', 'querySelectorAll']) { const old = p && p[k]; if (old && !(p === document && !Object.hasOwn(document, k))) put(p, k, { [k](s) { return old.call(this, plain(s)); } }[k]); }
+
+  // ---- states that the selector library does not know, and would throw at
+  const no = () => false, focus = e => e === document.activeElement && e !== document.body, valid = e => e.validity ? e.validity.valid : !e.querySelector || !/^(form|fieldset)$/.test(e.localName) || [...e.querySelectorAll('input,select,textarea')].every(valid);
+  const checked = e => /^(input|select|textarea|button|output|form|fieldset)$/.test(e.localName) && !e.hasAttribute('disabled'), within = f => e => { if (f(e)) return true; for (const c of e.children || []) if (within(f)(c)) return true; return false; };
+  const target = e => { const h = G.location.hash; if (h.length < 2) return false; let id = h.slice(1); try { id = decodeURIComponent(id); } catch {} return e.getAttribute('id') === id; };
+  const ranged = e => e.localName === 'input' && (e.hasAttribute('min') || e.hasAttribute('max')), beyond = e => !!(e.validity && (e.validity.rangeUnderflow || e.validity.rangeOverflow));
+  Object.assign(pseudos, { focus, 'focus-visible': focus, target, valid: e => checked(e) && valid(e), invalid: e => checked(e) && !valid(e), 'in-range': e => ranged(e) && !beyond(e), 'out-of-range': e => ranged(e) && beyond(e),
+    'focus-within': e => { const a = document.activeElement; return !!a && a !== document.body && e.contains(a); }, 'target-within': e => within(target)(e),
+    'placeholder-shown': e => /^(input|textarea)$/.test(e.localName) && !!e.getAttribute('placeholder') && !e.value, indeterminate: e => e.indeterminate === true || e.localName === 'progress' && !e.hasAttribute('value'),
+    default: e => e.localName === 'option' ? e.hasAttribute('selected') : e.localName === 'input' && e.hasAttribute('checked'),
+    'x-only': e => !(/^(input|textarea)$/.test(e.localName) ? !e.hasAttribute('readonly') && !e.hasAttribute('disabled') : e.isContentEditable), 'x-write': e => !pseudos['x-only'](e), paused: e => /^(audio|video)$/.test(e.localName),
+    dir: (e, options, want) => { for (let n = e; n && n.nodeType === 1; n = n.parentNode) { const d = (n.getAttribute('dir') || '').toLowerCase(); if (d === 'ltr' || d === 'rtl') return d === want; } return want === 'ltr'; }, state: (e, options, name) => false });
+  for (const k of ['fullscreen', 'autofill', 'playing', 'muted', 'buffering', 'seeking', 'stalled', 'volume-locked', 'host', 'user-valid', 'user-invalid', 'picture-in-picture', 'local-link', 'current', 'past', 'future', 'blank', '-webkit-autofill', '-moz-focusring', '-webkit-full-screen']) pseudos[k] ??= no;
 
   // ---- details, dialogs, and buttons that say what they open
   const details = (d, open) => {
@@ -346,7 +420,13 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
   if (Weak) { const hold = x => { if (!held) { held = []; later(() => { held = null; }, 0); } held.push(x); return x; };
     G.WeakRef = class WeakRef extends Weak { constructor(x) { super(x); hold(x); } deref() { const x = super.deref(); return x === undefined ? x : hold(x); } }; }
   const Parser = G.DOMParser; if (Parser) G.DOMParser = class DOMParser extends Parser {
-    parseFromString(s, type) { s = String(s); return super.parseFromString(type === 'text/html' && !/<(!doctype|html|head|body)[\s>]/i.test(s) ? `<!DOCTYPE html><html><head></head><body>${s}</body></html>` : s, type); } };
+    parseFromString(s, type) { s = String(s);
+      const has = name => new RegExp(`<${name}[\\s>]`, 'i').test(s);
+      if (type === 'text/html' && !has('html')) {
+        const lead = /^\s*<!doctype[^>]*>/i.exec(s), rest = lead ? s.slice(lead[0].length) : s;
+        s = '<!DOCTYPE html><html>' + (has('head') ? '' : '<head></head>') + (has('body') || has('head') ? rest : `<body>${rest}</body>`) + '</html>';
+      }
+      return super.parseFromString(s, type); } };
   add('Highlight', class Highlight extends Set { constructor(...r) { super(r); this.priority = 0; this.type = 'highlight'; } });
   const C = G.CSS;
   if (!('highlights' in C)) put(C, 'highlights', new Map());
@@ -365,7 +445,7 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
   const perf = G.performance, marks = [];
   const entry = (entryType, name, startTime, duration, detail = null) => ({ name, entryType, startTime, duration, detail, toJSON() { return { name, entryType, startTime, duration, detail }; } });
   const keep = e => { marks.push(e); if (marks.length > 1000) marks.shift(); return e; };
-  const when = (x, other) => { if (x === undefined || x === null) return other; if (typeof x === 'number') return x; const m = marks.findLast(e => e.entryType === 'mark' && e.name === x); if (!m) throw new G.DOMException(`No mark ${x}`, 'SyntaxError'); return m.startTime; };
+  const when = (x, other) => { if (x === undefined || x === null) return other; if (typeof x === 'number') return x; const m = marks.findLast(e => e.entryType === 'mark' && e.name === x), t = perf.timing; if (!m && t && typeof t[x] === 'number') return Math.max(0, t[x] - t.navigationStart); if (!m) throw new G.DOMException(`No mark ${x}`, 'SyntaxError'); return m.startTime; };
   const page = () => [{ ...entry('navigation', document.URL, 0, perf.now()), type: 'navigate', redirectCount: 0, domInteractive: 1, domContentLoadedEventStart: 1, domContentLoadedEventEnd: 1, domComplete: 1, loadEventStart: 1, loadEventEnd: 1, responseStart: 1, responseEnd: 1, requestStart: 0, fetchStart: 0, transferSize: 0 }];
   put(perf, 'mark', (name, o = {}) => keep(entry('mark', String(name), o.startTime ?? perf.now(), 0, o.detail ?? null)));
   put(perf, 'measure', (name, a, b) => {
@@ -413,4 +493,47 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
     },
     details,
   };
+}
+
+// ------------------------------------------------------------------ what things call themselves
+const INTERFACES = { a: 'Anchor', area: 'Area', audio: 'Audio', base: 'Base', blockquote: 'Quote', body: 'Body', br: 'BR', button: 'Button', canvas: 'Canvas', caption: 'TableCaption', col: 'TableCol', colgroup: 'TableCol', data: 'Data',
+  datalist: 'DataList', del: 'Mod', details: 'Details', dialog: 'Dialog', div: 'Div', dl: 'DList', embed: 'Embed', fieldset: 'FieldSet', font: 'Font', form: 'Form', h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading',
+  head: 'Head', hr: 'HR', html: 'Html', iframe: 'IFrame', img: 'Image', input: 'Input', ins: 'Mod', label: 'Label', legend: 'Legend', li: 'LI', link: 'Link', map: 'Map', menu: 'Menu', meta: 'Meta', meter: 'Meter', object: 'Object', ol: 'OList',
+  optgroup: 'OptGroup', option: 'Option', output: 'Output', p: 'Paragraph', param: 'Param', picture: 'Picture', pre: 'Pre', progress: 'Progress', q: 'Quote', script: 'Script', select: 'Select', slot: 'Slot', source: 'Source', span: 'Span',
+  style: 'Style', table: 'Table', tbody: 'TableSection', td: 'TableCell', template: 'Template', textarea: 'TextArea', tfoot: 'TableSection', th: 'TableCell', thead: 'TableSection', time: 'Time', title: 'Title', tr: 'TableRow', track: 'Track', ul: 'UList', video: 'Video' };
+/** Object.prototype.toString tells libraries what they were given: a form, a file, a list, an element. */
+export function nameThings(G, window, document) {
+  const TAG = Symbol.toStringTag, own = Object.prototype.hasOwnProperty, language = /^(Object|Function|Array|Number|Boolean|String|Date|RegExp|Symbol|BigInt|Proxy|Reflect|Iterator|\w*Error|(Big)?(Ui|I)nt\d+(Clamped)?Array|Float\d+Array)$/;
+  const tag = (o, d) => { try { if (o && !own.call(o, TAG)) Object.defineProperty(o, TAG, { configurable: true, ...d }); } catch {} };
+  for (const name of Object.getOwnPropertyNames(G)) {
+    if (!/^[A-Z]\w+$/.test(name) || language.test(name)) continue;
+    let f; try { f = G[name]; } catch { continue; }
+    if (typeof f === 'function' && f.prototype) tag(f.prototype, { value: name });
+  }
+  const E = window.Element.prototype, inHtml = 'http://www.w3.org/1999/xhtml';
+  const interfaceOf = e => {
+    const name = e.localName;
+    if (!name) return 'Element';
+    if (e.ownerSVGElement || name === 'svg') return name === 'svg' ? 'SVGSVGElement' : `SVG${name[0].toUpperCase()}${name.slice(1)}Element`;
+    if (e.namespaceURI && e.namespaceURI !== inHtml) return 'Element';
+    return own.call(INTERFACES, name) ? `HTML${INTERFACES[name]}Element` : 'HTMLElement';
+  };
+  // The nearest one counts, and linkedom has a class for most elements.
+  const seen = new Set();
+  for (const name of Object.getOwnPropertyNames(G)) if (/^(HTML|SVG)\w*Element$|^Element$/.test(name) && G[name] && G[name].prototype && !seen.has(G[name].prototype)) {
+    seen.add(G[name].prototype); delete G[name].prototype[TAG];
+  }
+  tag(E, { get() { return this.nodeType === 1 ? interfaceOf(this) : 'Element'; } });
+  // A getter of linkedom's: classes that are given their list later on could not take it.
+  const H = window.HTMLElement; if (H) try { Object.defineProperty(H, 'observedAttributes', { configurable: true, writable: true, value: [] }); } catch {}
+  const List = G.NodeList;
+  if (List) {
+    Object.defineProperty(List.prototype, Symbol.isConcatSpreadable, { configurable: true, value: false });
+    const native = Array.isArray, isArray = x => native(x) && !(x instanceof List);      // linkedom's lists are arrays, and scripts must not think so
+    Object.defineProperty(isArray, 'name', { value: 'isArray' });
+    Object.defineProperty(Array, 'isArray', { configurable: true, writable: true, enumerable: false, value: isArray });
+  }
+  tag(Object.getPrototypeOf(document), { value: 'HTMLDocument' });
+  Object.defineProperty(G, TAG, { configurable: true, value: 'Window' });
+  for (const [name, o] of [['Location', G.location], ['Navigator', G.navigator], ['History', G.history], ['Screen', G.screen], ['Performance', G.performance], ['Storage', G.localStorage], ['Storage', G.sessionStorage], ['Crypto', G.crypto]]) tag(o, { value: name });
 }

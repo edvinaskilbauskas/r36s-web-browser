@@ -15,7 +15,6 @@ import queue
 import random
 import re
 import shlex
-import signal
 import subprocess
 import threading
 import time
@@ -166,12 +165,6 @@ class Engine:
             return (int(times[11]) + int(times[12])) / float(os.sysconf("SC_CLK_TCK"))
         except (OSError, ValueError, IndexError):
             return 0.0
-
-    def pause(self, on):
-        try:
-            self.proc.send_signal(signal.SIGSTOP if on else signal.SIGCONT)
-        except OSError:
-            pass
 
     def stop(self):
         self.alive = False

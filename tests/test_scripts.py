@@ -448,6 +448,57 @@ def main():
     one.wait(lambda: " end" in one.text(), 15)
     one.eng.stop()
     check("newer parts of the language and the page", "wrong:  end" in " ".join(one.text().split(" ")) or "wrong: end" in one.text(), one.text())
+    one = Tab(here + "/", """<b id=a style="background-color:#0a0;color:#123456;width:50px;margin-left:3px"><i id=b>x</i></b><div id=c>y</div><p id=p></p><script>(async () => {
+        const of = getComputedStyle, r = {}; of(c).width; await new Promise(ok => setTimeout(ok, 200));
+        r.none = of(c).backgroundColor.match(/\\d+/g).length === 4 && of(c)['background-color'] === of(c).getPropertyValue('background-color');
+        r.own = of(a).backgroundColor === 'rgb(0, 170, 0)' && of(a).marginLeft === '3px' && of(a).marginRight === '0px' && of(a).width === '50px';
+        r.taken = of(b).color === 'rgb(18, 52, 86)' && of(b).fontWeight === '700' && of(c).fontWeight === '400' && of(b).backgroundColor === 'rgba(0, 0, 0, 0)';
+        r.number = parseFloat(of(c).transitionDuration) === 0 && of(c).transform === 'none' && 'opacity' in of(c) && of(c).length > 90 && [...of(c)].includes('z-index');
+        r.unknown = of(c).nonsense === '' && of(c).getPropertyValue('nonsense') === '' && of(c).getPropertyValue('-webkit-transform') === 'none' && of(c).display === 'block';
+        p.textContent = 'wrong: ' + Object.keys(r).filter(k => r[k] !== true).join() + ' end'; })().catch(e => { p.textContent = 'broken ' + e + ' end'; })</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("styles that a script asks for", "wrong:  end" in one.text() or "wrong: end" in one.text(), one.text())
+    one = Tab(here + "/", """<div class=g id=d></div><form class=g><input id=i></form><svg id=s><path id=w /></svg><my-box id=m></my-box><p id=p></p><script>
+        const t = x => Object.prototype.toString.call(x).slice(8, -1), l = document.querySelectorAll('.g'), $ = x => document.getElementById(x);
+        p.textContent = [t(l), Array.isArray(l), Array.isArray([]), [].concat(l).length, [...l].length, Array.from(l).length, t(document.querySelectorAll('nothing')), t($('d')), t(l[1]), t($('i')), t($('m')), t($('s')),
+            t($('w')), t(document), t(window), t(document.createTextNode('')), t(new Event('x')), t(new FormData()), t(new Blob([])), t(new File([], 'x')), t(new URLSearchParams()), t(new Headers()), t(location), t({}), t([]),
+            t(new (class A {})()), t(new Map())].join() + ' end'</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("things have the names that libraries look for", "NodeList,false,true,1,2,2,NodeList,HTMLDivElement,HTMLFormElement,HTMLInputElement,HTMLElement,SVGSVGElement,SVGPathElement,HTMLDocument,Window,Text,Event,"
+          "FormData,Blob,File,URLSearchParams,Headers,Location,Object,Array,Object,Map end" in one.text(), one.text())
+    one = Tab(here + "/", """<p id=p></p><script>(() => {
+        const r = {}, read = h => new DOMParser().parseFromString(h, 'text/html').body;
+        r.measure = performance.measure('all', 'navigationStart').startTime === 0 && performance.measure('b', { start: 'domLoading' }).duration >= 0;
+        r.body = read('<body><i class="a" /></body>').firstChild.className === 'a' && read('<!doctype html><b>x</b>').innerHTML === '<b>x</b>' && read('<head><title>t</title></head><body>y').textContent.trim() === 'y' &&
+            read('<html><body><u>z</u></body></html>').firstChild.nodeName === 'U' && read('plain').textContent === 'plain';
+        const seen = []; class Late extends HTMLElement { attributeChangedCallback(n, a, b) { seen.push(n + b); } } Late.observedAttributes = ['side']; customElements.define('late-one', Late);
+        const l = document.createElement('late-one'); document.body.append(l); l.setAttribute('side', 1); l.setAttribute('other', 2); r.late = seen.join() === 'side1' && HTMLElement.observedAttributes.length === 0;
+        p.textContent = 'wrong: ' + Object.keys(r).filter(k => r[k] !== true).join() + ' end'; })()</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("marks of the page itself, parsed documents, elements told late what to watch", "wrong:  end" in one.text() or "wrong: end" in one.text(), one.text())
+    one = Tab(here + "/#there", """<form id=f><input id=i placeholder=a required><input id=j value=x><input id=n type=number max=3 value=9></form><b id=there dir=rtl><u id=u></u></b><p id=p></p><script>(() => {
+        const at = s => [...document.querySelectorAll(s)].map(e => e.id || e.localName).join('+'); document.getElementById('i').focus();
+        p.textContent = [at(':focus'), at('form:focus-within'), at('input:focus-visible'), at(':target'), at('input:valid'), at('input:invalid'), at('form:invalid'), at(':placeholder-shown'), at(':out-of-range'), at('u:dir(rtl)'),
+            at('input:not(:focus)'), document.querySelector('input:autofill,video:playing,:fullscreen,:user-invalid') === null, document.getElementById('i').matches(':focus'), at('b:target-within'), at('input:read-write')].join() + ' end'; })()</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("states in selectors", "i,f,i,there,j,i+n,f,i,n,u,j+n,true,true,there,i+j+n end" in one.text(), one.text())
+    one = Tab(here + "/", """<div id=d>x</div><video id=v></video><template id=q><p>one</p><template><b>two</b></template></template><p id=p></p><script>(() => {
+        const r = {}, mk = () => document.createElement('template'), d = document.getElementById('d'), q = document.getElementById('q');
+        const t = mk(), u = mk(); u.content.append(document.createElement('i')); t.content.append(u); const c = t.cloneNode(true); r.nested = c.content.firstChild.content.childNodes.length === 1;
+        const s = mk(); s.innerHTML = '<i>a</i>'; s.content; s.innerHTML = '<b>b</b><b>c</b>'; r.again = s.content.childNodes.length === 2 && s.content.firstChild.localName === 'b';
+        const h = mk(); h.content.append(document.createElement('u')); r.html = h.innerHTML === '<u></u>'; h.innerHTML = ''; r.emptied = h.content.childNodes.length === 0;
+        for (const k of [q.cloneNode(true).content, q.content.cloneNode(true), document.importNode(q.content, true)]) r.parsed = r.parsed !== false && k.children.length === 2 && k.children[1].content.firstChild.localName === 'b';
+        r.names = d.children instanceof HTMLCollection && window instanceof Window && !(d instanceof ProcessingInstruction) && document.createElement('dl') instanceof HTMLDListElement;
+        d.ariaLabel = 'x'; d.role = 'button'; r.aria = d.getAttribute('aria-label') === 'x' && d.getAttribute('role') === 'button'; d.role = null; r.gone = !d.hasAttribute('role') && d.ariaExpanded === null;
+        r.tracks = [...document.getElementById('v').textTracks].length === 0; d.style.opacity = '.55'; r.number = d.style.opacity === '0.55' && d.style.getPropertyValue('opacity') === '0.55';
+        p.textContent = 'wrong: ' + Object.keys(r).filter(k => r[k] !== true).join() + ' end'; })()</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("templates copied with their content, names of lists, aria properties", "wrong:  end" in one.text() or "wrong: end" in one.text(), one.text())
     # A change is told by what is written again; what stayed is kept from the last time.
     one = Tab(here + "/", """<div id=box>""" + "<p class=c>some words</p>" * 30 + """<b id=a style="color:red">x</b></div><p id=p></p><script>(async () => {
         const tick = ms => new Promise(ok => setTimeout(ok, ms)), r = {}, s = a.style; await tick(FIRST);

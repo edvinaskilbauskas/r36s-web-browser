@@ -110,7 +110,6 @@ TOP, BOTTOM = 36, 26
 ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 18 is called 100%
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
-ENOUGH = 12.0                   # seconds of work within 15 after which a page's scripts are asked about
 MAX_PINNED = 3                  # large on the start page
 MAX_OPEN = 6                    # pages open next to each other
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
@@ -1194,7 +1193,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.past.save()
         self.generation += 1
         self.finding = None
-        self.work, self.allowed = [], 1             # see watch_scripts
+        self.turning = (0, 0)
         self.times.setdefault("page", time.time())
         self.stop_engine()
         self.stop_painter()
@@ -1254,8 +1253,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if not self.plain:
                 self.show_plain()
             return True
-        if self.queued and not p.sent and time.time() - self.styled_at > 2 * p.took + (min(4 * p.took, 4) if self.calm() else 0):
+        if self.queued and not p.sent and time.time() - self.styled_at > self.pause(p.took):
             page, self.queued = self.queued, None
+            size, before = len(page.html), self.turning[0]
+            self.turning = (size, self.turning[1] + 1 if self.calm() and abs(size - before) < 600 else 0)
             p.load(page, self.size(), page.scripts or page.js)
         if p.sent and not self.plain and not self.layout.ready and time.time() - p.sent > PATIENCE:
             goal = view.goal
@@ -1430,36 +1431,6 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if newest and eng is self.engine or newest and self.engine is None:
             self.replace_page(newest)
         return changed
-
-    work, allowed = [], 1       # [(time, seconds of work so far)] of the page's scripts, and how much more they may do
-
-    def watch_scripts(self):
-        """Scripts that never stop: ask what to do with them. The page stays as it is meanwhile. True if asked."""
-        eng, now = self.engine, time.time()
-        if not eng or self.work and now - self.work[-1][0] < 0.5:
-            return False
-        self.work = [w for w in self.work if now - w[0] < 15] + [(now, eng.worked())]
-        if self.work[-1][1] - self.work[0][1] < ENOUGH * self.allowed or now - self.acted < 1.5:
-            return False
-        eng.pause(True)
-        site = self.site(self.view.url)
-        print("js: too much work on", site)
-        pick = self.menu("This page is very busy", ["Stop its scripts", "Let them go on", "Never run scripts on " + site],
-                         "The scripts of %s have been working without a break, which makes everything slow. "
-                         "Without them you can still read the page and open links." % site)
-        self.work = []
-        if eng is not self.engine:
-            return True
-        if pick == 0:
-            self.stop_engine()
-            self.toast = ("Scripts stopped on this page", time.time() + 2)
-        elif pick == 2:
-            self.stop_engine()
-            self.toggle_scripts()
-        else:
-            self.allowed = 1000                 # not again on this page
-            eng.pause(False)
-        return True
 
     def tell_place(self, layout=None):
         """Tell the page's scripts where things are: after a layout, and when scrolling pauses."""
@@ -2171,6 +2142,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         total = sum(d.total for d in loads)
         return "\u2193 " + (loads[0].name if len(loads) == 1 else "%d downloads" % len(loads)), self.downloads.summary().rpartition(": ")[2], \
             sum(d.got for d in loads) / float(total) if total and all(d.total for d in loads) else None
+
+    turning = (0, 0)            # length of the last page from the scripts, and how many before were about the same
+
+    def pause(self, took):
+        """Seconds between two versions of a page, when one takes that long to lay out."""
+        if not self.calm():
+            return 2 * took
+        # Pictures that take turns, a clock: on a slow page that is not worth keeping the console busy all the time.
+        return min(12 * took, 60) if self.turning[1] >= 3 else 2 * took + min(4 * took, 4)
 
     def calm(self):
         """The page is there, and nobody presses anything: what still changes may take its time."""
@@ -4215,7 +4195,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.tell_place()
         self.take_shot()
         self.connect_ahead()
-        return self.watch_scripts() | self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_aim() | self.collect_frames() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
+        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_aim() | self.collect_frames() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""

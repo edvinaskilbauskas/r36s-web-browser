@@ -2162,6 +2162,7 @@ static void find_flows(const lh::element::ptr& el, int depth = 0)
 }
 /** Boxes about as tall as the screen that cut off a scrolling area inside them: that one is laid out in
     full, so they have to let it through. Returns how far down such areas reach; opened tells of any change. */
+static bool shut;      // <html> was opened for an earlier content, and would not be for this one
 static float open_up(const lh::element::ptr& el, bool& opened, bool inside = false, int depth = 0)
 {
     if(depth > 500 || el->is_text() || el->css().get_display() == lh::display_none) return 0;
@@ -2171,6 +2172,7 @@ static float open_up(const lh::element::ptr& el, bool& opened, bool inside = fal
     for(auto& c : el->children()) reach = max(reach, open_up(c, opened, inside, depth + 1));
     const lh::position p = el->get_placement();
     const float bottom = p.bottom().value();
+    if(!depth && css.is_opened()) shut = reach <= bottom + 1 || p.height.value() < box.view_h * 0.5f;
     if(css.get_overflow_y() == lh::overflow_visible) return inside ? max(reach, bottom) : reach;
     if(reach <= bottom + 1) return inside ? bottom : reach;
     if(p.height.value() < box.view_h * 0.5f) return inside ? bottom : 0;    // a small box may hide what it likes
@@ -2234,7 +2236,15 @@ static void lay_out()
     for(int turn = 0; turn < 3; turn++)     // again if @container changed something meanwhile
     {
         bool opened = false;
+        shut = false;
         if(doc->root()) open_up(doc->root(), opened);
+        if(shut && !turn)
+        {
+            doc->start_over();
+            doc->render(box.view_w);
+            turn = -1;
+            continue;
+        }
         if(!opened) break;
         doc->render(box.view_w);
     }
@@ -2365,7 +2375,7 @@ static bool change_page(const std::string& as, const std::string& source, float 
     const auto on = doc->pointed();
     const auto nothing = [](const lh::position&) {};
     bool other = on && doc->point_at(nullptr, true, nothing) == lh::document::pointing_lays_out;
-    const auto done = doc->update(source);
+    const auto done = doc->update(source, box.zoom == zoom && laid_width == width / zoom);
     if(done == lh::document::update_failed) return false;
     auto up = on;
     while(up && up != doc->root()) up = up->parent();

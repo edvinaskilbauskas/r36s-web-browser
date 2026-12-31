@@ -456,25 +456,15 @@ def again(base, how, styled):
 
 
 def endless(app, base):
-    browser.ENOUGH = 1.0
-    for answer, name in (("Let them", "go on"), ("Stop", "stop"), ("Never", "never")):
-        app.go(base + "/busy")
-        app.questions, app.acted = [], 0
-        app.answers.append(answer)
-        asked = settle(app, lambda: any("busy" in q[0] for q in app.questions), 20)
-        alive = bool(app.engine and app.engine.alive)
-        check("endless scripts are asked about: " + name, asked and alive == (name == "go on"), (asked, alive))
-        if name == "go on":
-            before = app.engine.worked()
-            time.sleep(0.5)
-            check("and they do go on", app.engine.worked() > before)
-        elif name == "stop":
-            app.view.focus = 0
-            app.activate()
-            check("links work without them", app.view.url.endswith("/words"), app.view.url)
-    check("remembered for the site", app.data["scriptless"] == ["127.0.0.1"] and app.view.url.endswith("/busy"), app.data["scriptless"])
-    app.data["scriptless"] = []
-    browser.ENOUGH = 12.0
+    app.go(base + "/busy")
+    app.questions, app.acted = [], 0
+    settle(app, lambda: False, 4)
+    before = app.engine.worked() if app.engine else 0
+    time.sleep(0.5)
+    check("scripts that never pause go on, and nobody is asked", app.engine and app.engine.alive and app.engine.worked() > before > 1 and not app.questions, (before, app.questions))
+    app.view.focus = 0
+    app.activate()
+    check("links work next to them", app.view.url.endswith("/words"), app.view.url)
 
 
 def late(app, base):

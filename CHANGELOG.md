@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.28.0
+
+- The window "This page is very busy" is gone: scripts always go on. To switch them off for a site, use Start > Scripts on ...
+- Pages that change need less work: only the parts that a change touches are laid out again. A step of the pictures on portmaster.games
+  took 215 ms on a PC, and now about 65. Small changes that a page keeps making by itself are drawn less often
+- Large pages need less memory and open faster: style sheets are no longer kept word by word, and a rule that is there several times counts
+  once. The layout of cnn.com took 247 MB and 0.64 s on a PC, and now 121 MB and 0.45 s
+- Websites that stayed blank or stopped with script errors work better, such as BBC, IGN, The Verge, archive.org and documentation made with MkDocs:
+  computed styles, templates with their content, selectors for states such as `:focus` and `:valid`, `aria` properties, timing marks and more
+- Fixed: numbers that a style sheet counts, such as 1.1 and 1.2 in front of headings, were too high when several rules applied. Icons
+  that come from a variable (`content: var(--icon)`) are shown
+
 ## 0.27.0
 
 - Ports can be installed: a downloaded archive that holds a port is recognised, and after a question put into the `ports` folder with its start

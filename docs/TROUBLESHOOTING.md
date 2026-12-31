@@ -12,7 +12,7 @@
 | **An update fails** | Check Wi-Fi and try again; nothing changes until a download is complete and checked. Running the [installer](INSTALL.md) again always works too. |
 | **"Update undone"** | The new version did not start, so the previous one was put back. Please open an issue with `log.txt`. |
 | **A site is slow or looks broken** | Its line starting with `speed:` in `log.txt` shows where the time went. Under **Start > Settings**, set **Page style** to simple text, or turn **JavaScript** off. |
-| **"This page is very busy"** | Its scripts worked for 12 of the last 15 seconds. Stop them to go on reading; links still work. **Never run scripts** remembers that for the site, and **Start > Scripts on ...** switches them on again. |
+| **A page makes everything slow** | Its scripts never pause. **Start > Scripts on ...** switches them off for that site; it can still be read, and links work. |
 | **"Please allow ads" or "failed to load"** | This browser cannot show ads, even with **Ads and trackers** set to allowed, and some sites notice. If the message has a Cancel button, press it. Otherwise turn **JavaScript** off under **Start > Settings**; many sites work without it. |
 | **"Are you human" check** | These need a full desktop browser. Download the file on a computer instead. |
 | **"Google wants a bigger browser"** | Google asks for a robot check after many searches in a short time. Search with another engine for now, and try Google again later. |

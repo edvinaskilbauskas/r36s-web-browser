@@ -17,7 +17,7 @@ import { WRITTEN, touch, speedUpStyles, speedUpParser, speedUpClasses, speedUpDo
 import { addCanvas, contextOf } from './canvas.js';
 import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
-import { addNewer, knownProperty } from './newer.js';
+import { addNewer, knownProperty, nameThings } from './newer.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -530,6 +530,53 @@ function variable(e, name) {
   }
   return found;
 }
+// What a property is as long as nothing is known about it. Scripts take these apart without looking first.
+const INITIAL = Object.assign(Object.create(null), {
+  visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', boxSizing: 'content-box',
+  color: 'rgb(0, 0, 0)', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', backgroundPosition: '0% 0%', backgroundSize: 'auto', backgroundRepeat: 'repeat',
+  fontSize: '16px', fontWeight: '400', fontStyle: 'normal', fontFamily: 'sans-serif', lineHeight: 'normal', letterSpacing: 'normal', wordSpacing: '0px',
+  textAlign: 'start', textTransform: 'none', textDecoration: 'none', textIndent: '0px', textOverflow: 'clip', whiteSpace: 'normal', wordBreak: 'normal', direction: 'ltr', writingMode: 'horizontal-tb',
+  top: 'auto', right: 'auto', bottom: 'auto', left: 'auto', zIndex: 'auto', float: 'none', cssFloat: 'none', clear: 'none', minWidth: '0px', minHeight: '0px', maxWidth: 'none', maxHeight: 'none',
+  transform: 'none', transformOrigin: '50% 50%', transition: 'all 0s ease 0s', transitionProperty: 'all', transitionDuration: '0s', transitionDelay: '0s', transitionTimingFunction: 'ease',
+  animation: 'none', animationName: 'none', animationDuration: '0s', animationDelay: '0s', animationIterationCount: '1', animationPlayState: 'running', willChange: 'auto', perspective: 'none',
+  filter: 'none', backdropFilter: 'none', boxShadow: 'none', textShadow: 'none', clip: 'auto', clipPath: 'none', outline: 'none', outlineWidth: '0px', outlineStyle: 'none', content: 'normal',
+  cursor: 'auto', pointerEvents: 'auto', userSelect: 'auto', touchAction: 'auto', resize: 'none', appearance: 'none', colorScheme: 'normal', contain: 'none', isolation: 'auto', mixBlendMode: 'normal',
+  flexDirection: 'row', flexWrap: 'nowrap', flexGrow: '0', flexShrink: '1', flexBasis: 'auto', order: '0', justifyContent: 'normal', alignItems: 'normal', alignSelf: 'auto', alignContent: 'normal',
+  gap: 'normal', rowGap: 'normal', columnGap: 'normal', gridTemplateColumns: 'none', gridTemplateRows: 'none', columnCount: 'auto', columnWidth: 'auto', objectFit: 'fill', objectPosition: '50% 50%', verticalAlign: 'baseline',
+  listStyleType: 'disc', listStylePosition: 'outside', listStyleImage: 'none', tableLayout: 'auto', borderCollapse: 'separate', borderSpacing: '0px', margin: '0px', padding: '0px', border: '0px none rgb(0, 0, 0)',
+  borderWidth: '0px', borderStyle: 'none', borderColor: 'rgb(0, 0, 0)', borderRadius: '0px', scrollBehavior: 'auto', scrollSnapType: 'none', scrollMarginTop: '0px', scrollPaddingTop: 'auto', aspectRatio: 'auto', zoom: '1',
+});
+for (const side of ['Top', 'Right', 'Bottom', 'Left']) Object.assign(INITIAL, { ['margin' + side]: '0px', ['padding' + side]: '0px', [`border${side}Width`]: '0px', [`border${side}Style`]: 'none', [`border${side}Color`]: 'rgb(0, 0, 0)' });
+for (const at of ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight']) INITIAL[`border${at}Radius`] = '0px';
+const FROM_PARENT = new Set('color fontSize fontWeight fontStyle fontFamily lineHeight letterSpacing wordSpacing textAlign textTransform textIndent whiteSpace wordBreak direction writingMode visibility cursor pointerEvents listStyleType colorScheme'.split(' '));
+const WEIGHTS = { B: '700', STRONG: '700', TH: '700', H1: '700', H2: '700', H3: '700', H4: '700', H5: '700', H6: '700' };
+const inRgb = v => { const m = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(v); if (!m) return v; const h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1], n = parseInt(h, 16); return `rgb(${n >> 16}, ${n >> 8 & 255}, ${n & 255})`; };
+function computedStyle(e) {
+  const own = n => n && n.nodeType === 1 && n.hasAttribute('style') && n.style || null;
+  const told = k => {         // a property in camelCase
+    let v = own(e) && e.style[k];
+    if (typeof v === 'string' && v && v !== 'inherit' && !(k === 'width' || k === 'height') ) return /color$/i.test(k) ? inRgb(v) : v;
+    if (k === 'display') return shownAs(e);
+    if (k === 'width' || k === 'height') {
+      if (v && /^[\d.]+px$/.test(v)) return v;
+      if (!e || e.nodeType !== 1 || !e.isConnected || shownAs(e) === 'none') return v || 'auto';
+      const box = isRoot(e) ? [0, 0, view.w, view.page] : place(e);
+      return box ? `${Math.round(box[k === 'width' ? 2 : 3] * 100) / 100}px` : v || 'auto';
+    }
+    if (FROM_PARENT.has(k)) for (let n = e; n && n.nodeType === 1; n = n.parentNode) {
+      v = own(n) && n.style[k]; if (typeof v === 'string' && v && v !== 'inherit') return k === 'color' ? inRgb(v) : v;
+      if (k === 'fontWeight' && WEIGHTS[n.nodeName]) return WEIGHTS[n.nodeName];
+    }
+    return INITIAL[k];
+  };
+  const ask = k => { k = String(k); return k.startsWith('--') ? own(e) && e.style.getPropertyValue(k) || variable(e, k) : told(k.replace(/^-(webkit|moz|ms)-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase())) || own(e) && e.style.getPropertyValue(k) || ''; };
+  const names = () => Object.keys(INITIAL).concat('display', 'width', 'height').map(k => k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()));
+  const base = { getPropertyValue: ask, getPropertyPriority: () => '', item: i => names()[i] || '', setProperty() {}, removeProperty: () => '', cssText: '', parentRule: null };
+  return new Proxy(base, {
+    get: (t, k) => typeof k !== 'string' ? k === Symbol.iterator ? () => names()[Symbol.iterator]() : t[k] : k in t ? t[k] : k === 'length' ? names().length : /^\d+$/.test(k) ? names()[k] : k.includes('-') ? ask(k) : told(k) ?? '',
+    has: (t, k) => k in t || k in INITIAL || k === 'display' || k === 'width' || k === 'height', set: () => true,
+  });
+}
 const isRoot = e => e === document.documentElement || e === document.body;
 function rectOf(e, guess) {
   let [x, y, w, h] = isRoot(e) ? [0, 0, view.w, view.page] : place(e) || [0, view.y, guess, 24];
@@ -802,7 +849,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   const image = proto('HTMLImageElement');
   define(image, 'complete', { get: () => true }); define(image, 'naturalWidth', { get: () => 64 }); define(image, 'naturalHeight', { get: () => 64 });
   method(image, 'decode', () => Promise.resolve());
-  for (const n of ['video', 'audio']) { const p = only(n); method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
+  for (const n of ['video', 'audio']) { const p = only(n); for (const k of ['textTracks', 'audioTracks', 'videoTracks']) { const none = { length: 0, addEventListener() {}, removeEventListener() {}, getTrackById: () => null, [Symbol.iterator]: () => [][Symbol.iterator]() }; define(p, k, { get: () => none }); } method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
 
   const raw = ET.dispatchEvent;
   method(ET, 'dispatchEvent', function (ev) {
@@ -1139,7 +1186,7 @@ function install(o) {
     open: u => { if (u && clock() - gesture < 3000) navigate(u); return null; }, close() {}, print() {}, stop() {}, focus() {}, blur() {},
     scrollTo: (x, y) => scrollPage(scrollArgs(x, y)), scroll: (x, y) => scrollPage(scrollArgs(x, y)), scrollBy: (x, y) => scrollPage(view.y + (+scrollArgs(x, y) || 0)), moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
     getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt: () => null }),
-    getComputedStyle: e => { const inl = e && e.style; const base = { display: shownAs(e), visibility: 'visible', opacity: '1', position: 'static', overflow: 'visible', width: 'auto', height: 'auto', boxSizing: 'content-box', getPropertyValue: k => (inl && inl.getPropertyValue && inl.getPropertyValue(k)) || (String(k).startsWith('--') ? variable(e, k) : base[k] ?? base[String(k).replace(/-([a-z])/g, (_, c) => c.toUpperCase())]) || '' }; return new Proxy(base, { get: (t, k) => (inl && typeof k === 'string' && typeof inl[k] === 'string' && inl[k]) || (k in t ? t[k] : typeof k === 'string' ? '' : undefined) }); },
+    getComputedStyle: computedStyle,
     matchMedia: q => ({ matches: mediaMatches(q, G.innerWidth, G.innerHeight), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
     crypto: { getRandomValues: a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < b.length; i++) b[i] = random() & 255; return a; },
       randomUUID: () => { const h = () => (random() & 0xffff).toString(16).padStart(4, '0'); return `${h()}${h()}-${h()}-4${h().slice(1)}-a${h().slice(1)}-${h()}${h()}${h()}`; }, subtle: undefined },
@@ -1150,7 +1197,7 @@ function install(o) {
     Audio: function () { return document.createElement('audio'); },
   });
   const perf = G.performance || {}; const zero = clock();
-  G.performance = { now: () => perf.now ? perf.now() : clock() - zero, timeOrigin: zero, mark() {}, measure() {}, getEntriesByType: () => [], getEntriesByName: () => [], getEntries: () => [], clearMarks() {}, clearMeasures() {}, timing: { navigationStart: zero }, navigation: { type: 0 } };
+  G.performance = { now: () => perf.now ? perf.now() : clock() - zero, timeOrigin: zero, mark() {}, measure() {}, getEntriesByType: () => [], getEntriesByName: () => [], getEntries: () => [], clearMarks() {}, clearMeasures() {}, timing: Object.assign({ toJSON() { return { ...this }; } }, ...'navigationStart fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart requestStart responseStart responseEnd domLoading domInteractive domContentLoadedEventStart domContentLoadedEventEnd domComplete loadEventStart loadEventEnd unloadEventStart unloadEventEnd redirectStart redirectEnd'.split(' ').map((k, i) => ({ [k]: zero + (i > 7 && i < 17 ? 1 : 0) }))), navigation: { type: 0 } };
 
   G.AbortSignal = class AbortSignal { aborted = false; reason = undefined; onabort = null; #l = [];
     addEventListener(_, f) { this.#l.push(f); } removeEventListener(_, f) { this.#l = this.#l.filter(x => x !== f); }
@@ -1217,6 +1264,7 @@ function install(o) {
   addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
   addExtras(G, window, document, { later: G_setTimeout, absolute });
   newer = addNewer(G, window, document, { later: G_setTimeout, fire, sha256, changed: () => { dirty = true; } });
+  nameThings(G, window, document);
 }
 
 // ------------------------------------------------------------------ life of a page

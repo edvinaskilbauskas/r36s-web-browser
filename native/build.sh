@@ -88,7 +88,7 @@ cp "$SRC/jshost/package.json" "$SRC/jshost/package-lock.json" dom/
 echo "module.exports = { createCanvas: (width, height) => ({ width, height, getContext: () => null, toDataURL: () => 'data:,' }) };" > dom/no-canvas.js
 (cd dom && NODE_PATH="$WORK/dom/node_modules" node node_modules/esbuild/bin/esbuild "$SRC/jshost/dom.js" \
   --bundle --minify-whitespace --minify-syntax --format=iife --target=es2022 --alias:canvas=./no-canvas.js \
-  --alias:linkedom-symbols=./node_modules/linkedom/esm/shared/symbols.js --alias:html-tokenizer=./node_modules/htmlparser2/dist/esm/Tokenizer.js \
+  --alias:linkedom-symbols=./node_modules/linkedom/esm/shared/symbols.js --alias:html-tokenizer=./node_modules/htmlparser2/dist/esm/Tokenizer.js --alias:css-pseudos=./node_modules/css-select/dist/pseudo-selectors/pseudos.js \
   --legal-comments=eof --log-level=warning --outfile="$WORK/dom.js")
 
 # The console loads it compiled. Any CPU can do that, so use this one.

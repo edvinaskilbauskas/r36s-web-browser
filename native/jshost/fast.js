@@ -336,7 +336,7 @@ class CSSStyleDeclaration {
   get length() { return this.#now().size; }
   get parentRule() { return null; }
   item(i) { return [...this.#now().keys()][i] ?? ''; }
-  getPropertyValue(k) { return (this.#now().get(k = String(k)) ?? this.#rules.get(k.toLowerCase()) ?? '').replace(MARKED, ''); }
+  getPropertyValue(k) { const v = (this.#now().get(k = String(k)) ?? this.#rules.get(k.toLowerCase()) ?? '').replace(MARKED, ''); return v.includes('.') && !k.startsWith('--') ? v.replace(/(^|[\s,(-])\.(?=\d)/g, '$10.') : v; }
   getPropertyPriority(k) { return MARKED.test(this.#now().get(String(k)) ?? '') ? 'important' : ''; }
   setProperty(k, v, mark) {
     const rules = this.#now(); k = String(k); v = v === null || v === undefined ? '' : String(v).trim(); if (!k.startsWith('--')) k = k.toLowerCase();
