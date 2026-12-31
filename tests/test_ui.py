@@ -208,6 +208,7 @@ def pointer(app, base, play, check, stick, styled):
     check("a click works like A", app.view.url.endswith("/find?q=q"), app.view.url)
     play("b")
     app.pointed = time.time()
+    app.view.scroll, app.view.focus = 0, None       # what the pointer is on after going back depends on how far the page is
     play("up")
     away = not app.pointed and app.over == "address"        # nothing above: the bar
     play("down")

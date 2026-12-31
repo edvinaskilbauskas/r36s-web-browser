@@ -57,7 +57,8 @@ class Server(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = PAGES.get(self.path.partition("?")[0], "<title>%s</title>other" % self.path).encode()
-        Server.cookies.append(self.headers.get("Cookie") or "")
+        if "favicon" not in self.path:          # that of the page before may still be on its way
+            Server.cookies.append(self.headers.get("Cookie") or "")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         if self.path == "/login":
