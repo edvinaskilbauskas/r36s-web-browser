@@ -20,6 +20,7 @@ fi
   export BROWSER_LAUNCHER="$0"
   START="$APP_DIR/start.py"
   [ -f "$START" ] || START="$APP_DIR/browser.py"
+  [ -f "$APP_DIR/log.txt" ] && mv -f "$APP_DIR/log.txt" "$APP_DIR/log-before.txt"     # in case that one ended badly
   python3 -u -B "$START" > "$APP_DIR/log.txt" 2>&1
   RET=$?
   printf "\033c" 2>/dev/null > /dev/tty1

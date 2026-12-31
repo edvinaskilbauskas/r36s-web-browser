@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import shutil
+import signal
 import stat
 import struct
 import sys
@@ -428,6 +429,70 @@ def endless(app, base):
     browser.ENOUGH = 12.0
 
 
+def late(app, base):
+    """A page that takes so long to lay out that it is shown as plain text meanwhile."""
+    patience, browser.PATIENCE = browser.PATIENCE, 0.2
+    for path in ("/keep", "/story", "/frames"):
+        load = styled.Painter.load
+
+        def slowly(painter, *args, **more):
+            painter.proc.send_signal(signal.SIGSTOP)
+            return load(painter, *args, **more)
+        styled.Painter.load = slowly
+        try:
+            app.go(base + path)
+            end = time.time() + 5 * SLOW
+            while not app.plain and time.time() < end:
+                app.events(5)
+                app.collect()
+                app.draw_page()
+            was = app.plain
+        finally:
+            styled.Painter.load = load
+        browser.PATIENCE = patience
+        app.painter.proc.send_signal(signal.SIGCONT)
+        settle(app, lambda: not app.plain)
+        check("late layout of %s: plain text, then the page" % path, was and not app.plain and app.layout.ready, (was, app.plain))
+        browser.PATIENCE = 0.2
+    browser.PATIENCE = patience
+
+
+def stumble(app, base):
+    """A mistake in the browser itself, and being told to end."""
+    app.go(base + "/words")
+    settle(app)
+    real, wrong = app.collect, [1]
+
+    def collect():
+        if wrong[0]:
+            wrong[0] -= 1
+            raise AttributeError("made up by the test")
+        if app.plain and len(app.downloads.all) == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real()
+
+    class Job:
+        active, state, name, total, got = True, "running", "x.zip", 9, 1
+    app.collect, app.downloads.all = collect, [Job()]
+    app.questions, app.stumbled = [], 0
+    began = time.time()
+    try:
+        app.browse()
+        ended = False
+    except browser.Quit:
+        ended = True
+    check("a mistake shows the simple view, and the browser goes on", app.plain and app.stumbled >= began and app.view.url.endswith("/words"))
+    check("told to end: no questions, though something is downloading", ended and app.sure() and not app.questions and time.time() - began < 5 * SLOW, app.questions)
+    app.told_to_end, wrong[0] = False, 1
+    try:
+        app.browse()
+        again = False
+    except AttributeError:
+        again = True
+    check("a mistake that keeps coming still ends it", again)
+    app.collect, app.downloads.all, app.stumbled = real, [], 0
+
+
 def articles():
     check("no article in a list of links", reader.article("<ul>" + "<li><a href=/x>A long name for a link in a list</a></li>" * 50 + "</ul>") is None)
     check("no article in nothing", reader.article("") is None)
@@ -457,7 +522,9 @@ def main():
         several(app, base, how)
         if styled:
             top_first(app, base)
+            late(app, base)
             endless(app, base)
+            stumble(app, base)
         app.stop_engine()
         app.stop_painter()
     print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall checks passed")

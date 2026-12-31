@@ -1,6 +1,6 @@
 # Troubleshooting
 
-`ports/webbrowser/log.txt` on the card has the details of the last run.
+`ports/webbrowser/log.txt` on the card has the details of the last run, and `log-before.txt` those of the one before.
 
 | Problem | What to do |
 | --- | --- |

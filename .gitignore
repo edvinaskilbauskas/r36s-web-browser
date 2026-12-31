@@ -10,6 +10,7 @@
 /app/data.json
 /app/data.json.tmp
 /app/log.txt
+/app/log-before.txt
 /app/compiled.bin
 /app/compiled.bin.tmp
 /app/cache/

@@ -778,13 +778,14 @@ class Box:
 
 
 class Layout:
-    measured = None         # see styled.StyledLayout
+    measured, serial, zoom, ready, whole, sides, bars = None, 0, 0, True, True, (), ()      # see styled.StyledLayout
     """Places a Page's items in lines `width` pixels wide.
 
     measure(text, size, bold) -> (w, h);  image_size(url) -> (w, h) or None
     """
 
     def __init__(self, page, width, measure, image_size, margin=10):
+        self.page = page
         self.lines = []         # [(top, height, [Box])]
         self.targets = []       # [(Link or Field, [Box])], in reading order
         self.anchors = {}

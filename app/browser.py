@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -172,6 +173,12 @@ class Browser:
         self.zoom_at = 0            # when the zoom was changed, until the page follows
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
+        self.told_to_end = False    # by the system: no time for questions
+        self.stumbled = 0           # when something last went wrong that nobody expected
+        try:
+            signal.signal(signal.SIGTERM, self.end_now)     # SDL would make it look like the buttons for closing
+        except ValueError:          # not the main thread
+            pass
         self.downloads = downloads.Downloads(os.path.join(os.path.dirname(DATA_FILE), "downloads.json"))
         self.unasked = []           # packed files that came in the background, to ask about
         self.shown_downloads = ""   # what the bar at the top says about them
@@ -241,9 +248,12 @@ class Browser:
         return lines
 
     # ------------------------------------------------------------ input
+    def end_now(self, *_):
+        self.told_to_end = True
+
     def events(self, wait=30):
         out = self.inp.get(wait)
-        if "quit" in out:
+        if "quit" in out or self.told_to_end:
             raise Quit()
         if out:
             self.acted, self.auto = time.time(), 0
@@ -2644,7 +2654,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def may_leave(self):
         """Closing the browser interrupts the downloads. False if they should go on."""
         jobs = self.downloads.active()
-        if not jobs:
+        if not jobs or self.told_to_end:
             return True
         what = jobs[0].name if len(jobs) == 1 else "%d files" % len(jobs)
         one = len(jobs) == 1
@@ -3015,7 +3025,24 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return False
 
     def browse(self):
-        """The main loop. Ends with Quit."""
+        """Until Quit. A mistake in here must not close the browser: there may be downloads and other pages."""
+        while True:
+            try:
+                self.main_loop()
+            except Exception as exc:
+                traceback.print_exc()
+                if self.view is None or time.time() - self.stumbled < 10:      # it does not get better
+                    raise
+                self.stumbled = time.time()
+                self.stop_engine()
+                self.stop_painter()
+                self.framed = None
+                self.show_plain()
+                self.toast = ("Something went wrong. This is the simple view.", time.time() + 6)
+                print("carrying on after", type(exc).__name__)
+
+    def main_loop(self):
+        """Ends with Quit."""
         dirty, last = True, time.time()
         while True:
             self.inp.pointing = self.data["pointer"]

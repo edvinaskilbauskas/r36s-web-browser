@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.17.1
+
+- Fixed: the browser closed by itself on pages that take more than 4 seconds to lay out, such as YouTube, most of all while
+  something was downloading. Versions 0.15.0 to 0.17.0 have this mistake
+- If something unexpected goes wrong in the browser, it shows the simple view of the page and goes on, and so do the downloads
+- When the console tells the browser to end, it does so at once, without asking about downloads. They go on next time
+- `log-before.txt` keeps the messages of the run before the last one, in case that one ended badly
+
 ## 0.17.0
 
 - The browser opens faster from the second start on: it keeps itself compiled instead of compiling everything every time.
