@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.14.0
+
+- Pages that scripts change follow sooner: only what changed is worked out again. On an R36S, laying out a change
+  to a mid-sized page took 0.15 to 0.4 seconds instead of 1.4
+- About half the memory after a few pages, measured on a computer
+- What pages embed shows as a box, where the page has it: films, forms, comments and other pages. Press it to open it, or to
+  play the film if its page names the file. YouTube, Vimeo and maps need a bigger browser, and their boxes say so
+- The pages that were open come back after the browser was closed or the battery ran out: select "Continue where you left
+  off" on the start page. They are kept with the history, and go with it
+- Pages with certain style rules no longer hang, and long text in a field shows from its beginning
+
 ## 0.13.0
 
 - A new name: EddieKBrowser. Updates bring it along. The games menu lists it after the next restart of the console, and the

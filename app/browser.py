@@ -14,6 +14,7 @@ if __name__ == "__main__":
     update.finish()         # before anything else is loaded: it may replace all of it
 
 import bisect
+import ctypes
 import html
 import json
 import os
@@ -41,8 +42,21 @@ import reader
 import sdl
 import styled
 import video
-from page import Field, Layout, Link, Page, clean_url, form_request
+from page import Field, Layout, Link, Page, clean_url, film_in, form_request
 
+def spare_memory():
+    """Give memory back once it is free. By itself, the C library keeps a store for each of our many threads.
+
+    That was more than half of what the browser used. Has to happen before the threads start."""
+    try:
+        libc = ctypes.CDLL(None)
+        for what, value in ((-8, 2), (-3, 256 * 1024), (-1, 1024 * 1024)):  # arenas, when to use mmap, when to trim
+            libc.mallopt(what, value)
+    except (OSError, AttributeError):                   # another C library
+        pass
+
+
+spare_memory()
 APP_DIR = os.path.dirname(os.path.realpath(__file__))
 DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
 ENGINES = [("DuckDuckGo", "https://html.duckduckgo.com/html/?q="), ("Bing", "https://www.bing.com/search?q="),
@@ -110,6 +124,7 @@ class Visit:
         self.focus = None
         self.shot = False           # its picture for the start page is taken
         self.goal = None            # #name to jump to, or how far to scroll, once laid out
+        self.private = False        # opened before the history was deleted: not to be written down
 
 
 class Browser:
@@ -129,6 +144,8 @@ class Browser:
         self.shots = icons.Shots(os.path.join(os.path.dirname(DATA_FILE), "shots"))
         self.icons.on = self.shots.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
+        self.session = history.Session(os.path.join(os.path.dirname(DATA_FILE), "open.json"))
+        self.session.on = self.data["history"]
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
         self.roots = [root]
         if root == "/roms" and os.path.ismount("/roms2"):
@@ -598,7 +615,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                        "<small>Select to see how far, or to cancel</small></div></a>" % html.escape(
                            ", ".join(d.name for d in jobs[:3]) + (" and %d more" % (len(jobs) - 3) if len(jobs) > 3 else "")))
         visits = self.past.visits if self.data["history"] else []
-        if visits:
+        left = self.session.left if self.data["history"] else []
+        if left:
+            last, more = left[-1][-1], len(left) - 1
+            out.append('<h4>Continue where you left off</h4><a class="card big wide" href="about:resume">%s<div class="words"><b>%s</b><br><small>%s%s</small></div></a>' % (
+                self.shot(last["url"]), self.short(last["title"], 70), self.short(history.host(last["url"]), 40),
+                " and %d more open page%s" % (more, "s" if more > 1 else "") if more else ""))
+        elif visits:
             last, bar = visits[0], ""
             if last["place"] > 0.01:
                 bar = '<div class="bar"><div style="width:%d%%"></div></div>' % max(3, last["place"] * 100)
@@ -661,8 +684,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             first, "".join(rows) or '<li class="card"><div class="words">Nothing yet.</div></li>',
             '<div class="more"><a href="about:games">Games on this card</a></div>')
 
-    def go(self, url, data=None, referer=None, hint=None, replace=False):
-        """Load an address; downloads go to the save dialog instead."""
+    def go(self, url, data=None, referer=None, hint=None, replace=False, frame=False):
+        """Load an address; downloads go to the save dialog instead. frame: a page embedded it, maybe just to show a film."""
         old = self.view.url if self.view else ""
         if data is None and "#" in url and not replace and self.view and self.view.page:
             bare, _, name = url.partition("#")
@@ -674,6 +697,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         if url == "about:phone":
             self.from_phone()
+            return
+        if url == "about:resume":
+            self.resume()
             return
         if url in ("about:sort", "about:games"):
             self.sort_downloads() if url == "about:sort" else self.browse_games()
@@ -718,6 +744,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 visit.page.items = [("img", res.url, visit.page.title, 0, 0, None)]
                 visit.raw = res.raw
                 break
+            film = film_in(res.page, res.text) if frame else None
+            if film:
+                self.watch(film, res.url)
+                return
             self.keep_answer(res.url)
             if self.turned_away(res.url):
                 return
@@ -744,6 +774,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.past.visit(visit.url, visit.page.title)
             self.icons.learn(visit.url, visit.page.html)
             visit.known = visit.url
+            self.noted = min(self.noted, time.time() - 13)      # write down soon that it is open
 
     def note_place(self):
         """Remember how far the page on the screen was read."""
@@ -756,6 +787,42 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 view.known = view.url.partition("#")[0]
             room = self.layout.height - self.body
             self.past.note(view.known, view.page.title, view.scroll / float(room) if room > 0 else 0)
+
+    def note_open(self):
+        """Remember which pages are open, for after a restart or an empty battery."""
+        def steps(visits):
+            out = []
+            for v in visits:
+                if v.url.startswith(("http://", "https://")) and len(v.url) <= 2000 and v.data is None \
+                        and not v.private and not getattr(v, "reading", False):
+                    place = v.goal if type(v.goal) is int else v.scroll
+                    title = (v.page.title if v.page else getattr(v, "title", "")) or v.url
+                    out.append({"url": v.url, "title": title.strip()[:200], "place": max(0, int(place))})
+            return out
+        if self.view:
+            self.session.save([steps(visits + [view]) for visits, view in self.others + [[self.history, self.view]]])
+
+    def resume(self):
+        """Open the pages of last time again. Only the one that was on the screen loads now."""
+        def visit(step):
+            v = Visit(step["url"])
+            v.title, v.scroll = step["title"], step["place"]
+            return v
+        pages = [[visit(step) for step in steps] for steps in self.session.left]
+        if not pages:
+            self.go("about:home", replace=True)
+            return
+        shown, before = self.view, self.history
+        self.history = pages[-1][:-1]
+        self.reopen(pages[-1][-1])
+        if self.view is shown:                  # it did not load; they are still there for another try
+            self.history = before
+            return
+        self.session.left = []
+        self.others = ([[p[:-1], p[-1]] for p in pages[:-1]] + self.others)[-(MAX_OPEN - 1):]
+        self.note_open()
+        if self.others:
+            self.toast = ("%d pages are open, see the menu" % (len(self.others) + 1), time.time() + 2.5)
 
     def reach(self, goal):
         """Go to a #name, a number of pixels, or a share of the page."""
@@ -1642,13 +1709,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif isinstance(target, Link):
             if not target.url:
                 return
-            self.go(target.url, referer=self.view.url, hint=target.download)
+            if target.frame and not target.frame[1]:
+                self.message(target.frame[0], "It comes from %s, whose player or map needs a bigger browser than this one." % history.host(target.url))
+                return
+            self.go(target.url, referer=self.view.url, hint=target.download, frame=bool(target.frame))
         elif isinstance(target, Field):
             self.use_field(target)
 
-    def watch(self, url):
+    def watch(self, url, referer=None):
         """Play a video, full screen. Gets ffmpeg first, if the console has none."""
-        referer = self.view.url if self.view else ""
+        referer = referer or (self.view.url if self.view else "")
         if engine.private(url) and not engine.private(referer):
             self.message("Could not play the video", "A website may not reach into your home network.")
             return
@@ -1929,13 +1999,17 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if pick is None:
             return
         self.past.clear()
+        self.session.clear()
+        for visits, view in self.others + [[self.history, self.view]]:
+            for visit in visits + [view]:
+                visit.private = True
         self.icons.clear()
         self.shots.clear()
         self.data["google"] = ""
         net.set_page_cookie(GOOGLE, "SOCS=; Domain=.google.com; Path=/; Max-Age=0")
         self.save_data()
         if pick == 1:
-            self.data["history"] = self.past.on = self.icons.on = self.shots.on = not self.data["history"]
+            self.data["history"] = self.past.on = self.session.on = self.icons.on = self.shots.on = not self.data["history"]
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
 
@@ -2663,6 +2737,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.report_speed()
         self.note_place()
         self.past.save()
+        self.note_open()
         self.logins.save()
         self.stop_engine()
         self.goodbye()
@@ -2695,6 +2770,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if now - self.noted > 15:           # these consoles are often just switched off
                 self.note_place()
                 self.past.save()
+                self.note_open()
                 self.logins.save()
             if self.collect() or self.ask_unpack() or keys or dirty:
                 self.draw_page()

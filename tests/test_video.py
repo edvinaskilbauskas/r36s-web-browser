@@ -24,7 +24,7 @@ import browser  # noqa: E402
 import net  # noqa: E402
 import hls  # noqa: E402
 import video  # noqa: E402
-from page import Link, Page  # noqa: E402
+from page import film_in, Link, Page  # noqa: E402
 
 SLOW = float(os.environ.get("SLOW", "1"))
 FAILS, FILES, ASKED = [], {}, []
@@ -174,7 +174,18 @@ def links():
     check("the same from scripts", urls(ours, js=True)[0] == [("https://a.test/b/m.mp4", True)], urls(ours, js=True)[0])
     began = time.time()
     Page("https://a.test/", "<video " * 20000 + "<video src=a>" * 3000)
+    film_in(Page("https://a.test/", ""), "<meta property=og:video " * 12000)
     check("odd pages do not take long", time.time() - began < 5 * SLOW, time.time() - began)
+
+
+def players():
+    """Pages that other pages embed, to show a film."""
+    film = lambda source: film_in(Page("https://a.test/embed/1", source), source)
+    check("a player's page names its film", film("""<meta content='/a.mp4?x=1&amp;y=2' property="og:video"><div id=player>""") == "https://a.test/a.mp4?x=1&y=2")
+    check("or is little else", film("<title>x</title><video><source src=/b.mp4></video>") == "https://a.test/b.mp4")
+    check("not another player", film('<meta property="og:video:url" content="https://b.test/embed/1">') is None)
+    check("nor a page with a film in it", film("<video src=/b.mp4></video><p>" + "word " * 60) is None)
+    check("nor other kinds of address", film('<meta property="og:video" content="file:///x.mp4">') is None)
 
 
 def commands():

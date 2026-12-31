@@ -1,8 +1,16 @@
 diff --git a/include/litehtml/css_properties.h b/include/litehtml/css_properties.h
-index 1a54ba8..b0dd06a 100644
+index 1a54ba8..8856fcd 100644
 --- a/include/litehtml/css_properties.h
 +++ b/include/litehtml/css_properties.h
-@@ -33,6 +33,13 @@ namespace litehtml
+@@ -1,6 +1,7 @@
+ #ifndef LITEHTML_CSS_PROPERTIES_H
+ #define LITEHTML_CSS_PROPERTIES_H
+ 
++#include <optional>
+ #include "string_id.h"
+ #include "background.h"
+ #include "borders.h"
+@@ -33,6 +34,13 @@ namespace litehtml
          }
      };
  
@@ -16,16 +24,19 @@ index 1a54ba8..b0dd06a 100644
      // CSS Properties types
      using css_line_height_t = css_property<css_length, pixel_t>;
  
-@@ -43,6 +50,8 @@ namespace litehtml
+@@ -43,6 +51,11 @@ namespace litehtml
          css_direction    m_direction   = css_direction_ltr;
          text_align       m_text_align    = text_align_start;
          text_overflow    m_text_overflow = text_overflow_clip;
 +        bool             m_unrolled    = false; // dArkOS browser: overflow-y was auto or scroll
 +        bool             m_was_fixed   = false; // dArkOS browser: position was fixed
++        bool             m_opened      = false; // see restore()
++        overflow         m_own_overflow_x = overflow_visible, m_own_overflow_y = overflow_visible;
++        std::optional<css_length> m_own_width;
          overflow         m_overflow_x  = overflow_visible;
          overflow         m_overflow_y  = overflow_visible;
          white_space      m_white_space   = white_space_normal;
-@@ -164,6 +173,9 @@ namespace litehtml
+@@ -164,6 +177,9 @@ namespace litehtml
          css_border  m_column_rule;
  
          int m_order = 0;
@@ -35,7 +46,7 @@ index 1a54ba8..b0dd06a 100644
  
          // Overlay scrollbar styles. They are paint-only and never affect layout.
          scrollbar_colors m_scrollbar_colors;
-@@ -183,6 +195,22 @@ namespace litehtml
+@@ -183,6 +199,44 @@ namespace litehtml
          void      snap_border_width(css_length& width, const std::shared_ptr<document>& doc);
  
        public:
@@ -46,8 +57,30 @@ index 1a54ba8..b0dd06a 100644
 +        void animate(float opacity, const transform_vector& transform) { m_opacity = opacity; m_transform = transform; }
 +        bool is_unrolled() const { return m_unrolled; }
 +        bool was_fixed() const { return m_was_fixed; }
++        // What the layout changes in here, so that a page that is kept can be laid out as if for the first time.
++        void restore()
++        {
++            if(m_own_width)
++            {
++                m_css_width = *m_own_width;
++                m_own_width.reset();
++            }
++            if(m_opened)
++            {
++                m_unrolled   = false;
++                m_overflow_x = m_own_overflow_x;
++                m_overflow_y = m_own_overflow_y;
++                m_opened     = false;
++            }
++        }
 +        void unroll()
 +        {
++            if(!m_unrolled)
++            {
++                m_opened         = true;
++                m_own_overflow_x = m_overflow_x;
++                m_own_overflow_y = m_overflow_y;
++            }
 +            m_unrolled   = true;
 +            m_overflow_y = overflow_visible;
 +            if(m_overflow_x != overflow_visible)
@@ -58,6 +91,17 @@ index 1a54ba8..b0dd06a 100644
          void compute(const html_tag* el, const std::shared_ptr<document>& doc);
  
          std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
+@@ -761,6 +815,10 @@ namespace litehtml
+ 
+     inline void css_properties::set_width(const css_length& mCssWidth)
+     {
++        if(!m_own_width)
++        {
++            m_own_width = m_css_width;
++        }
+         m_css_width = mCssWidth;
+     }
+ 
 diff --git a/include/litehtml/css_selector.h b/include/litehtml/css_selector.h
 index ce1604a..1509e70 100644
 --- a/include/litehtml/css_selector.h
@@ -132,10 +176,25 @@ index 1d789c3..661af00 100644
  
      // ==========================================================
 diff --git a/include/litehtml/document.h b/include/litehtml/document.h
-index 042f972..3e2a8c4 100644
+index 042f972..c3b9fae 100644
 --- a/include/litehtml/document.h
 +++ b/include/litehtml/document.h
-@@ -305,9 +305,18 @@ namespace litehtml
+@@ -60,6 +60,14 @@ namespace litehtml
+         using weak_ptr = std::weak_ptr<document>;
+ 
+       private:
++        // r36s-web-browser: for update(), see document_update.cpp
++        friend struct document_updater;
++        std::shared_ptr<struct outline> m_outline;
++        std::shared_ptr<const void>     m_reach, m_has;
++        uint64_t                        m_sheets   = 0;
++        bool                            m_updating = false;
++        void                            remember(GumboOutput* output);
++
+         std::shared_ptr<element>             m_root;
+         std::shared_ptr<render_item>         m_root_render;
+         document_container*                  m_container;
+@@ -305,15 +313,38 @@ namespace litehtml
          std::shared_ptr<render_item>   root_render();
          void                           get_fixed_boxes(position::vector& fixed_boxes);
          void                           add_fixed_box(const position& pos);
@@ -154,6 +213,26 @@ index 042f972..3e2a8c4 100644
          bool                           match_lang(const std::string& lang);
          std::shared_ptr<const element> get_over_element() const
          {
+             return m_over_element;
+         }
+ 
++        // r36s-web-browser: the same page with another source. If update_failed comes back, the document is of no use
++        // any more. After update_same nothing has to be laid out again.
++        enum update_result
++        {
++            update_failed,
++            update_same,
++            update_changed
++        };
++        update_result update(const std::string& source);
++        bool          updating() const
++        {
++            return m_updating;
++        }
++
+         void append_children_from_string(element& parent, const char* str, bool replace_existing);
+         void dump(dumper& cout);
+ 
 diff --git a/include/litehtml/document_container.h b/include/litehtml/document_container.h
 index be42e31..104891b 100644
 --- a/include/litehtml/document_container.h
@@ -221,10 +300,18 @@ index be42e31..104891b 100644
          virtual void draw_combobox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
                                            const litehtml::web_color& color, const litehtml::clipping* clip) = 0;
 diff --git a/include/litehtml/element.h b/include/litehtml/element.h
-index 62f6a29..f8e6b9d 100644
+index 62f6a29..eec88a8 100644
 --- a/include/litehtml/element.h
 +++ b/include/litehtml/element.h
-@@ -39,6 +39,7 @@ namespace litehtml
+@@ -28,6 +28,7 @@ namespace litehtml
+         friend class html_tag;
+         friend class el_table;
+         friend class document;
++        friend struct document_updater;
+         friend class el_text;
+ 
+       public:
+@@ -39,6 +40,7 @@ namespace litehtml
          std::weak_ptr<element>  m_parent;
          std::weak_ptr<document> m_doc;
          elements_list           m_children;
@@ -232,7 +319,15 @@ index 62f6a29..f8e6b9d 100644
          // Computed styles. Owned by this element, except for text nodes, which all share one object per parent
          // (see m_text_css): their styles only depend on the parent chain, so siblings would hold identical copies.
          std::shared_ptr<css_properties> m_css;
-@@ -61,7 +62,26 @@ namespace litehtml
+@@ -54,6 +56,7 @@ namespace litehtml
+ 
+       private:
+         std::map<string_id, int> m_counter_values;
++        bool                     m_counted = false; // r36s-web-browser: counts, or shows a count
+ 
+       public:
+         explicit element(const std::shared_ptr<document>& doc);
+@@ -61,7 +64,26 @@ namespace litehtml
          element(const std::shared_ptr<document>& doc, std::shared_ptr<css_properties> css);
          virtual ~element() = default;
  
@@ -259,7 +354,7 @@ index 62f6a29..f8e6b9d 100644
          css_properties&       css();
  
          bool in_normal_flow() const;
-@@ -215,6 +235,10 @@ namespace litehtml
+@@ -215,6 +237,10 @@ namespace litehtml
          virtual bool set_pseudo_class(string_id cls, bool add);
          virtual bool set_class(const char* pclass, bool add);
          virtual bool is_replaced() const;
@@ -271,10 +366,18 @@ index 62f6a29..f8e6b9d 100644
          virtual void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
                            const std::shared_ptr<render_item>& ri);
 diff --git a/include/litehtml/html_tag.h b/include/litehtml/html_tag.h
-index bd4ea95..aa68955 100644
+index bd4ea95..e7c386e 100644
 --- a/include/litehtml/html_tag.h
 +++ b/include/litehtml/html_tag.h
-@@ -28,6 +28,7 @@ namespace litehtml
+@@ -19,6 +19,7 @@ namespace litehtml
+         friend class table_grid;
+         friend class line_box;
+         friend class css_properties;
++        friend struct document_updater;
+ 
+       public:
+         using ptr = std::shared_ptr<html_tag>;
+@@ -28,6 +29,7 @@ namespace litehtml
          string_id              m_id  = empty_id;
          string_vector          m_str_classes;
          std::vector<string_id> m_classes;
@@ -282,7 +385,7 @@ index bd4ea95..aa68955 100644
          style                  m_style;
          // Declarations produced by presentational attributes (width/height, size, rows/cols, ...).
          // They are kept apart from m_style so refresh_styles() can re-apply them with the same
-@@ -43,7 +44,32 @@ namespace litehtml
+@@ -43,7 +45,32 @@ namespace litehtml
  
          void select_all(const css_selector& selector, elements_list& res) override;
  
@@ -315,6 +418,17 @@ index bd4ea95..aa68955 100644
          explicit html_tag(const std::shared_ptr<document>& doc);
          // constructor for anonymous wrapper boxes
          explicit html_tag(const std::shared_ptr<element>& parent, const std::string& style = "display: block");
+@@ -60,6 +87,10 @@ namespace litehtml
+         {
+             return m_classes;
+         }
++        const attributes_list& attributes() const
++        {
++            return m_attrs;
++        }
+         const string_vector& str_classes() const
+         {
+             return m_str_classes;
 diff --git a/include/litehtml/line_box.h b/include/litehtml/line_box.h
 index 410a3eb..33965ba 100644
 --- a/include/litehtml/line_box.h
@@ -328,9 +442,18 @@ index 410a3eb..33965ba 100644
                     const font_metrics& fm, text_align align, document_mode mode,
                     css_direction dir = css_direction_ltr, bool ellipsis = false)
 diff --git a/include/litehtml/render_item.h b/include/litehtml/render_item.h
-index ac4d711..0348e8b 100644
+index ac4d711..06f8037 100644
 --- a/include/litehtml/render_item.h
 +++ b/include/litehtml/render_item.h
+@@ -118,7 +118,7 @@ namespace litehtml
+             litehtml::margins        border_box;
+             pixel_t                  result = 0_px;
+         };
+-        static constexpr int layout_entries_count = 2;
++        static constexpr int layout_entries_count = 6;
+         struct layout_cache
+         {
+             layout_entry entries[layout_entries_count];
 @@ -410,6 +410,10 @@ namespace litehtml
              m_skip = val;
          }
@@ -544,16 +667,18 @@ index befe651..8b76296 100644
              if(!idx.has_value() || idx.value() == css_units_none || idx.value() == css_units_percentage)
              {
 diff --git a/src/css_properties.cpp b/src/css_properties.cpp
-index f0cf112..b23d033 100644
+index f0cf112..f7c3577 100644
 --- a/src/css_properties.cpp
 +++ b/src/css_properties.cpp
-@@ -63,6 +63,24 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -63,6 +63,26 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      };
      m_overflow_x = compute_overflow(overflow_x, overflow_y);
      m_overflow_y = compute_overflow(overflow_y, overflow_x);
 +
 +    // dArkOS browser: the page is one long picture that scrolls as a whole. Nothing stays put
 +    // while scrolling, and areas that would scroll on their own are laid out in full instead.
++    m_own_width.reset();
++    m_opened    = false;
 +    m_was_fixed = m_el_position == element_position_fixed;
 +    if(m_was_fixed)
 +    {
@@ -572,7 +697,7 @@ index f0cf112..b23d033 100644
      m_text_align =
          static_cast<text_align>(el->get_property<int>(_text_align_, true, text_align_start, offset(m_text_align)));
      m_text_overflow = static_cast<text_overflow>(
-@@ -282,6 +300,11 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -282,6 +302,11 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_css_max_height = el->get_property<css_length>(_max_height_, false, none, offset(m_css_max_height));
  
      doc->cvt_units(m_css_width, m_font_metrics, 0_px);
@@ -584,7 +709,7 @@ index f0cf112..b23d033 100644
      doc->cvt_units(m_css_height, m_font_metrics, 0_px);
  
      doc->cvt_units(m_css_min_width, m_font_metrics, 0_px);
-@@ -437,6 +460,39 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -437,6 +462,39 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      // The computed value of opacity is clamped to [0, 1]. https://drafts.csswg.org/css-color-4/#propdef-opacity
      m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
      m_transform = el->get_property<transform_vector>(_transform_, false, {}, offset(m_transform));
@@ -625,10 +750,19 @@ index f0cf112..b23d033 100644
      {
          if(op.type == transform_translate)
 diff --git a/src/document.cpp b/src/document.cpp
-index 3e60d40..916ae22 100644
+index 3e60d40..fd2e895 100644
 --- a/src/document.cpp
 +++ b/src/document.cpp
-@@ -329,26 +329,21 @@ namespace litehtml
+@@ -215,6 +215,8 @@ namespace litehtml
+             root = root_elements.back();
+         }
+ 
++        doc->remember(output);
++
+         // Destroy GumboOutput
+         gumbo_destroy_output(&kGumboDefaultOptions, output);
+ 
+@@ -329,26 +331,21 @@ namespace litehtml
              }
  
              // parse style sheets linked in document
@@ -660,7 +794,7 @@ index 3e60d40..916ae22 100644
              // Sort css selectors using CSS rules.
              {
                  LITEHTML_PERF_SCOPE("parse: sort_selectors");
-@@ -574,6 +569,19 @@ namespace litehtml
+@@ -574,6 +571,19 @@ namespace litehtml
          {
              ret->set_svg_source(get_source_text(node, *source));
          }
@@ -680,7 +814,7 @@ index 3e60d40..916ae22 100644
          return ret;
      }
  
-@@ -741,7 +749,7 @@ namespace litehtml
+@@ -741,7 +751,7 @@ namespace litehtml
              } else if(!strcmp(tag_name, "img"))
              {
                  newTag = std::make_shared<el_image>(this_doc);
@@ -689,7 +823,7 @@ index 3e60d40..916ae22 100644
              {
                  newTag = std::make_shared<el_svg>(this_doc);
              } else if(!strcmp(tag_name, "table"))
-@@ -1009,9 +1017,10 @@ namespace litehtml
+@@ -1009,9 +1019,10 @@ namespace litehtml
          const bool  layer        = root_opacity < 1.0f;
          const mask& root_mask    = m_root->css().get_mask();
          const bool  masked       = !root_mask.is_empty();
@@ -701,7 +835,7 @@ index 3e60d40..916ae22 100644
          }
          if(masked)
          {
-@@ -1020,7 +1029,7 @@ namespace litehtml
+@@ -1020,7 +1031,7 @@ namespace litehtml
              pos.x                       += x;
              pos.y                       += y;
              root_mask.get_layers(pos, m_root.get(), m_root_render, layers);
@@ -710,7 +844,16 @@ index 3e60d40..916ae22 100644
          }
          m_root->draw(hdc, x, y, clip, nullptr, m_root_render);
          m_root->draw_outline(hdc, x, y, clip, nullptr, m_root_render);
-@@ -3193,6 +3202,23 @@ namespace litehtml
+@@ -1155,7 +1166,7 @@ namespace litehtml
+ 
+     void document::add_stylesheet(const char* str, const char* baseurl, const char* media, const char* url)
+     {
+-        if(str && str[0])
++        if(str && str[0] && !m_updating)
+         {
+             m_css.emplace_back(str, baseurl, media, url);
+         }
+@@ -3193,6 +3204,23 @@ namespace litehtml
          return false;
      }
  
@@ -734,8 +877,1240 @@ index 3e60d40..916ae22 100644
      bool document::lang_changed()
      {
          if(m_root)
+diff --git a/src/document_update.cpp b/src/document_update.cpp
+new file mode 100644
+index 0000000..5bc32cd
+--- /dev/null
++++ b/src/document_update.cpp
+@@ -0,0 +1,1226 @@
++// r36s-web-browser: a page that its scripts changed a little, without building all of it again.
++//
++// Every page keeps an outline of its source: what each node is, as hashes, in a tree. The outline of the new
++// source is compared with it. Elements that are the same stay, with their styles; the others are built anew, and so
++// are their neighbours if some selector looks at neighbours (:nth-child, +, ~, ...). Where a selector could reach
++// further than that, update() returns false, and the caller opens the page the long way.
++
++#include "document.h"
++#include "document_container.h"
++#include "html_tag.h"
++#include "render_item.h"
++#include "internal.h"
++#include "gumbo.h"
++#include <cstring>
++#include <unordered_set>
++
++namespace litehtml
++{
++    struct outline
++    {
++        enum node_kind : std::uint8_t
++        {
++            node_element,
++            node_text,
++            node_other
++        };
++        std::uint64_t        own  = 0; // tag and attributes
++        std::uint64_t        deep = 0; // with everything inside
++        std::uint64_t        soft = 0; // attributes that no selector asks for, with everything inside
++        std::uint32_t        count = 1; // children of the parent element that it became
++        node_kind            kind  = node_element;
++        bool                 whole = false;   // changes inside concern the element itself
++        bool                 tabular = false; // a table takes it
++        bool                 closed  = false; // nothing inside to look at
++        GumboNode*           node  = nullptr; // only while comparing
++        std::vector<outline> kids;
++    };
++
++    namespace
++    {
++        std::uint64_t mix(std::uint64_t h, std::uint64_t v)
++        {
++            h ^= v + 0x9e3779b97f4a7c15ull + (h << 12u) + (h >> 4u);
++            h *= 0xff51afd7ed558ccdull;
++            return h ^ (h >> 32u);
++        }
++
++        std::uint64_t hash_text(const char* s, size_t n)
++        {
++            std::uint64_t h = 0xcbf29ce484222325ull ^ n;
++            for(; n >= 8; s += 8, n -= 8)
++            {
++                std::uint64_t v;
++                memcpy(&v, s, 8);
++                h = mix(h, v);
++            }
++            std::uint64_t v = 0;
++            memcpy(&v, s, n);
++            return mix(h, v);
++        }
++
++        std::uint64_t hash_text(const char* s)
++        {
++            return hash_text(s, strlen(s));
++        }
++
++        // Attributes that say nothing to the layout, unless a selector or attr() names them.
++        bool is_soft(const char* name)
++        {
++            return !strncmp(name, "data-", 5) || !strncmp(name, "aria-", 5);
++        }
++
++        const char* tag_of(const GumboNode* node)
++        {
++            return gumbo_normalized_tagname(node->v.element.tag);
++        }
++
++        bool one_of(const char* tag, std::initializer_list<const char*> names)
++        {
++            for(const char* name : names)
++            {
++                if(!strcmp(tag, name))
++                {
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        // What the style sheets look at, besides an element and what it is in.
++        struct reach
++        {
++            struct compound
++            {
++                string_id              tag = star_id;
++                std::vector<string_id> names; // classes and ids
++
++                bool could_be(const html_tag& el) const
++                {
++                    if(tag != star_id && tag != el.tag())
++                    {
++                        return false;
++                    }
++                    for(const string_id name : names)
++                    {
++                        if(name != el.id() && std::find(el.classes().begin(), el.classes().end(), name) == el.classes().end())
++                        {
++                            return false;
++                        }
++                    }
++                    return true;
++                }
++            };
++            struct pair // left + right, left ~ right
++            {
++                compound left, right;
++                bool     next = false; // only the very next one
++            };
++
++            struct has_check // an element, and the :has() it is asked
++            {
++                compound               who;
++                css_attribute_selector what;
++            };
++
++            std::vector<compound>         first, last, nth, nth_last, empty;
++            std::vector<compound>         nth_of; // :nth-child(2 of .a) also depends on what the others are
++            std::vector<compound>         inside; // what :has() looks for
++            std::vector<compound>         placed; // and those where it matters which child they are
++            std::vector<has_check>        checks;
++            std::vector<pair>             pairs;
++            std::unordered_set<string_id> names;      // all classes and ids
++            std::unordered_set<string_id> left_names; // those left of + and ~
++            std::unordered_set<std::string> attributes;
++            bool                          left_state = false; // something else is asked left of + and ~
++            bool                          anything   = false; // too much to follow
++
++            static compound of(const css_element_selector& sel)
++            {
++                compound res;
++                res.tag = sel.m_tag;
++                for(const auto& attr : sel.m_attrs)
++                {
++                    if(attr.type == select_class || attr.type == select_id)
++                    {
++                        res.names.push_back(attr.name);
++                    }
++                }
++                return res;
++            }
++
++            static compound join(compound a, const compound& b)
++            {
++                if(a.tag == star_id)
++                {
++                    a.tag = b.tag;
++                }
++                a.names.insert(a.names.end(), b.names.begin(), b.names.end());
++                return a;
++            }
++
++            // :hover and the like: nothing is ever pointed at here.
++            static bool only_pointing(const css_element_selector& sel)
++            {
++                for(const auto& attr : sel.m_attrs)
++                {
++                    if(attr.type == select_pseudo_class &&
++                       (attr.name == _hover_ || attr.name == _active_ || attr.name == _focus_ ||
++                        attr.name == _focus_within_ || attr.name == _focus_visible_))
++                    {
++                        return true;
++                    }
++                }
++                return false;
++            }
++
++            void look(const css_element_selector& sel, const compound& outer, bool left, bool in_has)
++            {
++                const compound self = join(of(sel), outer);
++                if(in_has && !(self.tag == star_id && self.names.empty() && only_pointing(sel)))
++                {
++                    inside.push_back(self);
++                }
++                for(const auto& attr : sel.m_attrs)
++                {
++                    switch(attr.type)
++                    {
++                    case select_class:
++                    case select_id:
++                        names.insert(attr.name);
++                        if(left)
++                        {
++                            left_names.insert(attr.name);
++                        }
++                        break;
++                    case select_attr:
++                        attributes.insert(lowcase(_s(attr.name)));
++                        left_state = left_state || left;
++                        break;
++                    case select_pseudo_class:
++                        switch(attr.name)
++                        {
++                        case _first_child_:
++                            (in_has ? placed : first).push_back(self);
++                            break;
++                        case _last_child_:
++                            (in_has ? placed : last).push_back(self);
++                            break;
++                        case _nth_child_:
++                        case _nth_of_type_:
++                        case _first_of_type_:
++                            (in_has ? placed : nth).push_back(self);
++                            if(!attr.selector_list.empty())
++                            {
++                                (in_has ? placed : nth_of).push_back(self);
++                                for(const auto& inner : attr.selector_list)
++                                {
++                                    look(*inner, compound(), true, in_has);
++                                }
++                            }
++                            break;
++                        case _nth_last_child_:
++                        case _nth_last_of_type_:
++                        case _last_of_type_:
++                            (in_has ? placed : nth_last).push_back(self);
++                            if(!attr.selector_list.empty())
++                            {
++                                (in_has ? placed : nth_of).push_back(self);
++                                for(const auto& inner : attr.selector_list)
++                                {
++                                    look(*inner, compound(), true, in_has);
++                                }
++                            }
++                            break;
++                        case _only_child_:
++                        case _only_of_type_:
++                            (in_has ? placed : nth).push_back(self);
++                            nth_last.push_back(self);
++                            break;
++                        case _is_:
++                        case _where_:
++                            for(const auto& inner : attr.selector_list)
++                            {
++                                look(*inner, self, left, in_has);
++                            }
++                            break;
++                        case _not_:
++                            for(const auto& inner : attr.selector_list)
++                            {
++                                look(*inner, self, left, in_has);
++                            }
++                            break;
++                        case _has_:
++                            if(in_has)
++                            {
++                                anything = true;
++                            }
++                            checks.push_back({self, attr});
++                            for(const auto& inner : attr.selector_list)
++                            {
++                                look(*inner, compound(), left, true);
++                            }
++                            break;
++                        default:
++                            if(_s(attr.name) == "empty")
++                            {
++                                (in_has ? placed : empty).push_back(self);
++                            } else
++                            {
++                                left_state = left_state || left;
++                            }
++                            break;
++                        }
++                        break;
++                    default:
++                        break;
++                    }
++                }
++            }
++
++            // outer: what else is known about the element that the right end of the selector is.
++            void look(const css_selector& sel, const compound& outer, bool left, bool in_has)
++            {
++                look(sel.m_right, outer, left, in_has);
++                if(!sel.m_left)
++                {
++                    return;
++                }
++                const bool beside =
++                    sel.m_combinator == combinator_adjacent_sibling || sel.m_combinator == combinator_general_sibling;
++                if(beside)
++                {
++                    pair p;
++                    p.right = join(of(sel.m_right), outer);
++                    p.next  = sel.m_combinator == combinator_adjacent_sibling;
++                    // In a + b + c, c depends on more than the one before it.
++                    if(sel.m_left->m_left && (sel.m_left->m_combinator == combinator_adjacent_sibling ||
++                                              sel.m_left->m_combinator == combinator_general_sibling))
++                    {
++                        p.next = false;
++                    } else
++                    {
++                        p.left = of(sel.m_left->m_right);
++                    }
++                    pairs.push_back(std::move(p));
++                }
++                look(*sel.m_left, compound(), left || beside, in_has);
++            }
++
++            void look(const css& sheet)
++            {
++                for(const auto& sel : sheet.selectors())
++                {
++                    look(*sel, compound(), false, false);
++                }
++            }
++
++            static bool any(const std::vector<compound>& list, const html_tag& el)
++            {
++                for(const auto& c : list)
++                {
++                    if(c.could_be(el))
++                    {
++                        return true;
++                    }
++                }
++                return false;
++            }
++        };
++    } // namespace
++
++    struct document_updater
++    {
++        document&                 doc;
++        const reach&              rules;
++        std::vector<element::ptr> built;     // new elements, to be given their styles
++        std::vector<element::ptr> removed;
++        std::vector<element::ptr> restyled;  // only their style attribute changed
++        bool                      moved  = false; // there are other elements now
++        bool                      look_again = false; // :has() may see something else
++        bool                      failed = false;
++
++        // ------------------------------------------------------------------ the outline
++        static void outline_of(GumboNode* node, outline& out, const std::string& source, std::uint64_t& sheets, bool words, document_container* container)
++        {
++            out.node = node;
++            switch(node->type)
++            {
++            case GUMBO_NODE_ELEMENT:
++                break;
++            case GUMBO_NODE_WHITESPACE:
++                out.kind  = outline::node_text;
++                out.count = std::uint32_t(strlen(node->v.text.text));
++                out.own = out.deep = mix(1, hash_text(node->v.text.text));
++                return;
++            case GUMBO_NODE_TEXT:
++                out.kind = outline::node_text;
++                if(words)
++                {
++                    out.count = 0;
++                    container->split_text(
++                        node->v.text.text, [&out](const char*) { out.count++; }, [&out](const char*) { out.count++; });
++                }
++                out.own = out.deep = mix(2, hash_text(node->v.text.text));
++                return;
++            case GUMBO_NODE_CDATA:
++            case GUMBO_NODE_COMMENT:
++                out.kind = outline::node_other;
++                out.own = out.deep = mix(3, hash_text(node->v.text.text));
++                return;
++            default:
++                out.kind  = outline::node_other;
++                out.count = 0;
++                out.own = out.deep = 4;
++                return;
++            }
++            const auto& el  = node->v.element;
++            const char* tag = tag_of(node);
++            out.own         = tag[0] ? hash_text(tag) : hash_text(el.original_tag.data, el.original_tag.length);
++            // Attributes in any order, as they are kept in a map.
++            std::uint64_t hard = 0;
++            for(unsigned i = 0; i < el.attributes.length; i++)
++            {
++                const auto*         attr = static_cast<const GumboAttribute*>(el.attributes.data[i]);
++                const std::uint64_t h    = mix(hash_text(attr->name), hash_text(attr->value));
++                if(is_soft(attr->name))
++                {
++                    out.soft += h;
++                } else
++                {
++                    hard += h;
++                }
++            }
++            out.own  = mix(out.own, hard);
++            out.whole = one_of(tag, {"svg", "canvas", "select", "textarea", "button", "option", "optgroup", "input", "details",
++                                     "summary", "label", "title", "script", "style", "link", "base", "meta", "head"});
++            out.tabular = one_of(tag, {"tbody", "thead", "tfoot", "caption", "colgroup", "col"});
++            out.closed  = one_of(tag, {"svg", "canvas", "script", "style", "title", "head"});
++            if(!strcmp(tag, "svg") || !strcmp(tag, "canvas"))
++            {
++                // Drawn from its source.
++                const size_t from = el.start_pos.offset, to = std::max<size_t>(from, el.end_pos.offset);
++                out.own = mix(out.own, hash_text(source.data() + std::min(from, source.size()),
++                                                 std::min(to, source.size()) - std::min(from, source.size())));
++            }
++            out.kids.resize(el.children.length);
++            out.deep          = out.own;
++            std::uint64_t all = out.soft;
++            words             = words && strcmp(tag, "script") != 0;
++            for(unsigned i = 0; i < el.children.length; i++)
++            {
++                outline& kid = out.kids[i];
++                outline_of(static_cast<GumboNode*>(el.children.data[i]), kid, source, sheets, words, container);
++                out.deep = mix(out.deep, kid.deep);
++                all      = mix(all, kid.soft);
++            }
++            out.soft = all;
++            if(one_of(tag, {"select", "optgroup"}))
++            {
++                out.own = out.deep = mix(out.deep, all); // it knows its options: with them or not at all
++            }
++            if(one_of(tag, {"style", "link", "base", "meta"}))
++            {
++                sheets = mix(sheets, out.deep);
++            }
++        }
++
++        // ------------------------------------------------------------------ comparing
++        enum likeness
++        {
++            different,
++            same_element, // maybe with other things inside
++            other_style   // the same, but for its style attribute
++        };
++
++        static std::string attribute(const GumboNode* node, const char* name)
++        {
++            const auto* attr = gumbo_get_attribute(&node->v.element.attributes, name);
++            return attr ? attr->value : std::string();
++        }
++
++        likeness compare(const outline& a, const outline& b, const element::ptr& el)
++        {
++            if(a.kind != outline::node_element || b.kind != outline::node_element)
++            {
++                return a.kind == b.kind && a.deep == b.deep ? same_element : different;
++            }
++            if(a.whole && (a.deep != b.deep))
++            {
++                return different;
++            }
++            if(a.kids.empty() != b.kids.empty())
++            {
++                const auto* tag = dynamic_cast<const html_tag*>(el.get());
++                if(!tag || reach::any(rules.empty, *tag))
++                {
++                    return different;
++                }
++                look_again = look_again || reach::any(rules.placed, *tag);
++            }
++            if(a.own == b.own && a.soft == b.soft)
++            {
++                return same_element;
++            }
++            const auto* old = dynamic_cast<const html_tag*>(el.get());
++            const char* tag = tag_of(b.node);
++            if(!old || !tag[0] || strcmp(old->get_tagName(), tag) != 0 || (b.whole && a.own != b.own))
++            {
++                return different;
++            }
++            likeness res = same_element;
++            for(const std::string& name : changed(*old, b.node))
++            {
++                if(is_soft(name.c_str()) && !rules.attributes.count(name))
++                {
++                    continue;
++                }
++                if(rules.attributes.count(name))
++                {
++                    return different;
++                }
++                if(name == "style")
++                {
++                    const char* before = old->get_attr("style", "");
++                    if(strstr(before, "--") || attribute(b.node, "style").find("--") != std::string::npos)
++                    {
++                        return different; // custom properties are already put into the styles inside
++                    }
++                    res = other_style;
++                } else if(name == "class")
++                {
++                    for(const string_id cls : changed_names(*old, b.node))
++                    {
++                        if(rules.names.count(cls))
++                        {
++                            return different;
++                        }
++                    }
++                } else
++                {
++                    return different;
++                }
++            }
++            return res;
++        }
++
++        static std::vector<std::string> changed(const html_tag& old, const GumboNode* node)
++        {
++            std::vector<std::string> res;
++            const auto&              list = node->v.element.attributes;
++            for(unsigned i = 0; i < list.length; i++)
++            {
++                const auto* attr = static_cast<const GumboAttribute*>(list.data[i]);
++                const char* was  = old.get_attr(attr->name);
++                if(!was || strcmp(was, attr->value) != 0)
++                {
++                    res.push_back(attr->name);
++                }
++            }
++            for(const auto& attr : old.attributes())
++            {
++                if(!gumbo_get_attribute(&list, attr.first.c_str()))
++                {
++                    res.push_back(attr.first);
++                }
++            }
++            return res;
++        }
++
++        // Classes and ids that only one of the two has.
++        std::vector<string_id> changed_names(const html_tag& old, const GumboNode* node) const
++        {
++            std::string text = attribute(node, "class"), id = attribute(node, "id");
++            if(doc.mode() == quirks_mode)
++            {
++                lcase(text);
++                lcase(id);
++            }
++            std::vector<string_id> now;
++            for(const auto& cls : split_string(text, whitespace, "", ""))
++            {
++                now.push_back(_id(cls));
++            }
++            std::vector<string_id> res;
++            for(const string_id cls : now)
++            {
++                if(std::find(old.classes().begin(), old.classes().end(), cls) == old.classes().end())
++                {
++                    res.push_back(cls);
++                }
++            }
++            for(const string_id cls : old.classes())
++            {
++                if(std::find(now.begin(), now.end(), cls) == now.end())
++                {
++                    res.push_back(cls);
++                }
++            }
++            const string_id was = old.id(), is = id.empty() ? empty_id : _id(id);
++            if(was != is)
++            {
++                if(was != empty_id)
++                {
++                    res.push_back(was);
++                }
++                if(is != empty_id)
++                {
++                    res.push_back(is);
++                }
++            }
++            return res;
++        }
++
++        // ------------------------------------------------------------------ changing
++        static void take_attributes(const element::ptr& el, const GumboNode* node)
++        {
++            auto* tag = dynamic_cast<html_tag*>(el.get());
++            if(!tag)
++            {
++                return;
++            }
++            for(const std::string& name : changed(*tag, node))
++            {
++                if(const auto* attr = gumbo_get_attribute(&node->v.element.attributes, name.c_str()))
++                {
++                    tag->set_attr(name.c_str(), attr->value);
++                } else
++                {
++                    tag->remove_attr(name.c_str());
++                }
++            }
++        }
++
++        // Something came or went: does any of it take part in counting, or concern :has()?
++        void notice(const element::ptr& el, int depth = 0)
++        {
++            if(el->m_counted || depth > 500)
++            {
++                failed = true;
++            }
++            const auto* tag = dynamic_cast<const html_tag*>(el.get());
++            if(!tag)
++            {
++                return;
++            }
++            look_again = look_again || reach::any(rules.inside, *tag);
++            for(const auto& child : tag->m_children)
++            {
++                notice(child, depth + 1);
++            }
++        }
++
++        // Who has what :has() asks for.
++        using has_state = std::vector<std::pair<const element*, std::uint32_t>>;
++        static void who_has(const reach& rules, const element::ptr& el, has_state& out)
++        {
++            auto* tag = dynamic_cast<html_tag*>(el.get());
++            if(!tag)
++            {
++                return;
++            }
++            for(size_t i = 0; i < rules.checks.size(); i++)
++            {
++                if(rules.checks[i].who.could_be(*tag) && tag->select_pseudoclass(rules.checks[i].what) != select_no_match)
++                {
++                    out.emplace_back(tag, std::uint32_t(i));
++                }
++            }
++            for(const auto& child : tag->m_children)
++            {
++                who_has(rules, child, out);
++            }
++        }
++        // The same without the elements in here.
++        static void without(const element::ptr& el, std::unordered_set<const element*>& gone)
++        {
++            gone.insert(el.get());
++            for(const auto& child : el->m_children)
++            {
++                without(child, gone);
++            }
++        }
++
++        struct child
++        {
++            outline*                  now = nullptr, *was = nullptr;
++            std::vector<element::ptr> els;
++            likeness                  like = different;
++            bool                      kept = false;
++
++            bool is_element() const
++            {
++                return now ? now->kind == outline::node_element : was->kind == outline::node_element;
++            }
++        };
++
++        void merge(outline& a, outline& b, const element::ptr& el, int depth)
++        {
++            if(failed || (a.deep == b.deep && a.soft == b.soft))
++            {
++                return;
++            }
++            if(depth > 600)
++            {
++                failed = true;
++                return;
++            }
++            auto* parent = dynamic_cast<html_tag*>(el.get());
++            if(!parent)
++            {
++                failed = true;
++                return;
++            }
++            // Which elements each old node became.
++            elements_list& all   = parent->m_children;
++            size_t         begin = !all.empty() && all.front()->tag() == __tag_before_ ? 1 : 0;
++            size_t         end   = all.size() - (all.size() > begin && all.back()->tag() == __tag_after_ ? 1 : 0);
++            const bool     table = parent->tag() == _table_; // it takes only what belongs in there
++            std::vector<child> old(a.kids.size());
++            size_t             at = begin;
++            for(size_t i = 0; i < a.kids.size(); i++)
++            {
++                old[i].was = &a.kids[i];
++                if(table && !a.kids[i].tabular)
++                {
++                    continue;
++                }
++                for(std::uint32_t n = 0; n < a.kids[i].count; n++, at++)
++                {
++                    if(at >= end)
++                    {
++                        failed = true;
++                        return;
++                    }
++                    old[i].els.push_back(all[at]);
++                }
++            }
++            if(at != end)
++            {
++                failed = true;
++                return;
++            }
++
++            std::vector<child> now(b.kids.size());
++            for(size_t i = 0; i < b.kids.size(); i++)
++            {
++                now[i].now = &b.kids[i];
++            }
++            const auto alike = [&](size_t i, size_t j) {
++                if(a.kids[i].deep == b.kids[j].deep && a.kids[i].soft == b.kids[j].soft)
++                {
++                    now[j].like = same_element;
++                } else if(a.kids[i].kind == outline::node_element && old[i].els.size() == 1)
++                {
++                    now[j].like = compare(a.kids[i], b.kids[j], old[i].els[0]);
++                } else
++                {
++                    now[j].like = different;
++                }
++                if(now[j].like == different)
++                {
++                    return false;
++                }
++                now[j].was  = old[i].was;
++                now[j].els  = old[i].els;
++                now[j].kept = true;
++                old[i].kept = true;
++                return true;
++            };
++            // What is exactly the same at both ends, then what is still the same element, from both ends again.
++            size_t       from = 0, a_end = a.kids.size(), b_end = b.kids.size();
++            const auto   same = [&](size_t i, size_t j) {
++                return a.kids[i].deep == b.kids[j].deep && a.kids[i].soft == b.kids[j].soft;
++            };
++            while(from < a_end && from < b_end && same(from, from))
++            {
++                alike(from, from);
++                from++;
++            }
++            while(a_end > from && b_end > from && same(a_end - 1, b_end - 1))
++            {
++                alike(--a_end, --b_end);
++            }
++            size_t a_from = from, b_from = from;
++            if(a_end - a_from == b_end - b_from)
++            {
++                // As many as before: each one takes the place of its predecessor.
++                for(; a_from < a_end; a_from++, b_from++)
++                {
++                    alike(a_from, b_from);
++                }
++            } else
++            {
++                while(a_from < a_end && b_from < b_end && alike(a_from, b_from))
++                {
++                    a_from++;
++                    b_from++;
++                }
++                while(a_end > a_from && b_end > b_from && alike(a_end - 1, b_end - 1))
++                {
++                    a_end--;
++                    b_end--;
++                }
++                // Something new in the middle: look for the rest further on.
++                size_t i = a_from;
++                for(size_t j = b_from; j < b_end; j++)
++                {
++                    for(size_t k = i; k < std::min(a_end, i + 40); k++)
++                    {
++                        if(b.kids[j].kind == outline::node_element && a.kids[k].deep == b.kids[j].deep && alike(k, j))
++                        {
++                            i = k + 1;
++                            break;
++                        }
++                    }
++                }
++            }
++            neighbours(old, now);
++            if(failed)
++            {
++                return;
++            }
++
++            // Put the children together.
++            bool changes = false;
++            for(const auto& c : now)
++            {
++                changes = changes || !c.kept;
++            }
++            for(const auto& c : old)
++            {
++                if(!c.kept)
++                {
++                    changes = true;
++                    for(const auto& gone : c.els)
++                    {
++                        notice(gone);
++                        removed.push_back(gone);
++                    }
++                }
++            }
++            if(changes)
++            {
++                moved = true;
++                element::ptr before = begin ? all.front() : nullptr;
++                element::ptr after  = end < all.size() ? all.back() : nullptr;
++                elements_list last;
++                last.swap(all);
++                if(before)
++                {
++                    all.push_back(before);
++                }
++                for(auto& c : now)
++                {
++                    if(c.kept)
++                    {
++                        all.insert(all.end(), c.els.begin(), c.els.end());
++                        continue;
++                    }
++                    const size_t n = all.size();
++                    doc.append_node_to_parent(c.now->node, *parent, true, &doc.m_text);
++                    for(size_t i = n; i < all.size(); i++)
++                    {
++                        notice(all[i]);
++                        built.push_back(all[i]);
++                    }
++                }
++                if(after)
++                {
++                    all.push_back(after);
++                }
++                for(auto& c : old)
++                {
++                    if(!c.kept)
++                    {
++                        for(auto& gone : c.els)
++                        {
++                            gone->parent(nullptr);
++                        }
++                    }
++                }
++            }
++            for(auto& c : now)
++            {
++                if(!c.kept || c.now->kind != outline::node_element || c.els.empty())
++                {
++                    continue;
++                }
++                if(c.like == other_style)
++                {
++                    restyled.push_back(c.els[0]);
++                }
++                if(c.was->own != c.now->own || c.was->soft != c.now->soft)
++                {
++                    take_attributes(c.els[0], c.now->node);
++                }
++                if(!c.now->closed)
++                {
++                    merge(*c.was, *c.now, c.els[0], depth + 1);
++                }
++            }
++        }
++
++        // Kept elements that a selector may see differently now, because of what changed next to them.
++        void neighbours(std::vector<child>& old, std::vector<child>& now)
++        {
++            std::vector<const child*> gone, fresh; // elements only
++            for(const auto& c : old)
++            {
++                if(!c.kept && c.is_element())
++                {
++                    gone.push_back(&c);
++                }
++            }
++            for(const auto& c : now)
++            {
++                if(!c.kept && c.is_element())
++                {
++                    fresh.push_back(&c);
++                }
++            }
++            if(gone.empty() && fresh.empty())
++            {
++                return;
++            }
++            // One for one, with the same tags: then all the positions are as before.
++            bool swapped = gone.size() == fresh.size();
++            for(size_t i = 0; swapped && i < gone.size(); i++)
++            {
++                swapped = !gone[i]->els.empty() &&
++                          !strcmp(gone[i]->els[0]->get_tagName(), tag_of(fresh[i]->now->node)) &&
++                          position(old, gone[i]) == position(now, fresh[i]);
++            }
++            bool matters = !swapped;
++            if(!swapped && !rules.placed.empty())
++            {
++                for(const auto& c : now)
++                {
++                    const auto* tag = c.els.empty() ? nullptr : dynamic_cast<const html_tag*>(c.els[0].get());
++                    look_again      = look_again || (tag && reach::any(rules.placed, *tag));
++                }
++            }
++            if(swapped)
++            {
++                for(size_t i = 0; i < gone.size() && !matters; i++)
++                {
++                    const auto* tag = dynamic_cast<const html_tag*>(gone[i]->els[0].get());
++                    if(!tag)
++                    {
++                        matters = true;
++                        break;
++                    }
++                    for(const string_id name : changed_names(*tag, fresh[i]->now->node))
++                    {
++                        matters = matters || rules.left_names.count(name);
++                    }
++                    if(rules.left_state)
++                    {
++                        for(const std::string& name : changed(*tag, fresh[i]->now->node))
++                        {
++                            matters = matters || rules.attributes.count(name) ||
++                                      (name != "class" && name != "id" && name != "style" && !is_soft(name.c_str()));
++                        }
++                    }
++                }
++                if(!matters)
++                {
++                    return;
++                }
++            }
++            // For each old node: how many elements came before it, how many of those are gone, and what was next to it.
++            struct place
++            {
++                size_t       index = 0, gone = 0;
++                const child* previous = nullptr;
++            };
++            std::vector<place> places(old.size());
++            size_t             total = 0, lost = 0;
++            const child*       previous = nullptr;
++            for(size_t i = 0; i < old.size(); i++)
++            {
++                places[i] = {total, lost, previous};
++                if(old[i].is_element())
++                {
++                    total++;
++                    lost     += !old[i].kept;
++                    previous  = &old[i];
++                }
++            }
++            const size_t        total_now = total - lost + fresh.size();
++            size_t              here = 0, added = 0;
++            std::vector<child*> again;
++            previous = nullptr;
++            for(auto& c : now)
++            {
++                if(!c.is_element())
++                {
++                    continue;
++                }
++                const child* last  = previous;
++                const size_t index = here++, new_before = added;
++                previous           = &c;
++                if(!c.kept)
++                {
++                    added++;
++                    continue;
++                }
++                const auto* tag = c.els.empty() ? nullptr : dynamic_cast<const html_tag*>(c.els[0].get());
++                if(!tag)
++                {
++                    continue;
++                }
++                const place& was     = places[size_t(c.was - old.front().was)];
++                const bool   earlier = was.gone || new_before;
++                const bool   later   = lost > was.gone || fresh.size() > new_before;
++                bool         touched = false;
++                if(!swapped)
++                {
++                    touched = ((was.index == 0) != (index == 0) && reach::any(rules.first, *tag)) ||
++                              ((was.index + 1 == total) != (index + 1 == total_now) && reach::any(rules.last, *tag)) ||
++                              (earlier && reach::any(rules.nth, *tag)) || (later && reach::any(rules.nth_last, *tag));
++                }
++                touched = touched || reach::any(rules.nth_of, *tag);
++                if(!touched && earlier)
++                {
++                    const bool next = !last != !was.previous || (last && (last->was != was.previous->was || !last->kept));
++                    for(const auto& p : rules.pairs)
++                    {
++                        if((!p.next || next) && p.right.could_be(*tag))
++                        {
++                            touched = true;
++                            break;
++                        }
++                    }
++                }
++                if(touched)
++                {
++                    again.push_back(&c);
++                }
++            }
++            for(child* c : again)
++            {
++                old[size_t(c->was - old.front().was)].kept = false;
++                c->kept = false;
++                c->like = different;
++            }
++        }
++
++        static size_t position(const std::vector<child>& list, const child* what)
++        {
++            size_t n = 0;
++            for(const auto& c : list)
++            {
++                if(&c == what)
++                {
++                    break;
++                }
++                n += c.is_element();
++            }
++            return n;
++        }
++    };
++
++    // Only the outline stays: the source it came from is gone.
++    static void forget_nodes(outline& out)
++    {
++        out.node = nullptr;
++        for(auto& kid : out.kids)
++        {
++            forget_nodes(kid);
++        }
++    }
++
++    static std::unordered_set<std::string> asked_attributes(const css_text::vector& sheets)
++    {
++        std::unordered_set<std::string> res;
++        for(const auto& sheet : sheets)
++        {
++            // Names in [name...] and attr(name): too many of them does no harm.
++            const std::string& s = sheet.text;
++            for(size_t at = s.find('-'); at != std::string::npos; at = s.find('-', at + 1))
++            {
++                if(at < 5 || (strncasecmp(&s[at - 4], "data", 4) != 0 && strncasecmp(&s[at - 4], "aria", 4) != 0))
++                {
++                    continue;
++                }
++                const size_t from = at - 4;
++                const char   lead = s[from - 1];
++                if(lead != '[' && lead != '(' && lead != ' ' && lead != '|' && lead != '\t' && lead != '\n')
++                {
++                    continue;
++                }
++                size_t end = at;
++                while(end < s.size() && (isalnum((unsigned char) s[end]) || s[end] == '-' || s[end] == '_' || s[end] == '\\'))
++                {
++                    end++;
++                }
++                res.insert(lowcase(s.substr(from, end - from)));
++            }
++        }
++        return res;
++    }
++
++    void document::remember(GumboOutput* output)
++    {
++        m_outline = std::make_shared<outline>();
++        m_sheets  = 0;
++        document_updater::outline_of(output->root, *m_outline, m_text, m_sheets, true, m_container);
++        forget_nodes(*m_outline);
++    }
++
++    document::update_result document::update(const std::string& source)
++    {
++        if(!m_root || !m_outline || m_mode == quirks_mode)
++        {
++            return update_failed;
++        }
++        struct closer
++        {
++            GumboOutput* output;
++            ~closer()
++            {
++                gumbo_destroy_output(&kGumboDefaultOptions, output);
++            }
++        };
++        m_text = source;
++        closer parsed{gumbo_parse_with_options(&kGumboDefaultOptions, m_text.data(), m_text.size())};
++        if(parsed.output->document->v.document.doc_type_quirks_mode == GUMBO_DOCTYPE_QUIRKS)
++        {
++            return update_failed;
++        }
++        auto          next   = std::make_shared<outline>();
++        std::uint64_t sheets = 0;
++        document_updater::outline_of(parsed.output->root, *next, m_text, sheets, true, m_container);
++        if(sheets != m_sheets || next->own != m_outline->own)
++        {
++            return update_failed; // other style sheets, or another <html>
++        }
++        if(!m_reach)
++        {
++            auto rules = std::make_shared<reach>();
++            if(m_master_css)
++            {
++                rules->look(*m_master_css);
++            }
++            rules->look(m_styles);
++            if(m_user_css)
++            {
++                rules->look(*m_user_css);
++            }
++            for(const auto& name : asked_attributes(m_css))
++            {
++                rules->attributes.insert(name);
++            }
++            m_reach = rules;
++        }
++        const reach& rules = *std::static_pointer_cast<const reach>(m_reach);
++        if(rules.anything)
++        {
++            return update_failed;
++        }
++        if(!rules.checks.empty() && !m_has)
++        {
++            auto before = std::make_shared<document_updater::has_state>();
++            document_updater::who_has(rules, m_root, *before);
++            m_has = before;
++        }
++        document_updater work{*this, rules, {}, {}, {}};
++        m_updating = true;
++        work.merge(*m_outline, *next, m_root, 0);
++        m_updating = false;
++        if(work.failed)
++        {
++            return update_failed;
++        }
++        if(!work.built.empty())
++        {
++            m_updating = true;
++            for(const auto& el : work.built)
++            {
++                if(m_master_css)
++                {
++                    el->apply_stylesheet(*m_master_css);
++                }
++                el->parse_attributes();
++                el->apply_stylesheet(m_styles);
++                if(m_user_css)
++                {
++                    el->apply_stylesheet(*m_user_css);
++                }
++            }
++            m_updating = false;
++            for(const auto& el : work.built)
++            {
++                work.notice(el);
++            }
++            if(work.failed)
++            {
++                return update_failed; // it counts
++            }
++        }
++        if(work.look_again)
++        {
++            // If :has() says something else about an element that stayed, its style is wrong now.
++            auto now = std::make_shared<document_updater::has_state>();
++            document_updater::who_has(rules, m_root, *now);
++            std::unordered_set<const element*> apart;
++            for(const auto& el : work.built)
++            {
++                document_updater::without(el, apart);
++            }
++            for(const auto& el : work.removed)
++            {
++                document_updater::without(el, apart);
++            }
++            const auto stayed = [&apart](const document_updater::has_state& all) {
++                document_updater::has_state res;
++                for(const auto& one : all)
++                {
++                    if(!apart.count(one.first))
++                    {
++                        res.push_back(one);
++                    }
++                }
++                return res;
++            };
++            if(stayed(*now) != stayed(*std::static_pointer_cast<const document_updater::has_state>(m_has)))
++            {
++                return update_failed;
++            }
++            m_has = now;
++        } else if(!work.moved)
++        {
++            // as before
++        } else if(!rules.checks.empty())
++        {
++            m_has.reset(); // new elements may have it, too
++        }
++        for(const auto& el : work.restyled)
++        {
++            el->refresh_styles(false);
++            el->compute_styles();
++        }
++        for(const auto& el : work.built)
++        {
++            el->compute_styles();
++        }
++        forget_nodes(*next);
++        m_outline = next;
++        if(!work.moved && work.restyled.empty())
++        {
++            return update_same;
++        }
++        const std::function<void(element&)> restore = [&restore](element& el) {
++            el.css().restore();
++            for(const auto& child : el.children())
++            {
++                restore(*child);
++            }
++        };
++        restore(*m_root);
++        resolve_generated_quotes();
++        rebuild_render_tree();
++        return update_changed;
++    }
++} // namespace litehtml
 diff --git a/src/el_input.cpp b/src/el_input.cpp
-index 00ece47..f11ba55 100644
+index 00ece47..7b04163 100644
 --- a/src/el_input.cpp
 +++ b/src/el_input.cpp
 @@ -89,6 +89,18 @@ namespace litehtml
@@ -757,8 +2132,20 @@ index 00ece47..f11ba55 100644
          switch(m_type)
          {
          case input_type::text:
+@@ -668,9 +680,9 @@ namespace litehtml
+ 
+         const auto caret_x  = control_text::measure(*get_document(), font, text, 0, caret);
+         const auto caret_px = std::max(0_px, pos.width - 1_px);
+-        if(show_placeholder)
++        if(show_placeholder || get_document()->get_focused_element().get() != this)
+         {
+-            m_text_scroll = 0_px;
++            m_text_scroll = 0_px; // r36s-web-browser: also without the focus, so that it shows its beginning
+         } else
+         {
+             const auto caret_content_x = text_indent + caret_x;
 diff --git a/src/el_link.cpp b/src/el_link.cpp
-index f210e5c..284f41c 100644
+index f210e5c..d91fa08 100644
 --- a/src/el_link.cpp
 +++ b/src/el_link.cpp
 @@ -2,12 +2,28 @@
@@ -795,10 +2182,19 @@ index f210e5c..284f41c 100644
  
      const char* rel = get_attr("rel");
 -    if(rel && !strcmp(rel, "stylesheet"))
-+    if(rel && is_stylesheet(rel))
++    if(rel && is_stylesheet(rel) && !doc->updating())
      {
          const char* media = get_attr("media");
          const char* href  = get_attr("href");
+@@ -33,7 +49,7 @@ void litehtml::el_link::parse_attributes()
+         }
+     }
+ 
+-    if(!processed)
++    if(!processed && !doc->updating())
+     {
+         doc->container()->link(doc, shared_from_this());
+     }
 diff --git a/src/el_text.cpp b/src/el_text.cpp
 index d040add..e21bbb1 100644
 --- a/src/el_text.cpp
@@ -813,7 +2209,7 @@ index d040add..e21bbb1 100644
      if(sel.color)
      {
 diff --git a/src/element.cpp b/src/element.cpp
-index dad12a7..e63f21f 100644
+index dad12a7..3a884d6 100644
 --- a/src/element.cpp
 +++ b/src/element.cpp
 @@ -1134,7 +1134,7 @@ namespace litehtml
@@ -825,6 +2221,30 @@ index dad12a7..e63f21f 100644
          {
              return true;
          }
+@@ -1153,6 +1153,7 @@ namespace litehtml
+ 
+     std::string litehtml::element::get_counters_value(const string_vector& parameters)
+     {
++        m_counted = true;
+         std::string result;
+         if(parameters.size() >= 2)
+         {
+@@ -1188,6 +1189,7 @@ namespace litehtml
+ 
+     bool litehtml::element::find_counter(string_id counter_name_id, std::map<string_id, int>::iterator& map_iterator)
+     {
++        m_counted = true;
+         element::ptr current = shared_from_this();
+ 
+         while(current != nullptr)
+@@ -1267,6 +1269,7 @@ namespace litehtml
+ 
+     void litehtml::element::reset_counter(const string_id& counter_name_id, int value)
+     {
++        m_counted                         = true;
+         m_counter_values[counter_name_id] = value;
+     }
+ 
 diff --git a/src/flex_item.cpp b/src/flex_item.cpp
 index f05dd1d..f3cb0af 100644
 --- a/src/flex_item.cpp
@@ -840,7 +2260,7 @@ index f05dd1d..f3cb0af 100644
                  stretch_full_width   = true;
                  stretch_render_width = full_width;
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
-index 24b701e..bc404a3 100644
+index 24b701e..21ca4e5 100644
 --- a/src/html_tag.cpp
 +++ b/src/html_tag.cpp
 @@ -4,6 +4,7 @@
@@ -1231,7 +2651,47 @@ index 24b701e..bc404a3 100644
  
          const element::ptr el_parent = parent();
          m_in_display_none_subtree =
-@@ -1057,6 +1396,25 @@ namespace litehtml
+@@ -619,6 +958,12 @@ namespace litehtml
+                 }
+                 break;
+             case select_pseudo_element:
++                // r36s-web-browser: ::before has no ::before of its own, and so on for ever.
++                if((m_tag == __tag_before_ || m_tag == __tag_after_) &&
++                   !(selector.m_attrs.size() == 1 && selector.m_tag == star_id))
++                {
++                    return select_no_match;
++                }
+                 if(attr.name == _after_)
+                 {
+                     if(selector.m_attrs.size() == 1 && selector.m_tag == star_id && m_tag != __tag_after_)
+@@ -785,7 +1130,7 @@ namespace litehtml
+                 append_descendants = [&](const element::ptr& source, std::vector<element::ptr>& result) {
+                     for(const auto& child : source->children())
+                     {
+-                        if(child->css().get_display() == display_inline_text)
++                        if(child->is_text() || child->css().get_display() == display_inline_text)
+                         {
+                             continue;
+                         }
+@@ -803,7 +1148,7 @@ namespace litehtml
+                     {
+                         for(const auto& child : source->children())
+                         {
+-                            if(child->css().get_display() != display_inline_text)
++                            if(!child->is_text() && child->css().get_display() != display_inline_text)
+                             {
+                                 result.push_back(child);
+                             }
+@@ -819,7 +1164,7 @@ namespace litehtml
+                         bool found_source = false;
+                         for(const auto& sibling : sibling_parent->children())
+                         {
+-                            if(sibling->css().get_display() == display_inline_text)
++                            if(sibling->is_text() || sibling->css().get_display() == display_inline_text)
+                             {
+                                 continue;
+                             }
+@@ -1057,6 +1402,25 @@ namespace litehtml
                  add_attr_property(_direction_, {css_token(IDENT, value)});
              }
          }
@@ -1257,7 +2717,7 @@ index 24b701e..bc404a3 100644
          for(auto& el : m_children)
          {
              el->parse_attributes();
-@@ -1315,7 +1673,8 @@ namespace litehtml
+@@ -1315,7 +1679,8 @@ namespace litehtml
          const pixel_t reach      = box_shadow_reach(m_css->get_box_shadows());
          position      reach_box  = border_box_in;
          reach_box               += margins{reach, reach, reach, reach};
@@ -1267,7 +2727,7 @@ index 24b701e..bc404a3 100644
          {
              return;
          }
-@@ -1462,6 +1821,13 @@ namespace litehtml
+@@ -1462,6 +1827,13 @@ namespace litehtml
          if(bg)
          {
              int num_layers = bg->get_layers_number();
@@ -1281,7 +2741,7 @@ index 24b701e..bc404a3 100644
              for(int i = num_layers - 1; i >= 0; i--)
              {
                  background_layer layer;
-@@ -1492,6 +1858,12 @@ namespace litehtml
+@@ -1492,6 +1864,12 @@ namespace litehtml
  
                  bg->draw_layer(hdc, i, layer, get_document()->container(), clip_chain);
              }
@@ -1294,7 +2754,7 @@ index 24b701e..bc404a3 100644
          }
          position padding_box  = shadow_box;
          padding_box          -= border_widths;
-@@ -1587,9 +1959,42 @@ namespace litehtml
+@@ -1587,9 +1965,42 @@ namespace litehtml
          }
      }
  
@@ -1337,7 +2797,7 @@ index 24b701e..bc404a3 100644
          // In the collapsing border model the borders of the internal table boxes are resolved and
          // painted by the table grid, and the table's own border is replaced by the outer collapsed
          // ones (CSS 2.1 17.6.2).
-@@ -1715,6 +2120,8 @@ namespace litehtml
+@@ -1715,6 +2126,8 @@ namespace litehtml
                                                            const position* clip, const clipping* clip_chain,
                                                            const std::shared_ptr<render_item>& ri)
      {
@@ -1346,7 +2806,7 @@ index 24b701e..bc404a3 100644
          const bool paint_own_borders =
              m_css->get_border_collapse() != border_collapse_collapse ||
              !(is_one_of(m_css->get_display(), display_table_row, display_table_row_group, display_table_header_group,
-@@ -2096,35 +2503,24 @@ namespace litehtml
+@@ -2096,35 +2509,24 @@ namespace litehtml
                                                                       bool                apply_pseudo /*= true*/,
                                                                       bool*               is_pseudo /*= 0*/)
      {
@@ -1383,7 +2843,7 @@ index 24b701e..bc404a3 100644
 -                }
 -                ret = e;
 +                continue;
-+            }
+             }
 +            const int res = e->select(selector, apply_pseudo);
 +            if(res == select_no_match)
 +            {
@@ -1392,12 +2852,12 @@ index 24b701e..bc404a3 100644
 +            if(is_pseudo)
 +            {
 +                *is_pseudo = (res & select_match_pseudo_class) != 0;
-             }
++            }
 +            return e;
          }
          return nullptr;
      }
-@@ -2132,33 +2528,22 @@ namespace litehtml
+@@ -2132,33 +2534,22 @@ namespace litehtml
      litehtml::element::ptr litehtml::html_tag::find_sibling(const element::ptr& el, const css_selector& selector,
                                                              bool apply_pseudo /*= true*/, bool* is_pseudo /*= 0*/)
      {

@@ -42,6 +42,7 @@ class Style:
 
 class Link:
     video = False               # plays full screen, see video.py
+    frame = None                # what a page has embedded: (name, does it work here)
 
     def __init__(self, url, download=None, jsid=0):
         self.url, self.download, self.jsid = url, download, jsid
@@ -149,8 +150,57 @@ def video_link(match):
             'sans-serif;color:#ffffff">\u25b6 Play video</span></a>' % (say(files[0][0]), say(a.get("class", "")), wide, poster))
 
 
+# Frames nobody wants to open: advertising, counters, checks for robots, buttons to share.
+NO_FRAME = re.compile(r"""(^|\.)(googletagmanager\.com|google-analytics\.com|googlesyndication\.com|googleadservices\.com|doubleclick\.net|adtrafficquality\.google
+    |hotjar\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|amazon-adsystem\.com|adnxs\.com|hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com
+    |platform\.twitter\.com|addthis\.com|sharethis\.com)$""", re.X)
+NO_FRAME_AT = re.compile(r"google\.[a-z.]+/recaptcha/|facebook\.com/(v[\d.]+/)?plugins/(like|share_button|customer_chat)|facebook\.com/tr\b|accounts\.google\.com/gsi/")
+FRAMES = [(re.compile(r"(^|\.)(youtube(-nocookie)?\.com|youtu\.be)/(embed|live|shorts)/"), "YouTube video"), (re.compile(r"player\.vimeo\.com/video/"), "Vimeo video"),
+          (re.compile(r"dailymotion\.com/embed/"), "Dailymotion video"), (re.compile(r"player\.twitch\.tv/"), "Twitch video"),
+          (re.compile(r"(^|\.)google\.[a-z.]+/maps|maps\.google\.|openstreetmap\.org/export/embed"), "Map"),
+          (re.compile(r"w\.soundcloud\.com/player|open\.spotify\.com/embed|bandcamp\.com/EmbeddedPlayer"), "Music"),
+          (re.compile(r"docs\.google\.com/forms/"), "Form"), (re.compile(r"disqus\.com/embed/comments"), "Comments")]
+FILM = re.compile(r"\.(mp4|m4v|webm|m3u8)$", re.I)
+TOO_BIG = ("YouTube video", "Vimeo video", "Map")        # these players and maps need what only big browsers have
+FILM_NOTE = re.compile(r"""<meta\b(?=[^>]{0,2000}\b(?:property|name)\s*=\s*["']?(?:og:video(?::url|:secure_url)?|twitter:player:stream)["'\s])[^>]{0,2000}?\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
+TUBE = re.compile(r"youtube(?:-nocookie)?\.com/embed/([\w-]{11})(?:[?/]|$)")
+
+
+def frame_name(url, title=""):
+    """(what to call an embedded page, its kind), or None if it is not worth a box."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme not in ("http", "https") or NO_FRAME.search(host) or NO_FRAME_AT.search(host + parts.path):
+        return None
+    title = SPACE.sub(" ", title).strip()
+    kind = next((name for pattern, name in FRAMES if pattern.search(host + parts.path)), None)
+    if FILM.search(parts.path):
+        kind = "Video"
+    if title and title.lower() not in ("iframe", "embed", "frame", "youtube video player", "video player"):
+        return title[:80], kind
+    return kind or "Embedded page", kind
+
+
+def film_in(page, source):
+    """The address of the film an embedded player shows, if its page names one."""
+    source = source[:300000]
+    found = [a for a in (resolve(page.url, html.unescape(a or b or c)) for a, b, c in FILM_NOTE.findall(source)) if a and FILM.search(urllib.parse.urlsplit(a).path)]
+    if not found and sum(i[0] == "word" for i in page.items) < 40:      # a player, not a page with a film in it
+        found = [t.url for t in page.targets if isinstance(t, Link) and t.video and not t.frame]
+    return found[0] if found else None
+
+
 def plain(text):
     return text.replace("&lt;", "<").replace("&quot;", '"').replace("&amp;", "&") if "&" in text else text
+
+
+@functools.lru_cache(6000)              # most tags are the same as before a change
+def attributes(text):
+    """Of a tag that dom.js wrote. Whoever gets them must not change them."""
+    return {k.lower(): plain(v) for k, v in ATTRIBUTE.findall(text)}
+
+
+GONE = re.compile(r"display\s*:\s*none", re.I)
 
 
 class Page(HTMLParser):
@@ -179,6 +229,7 @@ class Page(HTMLParser):
         self._style = Style()
         self._space = False
         self._skip = None       # (tag, depth)
+        self._frame = None      # (position, attributes) of an open <iframe>
         self._pre = 0
         self._lists = []
         self._mark = None
@@ -238,7 +289,7 @@ class Page(HTMLParser):
             elif self._skip and tag != self._skip[0]:
                 pass
             elif attrs:
-                start(tag, [(k.lower(), plain(v)) for k, v in ATTRIBUTE.findall(attrs)])
+                start(tag, attributes(attrs) if len(attrs) < 1000 else attributes.__wrapped__(attrs))      # no long data: pictures in memory
             else:
                 start(tag, ())
         self._at = None
@@ -252,6 +303,12 @@ class Page(HTMLParser):
             at = self.html.find("\n", at + 1)
         out, done = [], 0
         for at, tag, extra in self._marks:
+            if isinstance(tag, tuple):          # <iframe>, up to its end tag: a box stands in for it
+                at, end = [starts[p[0] - 1] + p[1] if isinstance(p, tuple) else p for p in (at, tag[0])]
+                if at >= done:
+                    out += [self.html[done:at], extra]
+                    done = end
+                continue
             if isinstance(at, tuple):           # line and column
                 at = starts[at[0] - 1] + at[1]
             at += 1 + len(tag)
@@ -264,12 +321,45 @@ class Page(HTMLParser):
     # -- helpers
     def _insert(self, tag, extra):
         """Add this to the current tag in styled_html()."""
-        self._marks.append((self.getpos() if self._at is None else self._at, tag, extra))
+        self._marks.append((self._here(), tag, extra))
+
+    def _here(self):
+        return self.getpos() if self._at is None else self._at
 
     def _target(self, tag, target):
         self._insert(tag, ' data-t="%d"' % len(self.targets))
         self.targets.append(target)
         return target
+
+    def _box(self, at, a, end):
+        """A link in place of an <iframe>. pagehost treats <x-frame> as the frame, so the page's styles for it hold."""
+        src = next((a[k] for k in ("src", "data-src", "data-lazy-src") if a.get(k, "").strip() not in ("", "about:blank")), None)
+        url = resolve(self.base, src) if src else None
+        if not url or "hidden" in a or any(re.match(r"\s*[01](px)?\s*$", a.get(k, "")) for k in ("width", "height")) \
+                or re.search(r"(display\s*:\s*none|visibility\s*:\s*hidden|(^|[;\s])(width|height)\s*:\s*[01](px)?\s*(;|$))", a.get("style", ""), re.I):
+            return
+        named = frame_name(url, a.get("title", ""))
+        if not named:
+            return
+        name, works = named[0], named[1] not in TOO_BIG
+        host = urllib.parse.urlsplit(url).hostname
+        host = host[4:] if host.startswith("www.") else host
+        link = Link(url)
+        link.frame, link.video = (name, works), bool(FILM.search(urllib.parse.urlsplit(url).path))
+        say, film = functools.partial(html.escape, quote=True), TUBE.search(url)
+        kept = "".join(' %s="%s"' % (k, say(a[k])) for k in ("id", "class", "style", "width", "height", "data-jsn", "data-scope") if a.get(k))
+        shot = "background:#16191f url(https://i.ytimg.com/vi/%s/hqdefault.jpg) center/cover" % film.group(1) if film else "background:#16191f"
+        words = ('<span style="display:block;max-width:100%%;box-sizing:border-box;padding:8px 14px;border-radius:8px;background:rgba(22,25,31,.85);'
+                 'color:#ffffff;font:bold 16px/1.3 sans-serif;letter-spacing:0;text-transform:none;text-align:center">%s<span style="display:block;'
+                 'font:14px/1.3 sans-serif;color:#aab4c4">%s</span></span>' % (say(name), say(("\u25b6 Open %s" if works else "%s, does not work here") % host)))
+        self._marks.append((at, (end,), '<x-frame%s data-t="%d"><span style="display:flex;align-items:center;justify-content:center;box-sizing:border-box;'
+                            'width:100%%;height:100%%;overflow:hidden;%s">%s</span></x-frame>' % (kept, len(self.targets), shot, words)))
+        self.targets.append(link)
+        self._break(6)
+        self._push("\0frame", link=link)
+        self.handle_data("%s (%s)" % (name, host))
+        self._pop("\0frame")
+        self._break(6)
 
     def _break(self, gap=0):
         self._space = False
@@ -308,16 +398,16 @@ class Page(HTMLParser):
             if tag == self._skip[0]:
                 self._skip = (tag, self._skip[1] + 1)
             return
-        a = {k: (v or "") for k, v in attrs}
+        a = attrs if isinstance(attrs, dict) else {k: (v or "") for k, v in attrs}
         self.drawn = self.drawn or "data-drawn" in a
         jsid = int(a.get("data-jsid") or 0) if self.js else 0
         if self._taps and tag == self._taps[-1][0] and tag not in VOID:
             self._taps[-1][1] += 1
         if tag in SKIP or tag == "noscript" and self.scripts:
             self._skip = (tag, 1)
+            self._frame = (self._here(), a) if tag == "iframe" else None
             return
-        if tag in HIDEABLE and ("hidden" in a or re.search(
-                r"display\s*:\s*none", a.get("style", ""), re.I)):
+        if tag in HIDEABLE and ("hidden" in a or "style" in a and GONE.search(a["style"])):
             self._skip = (tag, 1)
             return
         if a.get("id") or (tag == "a" and a.get("name")):
@@ -407,6 +497,9 @@ class Page(HTMLParser):
             if tag == self._skip[0]:
                 depth = self._skip[1] - 1
                 self._skip = (tag, depth) if depth else None
+                if self._frame and not depth:
+                    (at, a), self._frame = self._frame, None
+                    self._box(at, a, self._here())
             return
         if self._taps and tag == self._taps[-1][0]:
             self._taps[-1][1] -= 1

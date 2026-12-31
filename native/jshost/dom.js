@@ -848,7 +848,7 @@ function userInput(node, value, enter) {
 }
 
 // ------------------------------------------------------------------ sending the page
-const DROP = new Set(['script', 'template', 'iframe', 'object', 'embed', 'audio', 'math', 'noscript', 'meta']);
+const DROP = new Set(['script', 'template', 'object', 'embed', 'audio', 'math', 'noscript', 'meta']);
 const VOID = new Set(['br', 'hr', 'img', 'input', 'wbr', 'source', 'area', 'col', 'base', 'link']);
 const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src']);
 const NAMES = new Map(), ATTRIBUTES = new Map();     // is it fit for the page we send?
@@ -935,6 +935,8 @@ function serialize() {
     if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(sheets.has(node) ? sheets.get(node).css(node.textContent) : node.textContent, node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
     if (name === 'dialog' && !node.hasAttribute('open')) return;
+    // page.py makes a box of it, which opens what is in there.
+    if (name === 'iframe' && !/^(?!about:|javascript:|data:|blob:)./.test((node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src') || '').trim())) return;
     const drawn = name === 'canvas' ? contextOf(node) : null, behind = drawn ? drawn._style() : '';
     if (name === 'canvas' && !behind && !(drawn && drawn._svg())) return;
     let s = '<' + name + (name === 'canvas' ? ' data-drawn' : ''), gone = false, listens = false;
@@ -959,6 +961,7 @@ function serialize() {
       s += ` data-jsid="${idOf(node)}"` + (control && name !== 'summary' ? '' : ' data-jsclick');
     out.push(s + '>'); size += s.length;
     if (VOID.has(name)) return;
+    if (name === 'iframe') { out.push('</iframe>'); return; }
     if (name === 'canvas') { if (paints.has(node)) paints.get(node).waits = false; const svg = drawn ? drawn._svg() : ''; out.push(svg, '</canvas>'); size += svg.length; return; }
     for (const [n, css] of own) if (!written.has(n)) { written.add(n); style(scoped(css, n)); }
     if (name === 'details' && !node.hasAttribute('open')) { const sum = node.querySelector('summary'); if (sum) walk(sum, depth + 1); }

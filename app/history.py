@@ -136,3 +136,45 @@ class History:
                 if len(found) < limit and name.startswith(typed) and not any(host(u) == name for _, _, u in found if "://" in u):
                     add(name, "website", "https://" + name + "/")
         return found[:limit]
+
+
+class Session:
+    """The pages that are open, for after a restart: [[visits to go back through, the one shown], ...], the last on the screen."""
+    KEPT, BEFORE = 6, 8         # pages, and steps back in each
+
+    def __init__(self, path):
+        self.path, self.on = path, True
+        self.left = []          # from last time, until they are opened again
+        self.saved = None       # what the file holds
+        try:
+            with open(path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            for entry in saved["pages"][-self.KEPT:]:
+                steps = [{"url": str(v["url"]), "title": str(v["title"])[:200], "place": max(0, int(v["place"]))}
+                         for v in entry[-self.BEFORE - 1:] if str(v["url"]).startswith(("http://", "https://"))]
+                if steps:
+                    self.left.append(steps)
+            self.saved = self.left
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            self.left = []
+
+    def save(self, pages):
+        """Pages without an address to load again are left out. Nothing open yet: those of last time stay."""
+        pages = [steps[-self.BEFORE - 1:] for steps in pages if steps][-self.KEPT:] or self.left
+        if not self.on or pages == (self.saved or []):
+            return
+        try:
+            with open(self.path + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump({"pages": pages}, fh)
+            os.replace(self.path + ".tmp", self.path)
+            self.saved = json.loads(json.dumps(pages))
+        except OSError as exc:
+            print("cannot save the open pages:", exc)
+
+    def clear(self):
+        self.left, self.saved = [], None
+        for path in (self.path, self.path + ".tmp"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass

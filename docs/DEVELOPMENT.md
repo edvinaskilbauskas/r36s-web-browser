@@ -73,7 +73,8 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_video.py` | moving pictures, videos, and installing ffmpeg with a made-up `apt-get`; plays only if ffmpeg is there |
 | `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers that stay, site icons |
 | `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |
-| `test_pages.py` | finding words, the reading view, several open pages, kept logins, scripts that never stop |
+| `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop |
+| `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
 | `test_install.sh` | the installers, against a made-up card |
 
 They use local servers only, never the internet.

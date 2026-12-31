@@ -103,6 +103,33 @@ b</textarea></form>\u00a0\u2022 end</body></html>"""
         check("not for %s" % odd, not Page("https://a.test/", "", js=True).feed_ours(odd))
 
 
+def frames():
+    """What stands in for an <iframe>."""
+    boxes = lambda html, **more: [(t.url, t.frame[0], t.frame[1], t.video) for t in Page("https://a.test/b/", html, **more).targets if isinstance(t, Link) and t.frame]
+    source = """<p>a<iframe class='c "d' src="x?a=1&amp;b=2" width=300 title="A &quot;good&quot; page">no <b>frames</b> here</iframe>z <a href=/n>n</a>"""
+    page = Page("https://a.test/b/", source)
+    check("frame: a box with its title", boxes(source) == [("https://a.test/b/x?a=1&b=2", 'A "good" page', True, False)], boxes(source))
+    out = page.styled_html()
+    check("frame: in its place, with its styles", out.startswith("<p>a<x-frame class=\"c &quot;d\" width=\"300\" data-t=\"0\">") and out.endswith('</x-frame></iframe>z <a data-t="1" href=/n>n</a>')
+          and "no <b>" not in out, out)
+    check("frame: a link in the simple view", [(i[1], i[2].link and i[2].link.url) for i in page.items if i[0] == "word"][:3] ==
+          [("a", None), ("A", "https://a.test/b/x?a=1&b=2"), ('"good"', "https://a.test/b/x?a=1&b=2")], page.items)
+    ours = '<!DOCTYPE html><html><body><div><iframe src="/f" data-src="" id="i"></iframe></div>\n<a href="/n" data-jsid="3">n</a></body></html>'
+    page = Page("https://a.test/", ours, js=True)
+    check("frame: the same from scripts", '<div><x-frame id="i" data-t="0">' in page.styled_html() and '</x-frame></iframe></div>\n<a data-t="1"' in page.styled_html(), page.styled_html())
+    none = ["<iframe></iframe>", "<iframe src=about:blank></iframe>", "<iframe src='javascript:x'></iframe>", "<iframe src='data:text/html,x'></iframe>", "<iframe src=x width=0></iframe>",
+            "<iframe src=x style='border:0;height:1px'></iframe>", "<iframe src=x style='display: none'></iframe>", "<iframe src=x hidden></iframe>", "<iframe src=x>", "<!-- <iframe src=x></iframe> -->",
+            "<iframe src=https://www.googletagmanager.com/ns.html?id=1></iframe>", "<iframe src=https://www.google.com/recaptcha/api2/anchor></iframe>",
+            "<script>'<iframe src=x></iframe>'</script>", "<p title='<iframe src=x></iframe>'>x</p>", "<template><iframe src=x></iframe></template>"]
+    wrong = [h for h in none if boxes(h) or "x-frame" in Page("https://a.test/", h).styled_html()]
+    check("frame: none for hidden ones, advertising or quoted text", not wrong, wrong)
+    known = [boxes("<iframe src='https://%s'></iframe>" % u) for u in ("www.youtube-nocookie.com/embed/aqz-KE-bpKQ", "www.google.com/maps/embed?pb=1", "notyoutube.com/embed/x", "a.test/v.mp4")]
+    check("frame: known players and maps", [(b[0][1:]) for b in known] == [("YouTube video", False, False), ("Map", False, False), ("Embedded page", True, False), ("Video", True, True)], known)
+    check("frame: a lazy one", boxes("<iframe src=about:blank data-src=/late></iframe>")[0][0] == "https://a.test/late")
+    odd = Page("https://a.test/", """<iframe src='x' title='"><script>' style='"><script>' class="'>"></iframe>""").styled_html()
+    check("frame: nothing breaks out of it", "<script" not in odd, odd)
+
+
 def main():
     page = Page("https://site.test/dir/", """<title> A &amp; B </title><script>if (a<b) "<p>no"</script>
       <h1>Head</h1><div style="display:none">hidden<div>deep</div></div><svg/><p>one <b>two</b>three
@@ -126,6 +153,8 @@ def main():
           "//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.test%2Fb&rut=1") == "https://a.test/b")
     for broken in ("</ul></ul></b><li>x", "<a href='http://[bad'>x</a>", "<table><tr><td>", "<p" * 50):
         Page("https://a.test/", broken)
+
+    frames()
 
     def measure(text, size, bold):
         return len(text) * 8, 16

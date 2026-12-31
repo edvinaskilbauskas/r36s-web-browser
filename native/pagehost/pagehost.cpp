@@ -821,6 +821,20 @@ static std::string hex(const lh::web_color& c)
 }
 static bool draws(lh::border_style s) { return s != lh::border_style_none && s != lh::border_style_hidden; }
 
+/// <x-frame>: what page.py writes in place of an <iframe>. Style sheets see the frame itself.
+class Frame : public lh::html_tag
+{
+public:
+    using lh::html_tag::html_tag;
+    void set_tagName(const char*) override { html_tag::set_tagName("iframe"); }
+    void parse_attributes() override
+    {
+        html_tag::parse_attributes();
+        if(const char* v = get_attr("width")) map_to_dimension_property(lh::_width_, v);
+        if(const char* v = get_attr("height")) map_to_dimension_property(lh::_height_, v);
+    }
+};
+
 class Container : public lh::document_container
 {
   public:
@@ -1663,7 +1677,10 @@ class Container : public lh::document_container
         v.width = view_w;
         v.height = view_h;
     }
-    lh::element::ptr create_element(const char*, const lh::string_map&, const std::shared_ptr<lh::document>&) override { return nullptr; }
+    lh::element::ptr create_element(const char* tag, const lh::string_map&, const std::shared_ptr<lh::document>& d) override
+    {
+        return strcmp(tag, "x-frame") ? nullptr : std::make_shared<Frame>(d);
+    }
     void get_media_features(lh::media_features& m) const override
     {
         m.type = lh::media_type_screen;
@@ -2092,13 +2109,43 @@ static void report()
     say('l', m + r.out + r.marks + r.places);
 }
 
+static std::string opened_as;            // size, address and own rules of the page that is open
+static bool tell;                       // for tests: say how pages were opened
+static bool typed_in;                   // its fields no longer show what the source says
+/** Most of the time a script changed a detail of the page that is open: keep the rest. */
+static bool change_page(const std::string& as, const std::string& source, float width, float height, float zoom)
+{
+    if(!doc || typed_in || as != opened_as) return false;
+    const auto done = doc->update(source);
+    if(done == lh::document::update_failed) return false;
+    if(done == lh::document::update_changed)
+    {
+        const bool shrunk = box.zoom != zoom;   // what was too wide may be gone, or be there only now
+        box.zoom = zoom;
+        box.view_w = width / zoom;
+        box.view_h = height / zoom;
+        laid_width = 0;
+        if(shrunk) doc->media_changed();
+        lay_out();
+    }
+    if(tell) say('d', "changed");
+    scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
+    report();
+    return true;
+}
 static void open_page(const std::string& body, const std::string& master)
 {
     Reader r{body};
     load_serial = r.get<uint32_t>();
     float width = r.get<float>(), height = r.get<float>(), zoom = r.get<float>();
-    box.base = r.text();
-    std::string extra = r.text();
+    const std::string base = r.text(), extra = r.text(), source = r.rest();
+    std::string as(body, 4, 12);
+    as += base + '\0' + extra;
+    if(change_page(as, source, width, height, zoom)) return;
+    if(tell) say('d', "opened");
+    opened_as = as;
+    typed_in = false;
+    box.base = base;
     box.zoom = zoom;
     box.view_w = width / zoom;
     box.view_h = height / zoom;
@@ -2108,7 +2155,6 @@ static void open_page(const std::string& body, const std::string& master)
     lh::registered_properties.clear();
     lh::font_files.clear();
     lh::animations.clear();
-    std::string source = r.rest();
     scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
     movers.clear();
     fields.clear();             // the old page goes first: two of them would need twice the memory
@@ -2295,6 +2341,7 @@ static void play(const std::string& body)
 /** The user filled in a field. */
 static void set_field(const std::string& body)
 {
+    typed_in = true;
     Reader r{body};
     int t = r.get<int32_t>(), checked = r.get<int32_t>();
     std::string value = r.rest();
@@ -2368,6 +2415,7 @@ int main(int argc, char** argv)
         if(faces.size() == before) open_face(cjk);
     if(!faces[0]->ft) return 2;
 
+    tell = getenv("PAGEHOST_TELL") != nullptr;
     int locked = lock_down(2, 700);
     if(locked < 0) return 4;
     if(locked) (void)!write(2, "note: kernel has no seccomp filter\n", 35);
@@ -2377,7 +2425,8 @@ int main(int argc, char** argv)
         "\nmark{background:#ff0;color:#000}template,dialog:not([open]),[hidden]{display:none}"
         "progress,meter{display:inline-block;width:160px;height:8px;border-radius:4px;vertical-align:middle;overflow:hidden;font-size:0}"
         "input[type=range]{width:130px;height:16px;border:0;padding:0;margin:2px;color:transparent;vertical-align:middle}"
-        "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}canvas[data-drawn]{display:inline-block}";
+        "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}"
+        "iframe[data-t]{display:inline-block;width:300px;height:150px;overflow:hidden;box-sizing:border-box;max-width:100%;vertical-align:bottom;text-indent:0}canvas[data-drawn]{display:inline-block}";
     bool stale = false, moved = false, restyle = false;
     double first = 0, last = 0;         // when pictures came since the last layout
     for(;;)

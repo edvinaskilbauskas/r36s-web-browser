@@ -40,7 +40,7 @@
 - **Less typing.** Scan a code with your phone and paste the address there. Or type on the console, with suggestions, letters such as
   ą, é and ü, and one key for `.com` and other endings.
 - **Made for reading.** The reading view shows just the article, in large letters. Find words on a page, and keep
-  several pages open.
+  several pages open. They come back after the browser was closed or the battery ran out.
 - **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
   and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.

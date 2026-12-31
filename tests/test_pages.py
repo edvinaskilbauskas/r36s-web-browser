@@ -33,6 +33,11 @@ PAGES = {
               "<div id=wrap><article><h1>The Story</h1><p>" + LONG + "<a href='/more?a=1&amp;b=2'>more</a></p><div class='share-buttons'>Share me</div>"
               "<img data-src=/x.png src='data:image/gif;base64,R0lGOD'><p>" + LONG + "<p>Unclosed &lt;tags&gt; " + LONG + "</article></div>"
               "<script>var evil = '<p>nothing</p>'</script><footer>Imprint</footer>",
+    "/frames": "<title>Frames</title><style>body{margin:0}.w{position:relative;height:100px;width:200px}.w iframe{position:absolute;left:10px;top:20px;width:50%;height:60px}.no iframe{display:none}</style>"
+               "<div class=w><iframe src=/story></iframe></div><div class=no><iframe src=/x></iframe></div><iframe src=/words width=120 height=90 style='display:block'>none</iframe>"
+               "<iframe src='https://www.youtube.com/embed/x' style='display:block'></iframe><p>end</p>",
+    "/film": "<title>Film</title><meta property=og:video content=/film.mp4>loading",
+    "/made": "<title>Made</title><body><script>const f = document.createElement('iframe'); f.src = '/film'; f.title = 'made'; document.body.append(f)</script>",
     "/login": "<title>Login</title>in",
     "/busy": "<title>Busy</title><p>text <a href=/words>link</a></p><script>setTimeout(function f() { const t = Date.now(); while (Date.now() - t < 200); setTimeout(f, 0) }, 300)</script>",
     "/keep": "<title>Keep</title><p id=p></p><script>localStorage.n = +(localStorage.n || 0) + 1; p.textContent = 'visits: ' + localStorage.n</script>",
@@ -230,6 +235,120 @@ def kept(base):
     os.remove(path)
 
 
+def frames(app, base, how):
+    app.go(base + "/frames")
+    settle(app)
+    shown = [(t.url.replace(base, ""), (min(b.x for b in boxes), min(b.y for b in boxes), max(b.x + b.w for b in boxes) - min(b.x for b in boxes),
+              max(b.y + b.h for b in boxes) - min(b.y for b in boxes))) for t, boxes in app.layout.targets if getattr(t, "frame", None)]
+    if how:
+        check(how + "embedded pages are links", [u for u, _ in shown] == ["/story", "/x", "/words", "https://www.youtube.com/embed/x"], shown)
+    else:
+        k = app.size() / 16.0
+        want = [("/story", (10, 20, 100, 60)), ("/words", (0, 100, 120, 90)), ("https://www.youtube.com/embed/x", (0, 190, 300, 150))]
+        check("embedded pages are boxes where the page's styles put them", [(u, tuple(int(round(v / k)) for v in b)) for u, b in shown] == want, (shown, k))
+    said, app.message = [], lambda title, text: said.append(title)
+    pick = lambda url: next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "url", "").endswith(url))
+    app.view.focus = pick("embed/x")
+    app.activate()
+    check(how + "it says what does not work", said == ["YouTube video"] and app.view.url.endswith("/frames"), said)
+    app.view.focus = pick("/story")
+    app.activate()
+    settle(app)
+    check(how + "pressing one opens it", app.view.url.endswith("/story"), app.view.url)
+    app.handle("b")
+    settle(app)
+    check(how + "B goes back", app.view.url.endswith("/frames"), app.view.url)
+    del app.message
+    app.go(base + "/made")
+    settle(app, lambda: any(getattr(t[0], "frame", None) for t in app.layout.targets))
+    made = [n for n, t in enumerate(app.layout.targets) if getattr(t[0], "frame", None)]
+    if not how or made:
+        watched, app.watch = [], lambda url, referer=None: watched.append((url, referer))
+        app.view.focus = made[0] if made else None
+        app.activate()
+        check(how + "one that a script made plays its film", watched == [(base + "/film.mp4", base + "/film")] and app.view.url.endswith("/made"), (watched, made))
+        del app.watch
+
+
+def again(base, how, styled):
+    """The browser is started again, after it was closed or the battery ran out."""
+    path = os.path.join(TMP, "open.json")
+
+    def start():
+        app = make(styled)
+        app.go("about:home")
+        settle(app)
+        return app, " ".join(i[1] for i in app.view.page.items if i[0] == "word")
+
+    def end(app):
+        app.stop_engine()
+        app.stop_painter()
+    app, words = start()
+    check(how + "nothing was open yet", not os.path.exists(path) and "Continue" not in words, words)
+    app.go(base + "/story")
+    settle(app)
+    app.open_beside(lambda: app.go(base + "/login", replace=True))
+    settle(app)
+    app.go(base + "/words")
+    settle(app)
+    app.scroll_to(400)
+    app.note_place()
+    app.note_open()                         # what the main loop does every 15 seconds; then the power is gone
+    end(app)
+    app, words = start()
+    check(how + "the start page offers the pages of last time", "Continue where you left off" in words and "and 1 more open page" in words
+          and app.view.url == "about:home" and not app.others, words)
+    app.note_open()
+    check(how + "and keeps offering them while nothing is open", len(json.load(open(path))["pages"]) == 2)
+    app.view.focus = next(n for n, t in enumerate(app.layout.targets) if getattr(t[0], "url", "") == "about:resume")
+    app.activate()
+    settle(app)
+    check(how + "the page on the screen is back, at its place", app.view.url.endswith("/words") and abs(app.view.scroll - 400) < 3,
+          (app.view.url, app.view.scroll))
+    check(how + "the others wait until they are needed", len(app.others) == 1 and app.others[0][1].page is None and not app.session.left)
+    app.handle("b")
+    settle(app)
+    check(how + "B goes back as before", app.view.url.endswith("/login") and not app.history, app.view.url)
+    choose(app, "Open pages: 2", "Story - Site")
+    settle(app)
+    check(how + "and they load", app.view.url.endswith("/story") and app.view.page.title == "Story - Site", app.view.url)
+    app.go(base + "/find", data=b"a=b")
+    app.note_open()
+    check(how + "sent forms are not repeated", [p[-1]["url"][len(base):] for p in json.load(open(path))["pages"]] == ["/login", "/story"],
+          json.load(open(path)))
+    app.message = lambda *words: None
+    app.past.visit(base + "/words", "Words")
+    app.answers.append("Delete")
+    app.history_settings()
+    app.note_open()
+    check(how + "deleting the history forgets them", not os.path.exists(path))
+    app.go(base + "/story")
+    app.note_open()
+    check(how + "but not what is opened later", len(json.load(open(path))["pages"]) == 1)
+    app.answers.append("Keep")
+    app.history_settings()
+    app.note_open()
+    app.go(base + "/words")
+    app.note_open()
+    check(how + "nothing is written without a history", not app.data["history"] and not os.path.exists(path))
+    app.data["history"] = True
+    app.save_data()
+    end(app)
+    for broken in ('{"pages": [[{"url": 5}], 3]}', '{"pages": [[{"url": "file:///etc/passwd", "title": "x", "place": 1}]]}', "[]", "{"):
+        with open(path, "w") as fh:
+            fh.write(broken)
+        app, words = start()
+        check(how + "a broken file does no harm", not app.session.left)
+        end(app)
+    with open(path, "w") as fh:
+        json.dump({"pages": [[{"url": "http://127.0.0.1:1/", "title": "gone", "place": 0}]]}, fh)
+    app, words = start()
+    app.resume()
+    check(how + "without network they stay for later", app.view.url == "about:home" and len(app.session.left) == 1 and not app.history)
+    end(app)
+    os.remove(path)
+
+
 def endless(app, base):
     browser.ENOUGH = 1.0
     for answer, name in (("Let them", "go on"), ("Stop", "stop"), ("Never", "never")):
@@ -268,11 +387,14 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d" % server.server_port
     articles()
+    for styled in (True, False):
+        again(base, "" if styled else "simple: ", styled)
     kept(base)
     for styled in (True, False):
         app = make(styled)
         app.go("about:home")
         how = "" if styled else "simple: "
+        frames(app, base, how)
         finding(app, base, how)
         reading(app, base, how)
         several(app, base, how)
