@@ -3,53 +3,80 @@
 </p>
 
 <h1 align="center">EddieKBrowser</h1>
-<h3 align="center">Open Source Web Browser for R36S</h3>
+<h3 align="center">The open source web browser for the R36S and other ArkOS and dArkOS handhelds</h3>
 
 <p align="center">
-  Browse the web and download homebrew games on your R36S, straight from the couch.<br>
-  Made for dArkOS and ArkOS. No new system image, nothing to compile: it installs onto your memory card with one command.
+  Browse the web, watch YouTube and download homebrew games on your R36S, straight from the couch.<br>
+  One command puts it on your memory card. No new system image, nothing to compile, no account.
 </p>
 
 <p align="center">
-  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest"><img src="https://img.shields.io/github/v/release/edvinaskilbauskas/r36s-web-browser?label=download&color=38b6ff" alt="Latest release"></a>
+  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/releases/latest"><img src="https://img.shields.io/github/v/release/edvinaskilbauskas/r36s-web-browser?label=version&color=38b6ff" alt="Latest version"></a>
+  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/releases"><img src="https://img.shields.io/github/downloads/edvinaskilbauskas/r36s-web-browser/r36s-web-browser.zip?label=downloads&color=2ea44f" alt="Downloads of the browser, all versions together"></a>
   <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/actions/workflows/build.yml"><img src="https://github.com/edvinaskilbauskas/r36s-web-browser/actions/workflows/build.yml/badge.svg?branch=main" alt="Build and test"></a>
+  <a href="https://github.com/edvinaskilbauskas/r36s-web-browser/stargazers"><img src="https://img.shields.io/github/stars/edvinaskilbauskas/r36s-web-browser?color=f6c428" alt="GitHub stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/edvinaskilbauskas/r36s-web-browser" alt="MIT license"></a>
 </p>
 
 <p align="center">
   <a href="#install"><b>Install</b></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#buttons">Buttons</a> ·
   <a href="#what-works-and-what-does-not">What works</a> ·
-  <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a> ·
-  <a href="docs/DEVELOPMENT.md">Development</a>
+  <a href="#questions-and-answers">Questions</a> ·
+  <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a>
 </p>
 
 <p align="center">
   <img src="docs/images/demo.gif" alt="Pointing at a bookmark with the mouse pointer, opening it, scrolling, zooming, and the menu" width="480">
 </p>
 
-## Why you may like it
+EddieKBrowser is a real web browser for a pocket-sized retro console. It shows websites with their own layout, fonts and
+scripts, turns the left stick into a mouse, and knows which folder a downloaded game belongs in. The download is about 5 MB,
+and it is built for 1 GB of memory.
 
-- **Pages look like pages.** Colors, columns, flexbox, grid and icons, through a real CSS engine.
-- **JavaScript included.** Modern scripts run, tested with React, Vue and jQuery. Charts drawn on a canvas show too.
-- **Downloads go where they belong.** A `.gbc` file offers `/roms/gbc`. Zip, 7z, rar and tar files are unpacked while you go on browsing, and
-  discs are looked into to find their console. Several discs get a playlist. **Games on this card** moves, renames and
-  deletes games together with their saves. Unfinished downloads go on after a restart
-- **Installs ports.** A downloaded port goes into the `ports` folder with everything it brings, and can be deleted again. The browser says
-  when it needs PortMaster or files of the original game
-- **Sends files.** Attach a screenshot or a save to a post in a forum, up to 20 MB
-- **A mouse on your stick.** Point and click with the left stick, scroll with the right one,
-  zoom with L2 and R2. Or jump between links with the D-pad.
-- **Less typing.** Scan a code with your phone and paste the address there. Or type on the console, with suggestions, letters such as
-  ą, é and ü, and one key for `.com` and other endings.
-- **Made for reading.** The reading view shows just the article, in large letters. Find words on a page, and keep
-  several pages open. They come back after the browser was closed or the battery ran out.
-- **Works on the train.** Keep a page on the card, with its pictures, and read it without Wi-Fi.
-- **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
-  and sites you visited before open faster.
-- **Updates itself.** New versions install from inside the browser, over Wi-Fi.
-- **Careful.** Certificates are always checked, page scripts are sandboxed, and cookies
-  are forgotten on exit, except your answer to Google's cookie question, unless you choose to stay signed in. Saved website files can be deleted or turned off in the settings. No accounts, no telemetry.
+## Features
+
+**Real websites**
+
+- **Full page layout:** colors, columns, flexbox, grid, website fonts and icons, through a real CSS engine
+- **Modern JavaScript,** tested with React, Vue and jQuery. Charts drawn on a canvas show too
+- **Dark websites,** for sites that have dark colors of their own
+- **Zoom** from 50% to 200%, and up to six pages open at once
+
+**Downloads that sort themselves**
+
+- **The right folder for each game:** a `.gbc` file offers `/roms/gbc`, and disc images are looked into to find their console
+- **Zip, 7z, rar and tar files are unpacked** in the background while you go on browsing. Games on several discs get a playlist
+- **Unfinished downloads go on** after a restart, from where they stopped if the website allows it
+- **Games on this card** moves, renames and deletes games together with their saves
+- **Ports install too,** into the `ports` folder with everything they bring. The browser says when one needs PortMaster or files
+  of the original game
+
+**YouTube and video**
+
+- **YouTube:** search, channels, playlists, films and live broadcasts, full screen with sound
+- **MP4, WebM and HLS** videos and live streams on other websites
+
+**Made for a handheld**
+
+- **A mouse on your stick:** point with the left stick, scroll with the right one, zoom with L2 and R2. Or jump between links
+  with the D-pad
+- **Less typing:** scan a code with your phone and paste the address there. The on-screen keyboard has suggestions, letters such
+  as ą, é and ü, and one key for `.com` and other endings
+- **Reading view:** just the article, in large letters. You can also search for words on a page
+- **Offline pages:** keep a page on the card, with its pictures, and read it on the train without Wi-Fi
+- **Back where you were:** open pages return after the browser was closed or the battery ran out
+- **File uploads:** attach a screenshot or a save to a forum post, up to 20 MB
+
+**Careful with you and your console**
+
+- **No accounts and no telemetry.** Known ad and tracking scripts are skipped
+- **Sandboxed:** page scripts and layout run in separate processes that can open no files and no connections
+- **Certificates are always checked,** and cookies are forgotten on exit unless you choose to stay signed in. Only your answer to
+  Google's cookie question is kept
+- **Updates itself** over Wi-Fi, and goes back to the previous version if a new one does not start
 
 ## Screenshots
 
@@ -62,6 +89,8 @@
 <sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
 ## Install
+
+You need the console's memory card, a computer with a card reader, and Wi-Fi on the console.
 
 Put the console's memory card in your computer. If the card is new, start the console
 with it once first. Then:
@@ -144,9 +173,10 @@ Good for reading, searching, wikis, forums, project pages and downloads. This is
 browser on a small console, so some things are out of reach:
 
 - Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first one installs
-  `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space. YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download: search, channels, playlists
-  and films up to 360p. **No** signing in, and no other streaming sites
-- **No** browser games or file uploads
+  `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space
+- YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download, with films up to
+  360p. **No** signing in, and no other streaming sites
+- **No** browser games
 - **No** big web apps such as Google Docs
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
   often asks for such a check before it shows results; the browser then searches with another engine, if you like without asking each time
@@ -164,6 +194,28 @@ off under **Start > Settings**. More in [troubleshooting](docs/TROUBLESHOOTING.m
 > Only download games you own or that are free to share. Ports are programs,
 > so only install those you trust.
 
+## Questions and answers
+
+**Is there a web browser for the R36S?**
+Yes, this one. It runs as a port on dArkOS, next to your games, and leaves the system as it is.
+
+**Does it work on ArkOS, or on other RK3326 and RK3566 handhelds?**
+It should, but only the R36S with dArkOS has been tried so far. [Tell us](https://github.com/edvinaskilbauskas/r36s-web-browser/issues/new?template=console.yml)
+if you try another one.
+
+**Does the R36S have Wi-Fi?**
+Many models have none built in, and need a USB Wi-Fi adapter in the OTG port.
+
+**Can I watch YouTube on the R36S?**
+Yes, up to 360p and without signing in. It needs two free programs, yt-dlp and ffmpeg, which the browser gets over Wi-Fi the
+first time.
+
+**Do I need PortMaster?**
+Not for the browser. Some ports that you download with it do, and the browser says so.
+
+**Is it free?**
+Yes. It is open source under the MIT license, without ads of its own.
+
 ## Under the hood
 
 Python and SDL2 for the app, [QuickJS-ng](https://github.com/quickjs-ng/quickjs) for
@@ -172,7 +224,10 @@ JavaScript, [litehtml](https://github.com/litehtml/litehtml) and
 that can open no files and no connections. See [development](docs/DEVELOPMENT.md) for how it
 fits together and how to run it on a PC, and [security](SECURITY.md) for the details.
 
-Contributions are welcome: [how to help](CONTRIBUTING.md).
+## Contributing
+
+Bug reports, fixes and results from other consoles are welcome: [how to help](CONTRIBUTING.md). What changed in each version is
+in the [changelog](CHANGELOG.md). If you like the browser, a star helps other R36S owners find it.
 
 ## License
 
