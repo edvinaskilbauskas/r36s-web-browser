@@ -32,7 +32,7 @@ const { JSON, Promise, Map, Set, WeakMap, WeakSet, Error, TypeError, Date, Array
 const G = globalThis;
 const stringify = JSON.stringify, parse = JSON.parse;
 const send = m => host.send(stringify(m));
-const { recv, eval: evaluate, random, raw, unpack, keep } = host;
+const { recv, eval: evaluate, random, raw, unpack, keep, jobs } = host;
 /** A message from the browser. Compiled code may have come right behind it. */
 const receive = line => { const m = parse(line); if (m.raw) m.code = raw(); return m; };
 const clock = Date.now.bind(Date);
@@ -432,14 +432,17 @@ function sourceOf(a, message) {
   keep(a.key || '');
   return a.body;
 }
-function execute(node, code, name, module, length = code.length) {
+/** top: no other code of the page is under way. Then promises go on before the script counts as over, and Next.js needs it to be so. */
+function execute(node, code, name, module, length = code.length, top = true) {
   if ((budget -= length) < 0) return log('script budget used up, skipping', name);
+  const before = document_current;
   document_current = module ? null : node;
   try {
     const r = evaluate(code, name, module);
     if (module && r && r.then) r.then(null, problem);
   } catch (e) { problem(e); }
-  document_current = null;
+  if (top) jobs();
+  document_current = top ? null : before;
 }
 let document_current = null;
 
@@ -449,7 +452,7 @@ function runScript(node, sync) {
   if (!src && !node.textContent) return;
   done.add(node);
   if (node.hasAttribute('nomodule')) return;
-  if (!src) return execute(node, node.textContent, base, module);
+  if (!src) return execute(node, node.textContent, base, module, undefined, sync);
   const url = absolute(src);
   const finish = a => {
     if (a.error || a.status >= 400) { log('script failed', url, a.error || a.status); fire(node, 'error', { bubbles: false }); return; }
@@ -1394,8 +1397,21 @@ function nameOn(where, name, find) {
 }
 const loaded_link = n => /stylesheet|preload/.test(n.getAttribute('rel') || '');
 
+/** Promises that failed, and nobody has said yet that they care. */
+const failed = new Map();
+host.rejected = (promise, reason, handled) => { if (handled) failed.delete(promise); else if (failed.size < 100) failed.set(promise, reason); };
+function tellFailed() {
+  const all = [...failed]; failed.clear();
+  for (const [promise, reason] of all) {
+    const ev = new window.Event('unhandledrejection', { cancelable: true });
+    ev.promise = promise; ev.reason = reason;
+    listeners.dispatch('unhandledrejection', ev);
+    if (!ev.defaultPrevented) log('nobody caught:', reason);
+  }
+}
 host.step = () => {
   if (!document) return 60000;
+  if (failed.size) tellFailed();
   if (backlog.length) handle(backlog.shift());
   else if (stages.length) { const f = stages.shift(); guard(f); }
   const now = clock();
@@ -1404,6 +1420,7 @@ host.step = () => {
     if (!timers.has(id)) continue;
     if (t.every) t.at = now + t.every; else timers.delete(id);
     guard(t.f, G, ...t.args);
+    jobs();
     if (clock() - now > 400) break;             // let messages in between
   }
   // Send changes at a pace the console can draw: never more than 1/5 of the time.

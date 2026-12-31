@@ -375,15 +375,36 @@ static JSModuleDef *mod_load(JSContext *c, const char *name, void *opaque) {
 }
 
 static int run_jobs(void) {
+    static int inside;
     JSContext *c;
     int r, count = 0;
+    if (inside) return 0;
+    inside = 1;
     deadline = now_ms() + SLICE_MS;
     while ((r = JS_ExecutePendingJob(rt, &c)) != 0) {
         count++;
         if (r < 0) report("job");
         if (now_ms() > deadline) break;
     }
+    inside = 0;
     return count;
+}
+
+/* What promises wait for. dom.js asks after a script and a timer, when no other code of the page is under way. */
+static JSValue js_jobs(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    int64_t before = deadline;
+    if (run_jobs()) before = now_ms() + SLICE_MS;
+    deadline = before;
+    return JS_UNDEFINED;
+}
+
+/* A promise failed and nobody listens, or somebody does after all. */
+static JSValue hook_rejected;
+static void rejected(JSContext *c, JSValueConst promise, JSValueConst reason, bool handled, void *opaque) {
+    JSValueConst args[3] = {promise, reason, handled ? JS_TRUE : JS_FALSE};
+    JSValue v = JS_Call(c, hook_rejected, JS_UNDEFINED, 3, args);
+    if (JS_IsException(v)) JS_FreeValue(c, JS_GetException(c));
+    JS_FreeValue(c, v);
 }
 
 /* At build time: dom.js to dom.bin. */
@@ -433,6 +454,7 @@ int main(int argc, char **argv) {
     JS_SetPropertyStr(ctx, host, "unpack", JS_NewCFunction(ctx, js_unpack, "unpack", 1));
     JS_SetPropertyStr(ctx, host, "keep", JS_NewCFunction(ctx, js_keep, "keep", 1));
     JS_SetPropertyStr(ctx, host, "scan", JS_NewCFunction(ctx, js_scan, "scan", 5));
+    JS_SetPropertyStr(ctx, host, "jobs", JS_NewCFunction(ctx, js_jobs, "jobs", 0));
     JS_SetPropertyStr(ctx, host, "symbols", JS_NewCFunction(ctx, js_symbols, "symbols", 2));
     JS_SetPropertyStr(ctx, global, "__host", JS_DupValue(ctx, host));
 
@@ -457,6 +479,8 @@ int main(int argc, char **argv) {
     JSValue message = JS_GetPropertyStr(ctx, host, "message");
     hook_resolve = JS_GetPropertyStr(ctx, host, "resolve");
     hook_source = JS_GetPropertyStr(ctx, host, "source");
+    hook_rejected = JS_GetPropertyStr(ctx, host, "rejected");
+    JS_SetHostPromiseRejectionTracker(rt, rejected, NULL);
     JS_SetModuleLoaderFunc(rt, mod_normalize, mod_load, NULL);
     write_all("{\"t\":\"ready\"}\n", 14);
 

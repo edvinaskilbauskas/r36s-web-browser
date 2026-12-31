@@ -30,7 +30,7 @@ export function addMedia(G, { only, define, method, send, later, fire, absolute,
     if (src === s.src && !again) return s;
     if (s.src) send({ t: 'sound', n: s.n, do: 'drop' });
     const before = s.src !== null, played = !s.paused;
-    Object.assign(s, { load: s.load + 1, src, paused: true, run: false, at: 0, duration: NaN, ready: 0, net: src ? 2 : src === null ? 0 : 3, ended: false, seeking: false, error: null });
+    Object.assign(s, { load: s.load + 1, src, paused: true, run: false, at: 0, duration: NaN, ready: 0, net: src ? 2 : src === null ? 0 : 3, ended: false, seeking: false, error: null, begun: clock() });
     playing.delete(s.n);
     settle(s, oops('AbortError', 'The play() request was interrupted by a new load request.'));
     changed(e);
@@ -80,7 +80,8 @@ export function addMedia(G, { only, define, method, send, later, fire, absolute,
   for (const [k, d] of [['preload', 'metadata'], ['crossOrigin', null]]) define(audio, k, { get() { return this.getAttribute(k) ?? d; }, set(v) { if (v == null) this.removeAttribute(k); else this.setAttribute(k, v); } });
   get('defaultMuted', (s, e) => e.hasAttribute('muted'), (s, e, v) => e.toggleAttribute('muted', !!v));
   method(audio, 'canPlayType', t => TYPES.test(t) ? /codecs/i.test(t) ? 'probably' : 'maybe' : '');
-  method(audio, 'load', function () { look(this, true); });
+  // Many write a.src = ...; a.load(). It is being loaded then, and once is enough.
+  method(audio, 'load', function () { const s = state(this); look(this, !(s.src && s.ready === 0 && s.paused && !s.error && !s.at && clock() - s.begun < 100)); });
   method(audio, 'play', function () {
     const s = look(this);
     if (!s.src || s.error) return Promise.reject(oops('NotSupportedError', 'There is nothing to play.'));
