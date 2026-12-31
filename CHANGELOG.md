@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.29.0
+
+- Free games: a new page, on the start page and in the menu, with 52 homebrew games for Game Boy, Game Boy Advance and NES. A puts one into
+  its folder without further questions, X says more about it and opens its website. Only games are listed whose makers allow everybody to pass
+  them on, and each file is compared with the one that was tried
+
 ## 0.28.1
 
 - The project page on GitHub is rewritten: all features in one place, answers to common questions, new screenshots, and how

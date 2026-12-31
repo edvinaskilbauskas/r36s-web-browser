@@ -440,6 +440,7 @@ class Result:
         self.kind, self.url = kind, url
         self.__dict__.update(more)
 
+    sum = ""                        # of a file: its SHA-256, if that is known beforehand
     reply = None                    # of a file: the open answer, for download() to go on with
 
     def take(self):
