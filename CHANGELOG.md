@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.17.0
+
+- The browser opens faster from the second start on: it keeps itself compiled instead of compiling everything every time.
+  Measured on a computer, loading its code takes about a third less time
+- Pin up to three websites to the start page, where they show large: open one, press Start, **Pin to the start page**
+- A new installation starts without bookmarks. Those you have stay
+
 ## 0.16.0
 
 - Websites react to the mouse pointer: links and buttons change their looks, and menus that open under the pointer do so.

@@ -78,7 +78,7 @@ def publish(number, extra=(), damage=False, small=False):
         for name in names:
             path = os.path.join(folder, name)
             inside = os.path.relpath(path, os.path.join(ROOT, "app"))
-            if not inside.startswith((".", "data.json", "log.txt")) and name != "EddieKBrowser.sh" \
+            if not inside.startswith((".", "data.json", "log.txt", "compiled.bin")) and name != "EddieKBrowser.sh" \
                     and not (small and os.path.getsize(path) > 250000):
                 with open(path, "rb") as fh:
                     files["ports/webbrowser/" + inside] = fh.read()
@@ -104,7 +104,7 @@ def publish(number, extra=(), damage=False, small=False):
 def start(until, seconds=20):
     """Start the installed app like the launcher does, until something happens or it ends."""
     log = open(os.path.join(TMP, "log"), "w+")
-    app = subprocess.Popen([sys.executable, "-B", os.path.join(APP, "browser.py")], stdout=log, stderr=log)
+    app = subprocess.Popen([sys.executable, "-B", os.path.join(APP, "start.py" if os.path.exists(os.path.join(APP, "start.py")) else "browser.py")], stdout=log, stderr=log)
     end = time.time() + seconds * SLOW
     while time.time() < end and app.poll() is None and not until():
         time.sleep(0.05)
@@ -288,6 +288,37 @@ def main():
     app.stop_painter()
     start(lambda: version() == "5.0.0" and not os.path.exists(waiting))
     check("and in the new version", version() == "5.0.0")
+
+    # What start.py keeps compiled, so that the next start is quicker.
+    kept = os.path.join(APP, "compiled.bin")
+    if os.path.exists(kept):
+        os.remove(kept)
+    code, log = start(lambda: os.path.exists(kept))
+    check("the first start keeps itself compiled", code is None and os.path.exists(kept), log)
+    look = [sys.executable, "-B", "-c", "import start, sys; p = start.load(start.sources()[1]); print(len(p or ())); "
+            "sys.meta_path.insert(0, start.Finder(p or {})); import browser; print(browser.__file__, browser.APP_DIR)"]
+
+    def loads():
+        return subprocess.run(look, cwd=APP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode().split()
+    whole, here = loads(), os.path.realpath(APP)
+    check("the next one uses that", int(whole[0]) > 15 and whole[1:] == [os.path.join(here, "browser.py"), here], whole)
+    with open(kept, "rb") as fh:
+        good = fh.read()
+    before = os.stat(kept).st_mtime_ns
+    end = time.time() + 6
+    code, log = start(lambda: time.time() > end)
+    check("and compiles nothing again", code is None and os.stat(kept).st_mtime_ns == before and "Traceback" not in log, log)
+    for what, data in (("cut short", good[:len(good) // 2]), ("full of zeros", b"\0" * len(good)), ("empty", b""),
+                       ("changed", good[:9000] + bytes([good[9000] ^ 1]) + good[9001:])):
+        with open(kept, "wb") as fh:
+            fh.write(data)
+        got = loads()
+        check("a kept file that is %s is not used" % what, got[0] == "0" and got[1:] == whole[1:], got)
+    with open(kept, "wb") as fh:
+        fh.write(good)
+    with open(os.path.join(APP, "net.py"), "a") as fh:
+        fh.write("\n# changed\n")
+    check("nor one of other sources", loads()[0] == "0")
 
     httpd.shutdown()
     print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall checks passed")

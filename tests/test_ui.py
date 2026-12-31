@@ -665,6 +665,10 @@ def main(styled):
     check("d-pad reaches the last link", getattr(end, "url", "").endswith("/end"), end)
     play("start", "down", "down", "down", "a")
     check("bookmark saved", any(b[1] == base for b in app.load_data()["bookmarks"]))
+    app.toggle_pin()
+    check("pinned, and large on the start page", app.load_data()["pinned"][0][1] == base and 'big pin" href="%s"' % base in app.home_html())
+    app.toggle_pin()
+    check("unpinned", not app.data["pinned"] and "big pin" not in app.home_html())
     opened, own = [], phone.own_address
     phone.own_address = lambda: "127.0.0.1"
     real_box, boxes, really = phone.Mailbox, [], app.open_text

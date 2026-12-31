@@ -84,12 +84,16 @@ They use local servers only, never the internet.
 ## Releasing
 
 1. Set the number in `VERSION` and describe the changes in `CHANGELOG.md`.
-2. Commit, push, and run `scripts/release.sh`.
+2. Commit, push, wait for the tests on GitHub, and run `scripts/release.sh`.
+
+**Every new version gets a GitHub release.** A version that is only pushed never reaches the consoles.
 
 It publishes from your computer at once, and does not wait for the tests on GitHub. So run
 `make test` first when you can. The installers and the browser's own updates always take the
 latest release, so installed copies offer it within a day. The first lines of the changelog
 entry are shown to users there.
 
-Keep `app/update.py` careful: it runs first at every start, and a mistake in it can only be
-repaired from a computer.
+Keep `app/update.py` and `app/start.py` careful: they run first at every start, and a mistake in
+them can only be repaired from a computer. `start.py` also keeps the app compiled, in
+`compiled.bin`. That file is only used if it is whole and belongs to exactly the sources that are
+there, so it never has to be deleted by hand.

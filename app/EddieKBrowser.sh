@@ -18,7 +18,9 @@ fi
 # In braces, so that bash has read it all: an update may replace this file meanwhile.
 {
   export BROWSER_LAUNCHER="$0"
-  python3 -u -B "$APP_DIR/browser.py" > "$APP_DIR/log.txt" 2>&1
+  START="$APP_DIR/start.py"
+  [ -f "$START" ] || START="$APP_DIR/browser.py"
+  python3 -u -B "$START" > "$APP_DIR/log.txt" 2>&1
   RET=$?
   printf "\033c" 2>/dev/null > /dev/tty1
   exit $RET

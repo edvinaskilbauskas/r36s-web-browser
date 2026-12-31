@@ -84,13 +84,8 @@ DEFAULTS = {
     "updates": True,            # look for a new version now and then
     "checked": 0,               # when that last worked
     "latest": "",               # and the version it found
-    "bookmarks": [
-        ["Wikipedia", "https://en.wikipedia.org/"],
-        ["PDRoms - homebrew news", "https://pdroms.de/"],
-        ["Zophar's Domain - public domain ROMs", "https://www.zophar.net/pdroms.html"],
-        ["Homebrew Hub - Game Boy", "https://hh.gbdev.io/"],
-        ["itch.io - Game Boy games", "https://itch.io/games/tag-gameboy-rom"],
-    ],
+    "bookmarks": [],
+    "pinned": [],               # sites shown large on the start page, like the bookmarks
     "downloads": [],
 }
 
@@ -106,6 +101,7 @@ ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 1
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
 ENOUGH = 12.0                   # seconds of work within 15 after which a page's scripts are asked about
+MAX_PINNED = 3                  # large on the start page
 MAX_OPEN = 6                    # pages open next to each other
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
@@ -540,7 +536,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 .bar{height:4px;margin-top:7px;border-radius:2px;background:#454f68}.bar div{height:4px;border-radius:2px;background:#38b6ff}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:9px}.two .card{padding:9px 10px}.two b{font-size:14px}
 .tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:9px}.tiles a{display:block;padding:12px 6px;background:#232a3b;border:1px solid #303950;border-radius:12px;text-align:center;font-size:14px;line-height:1.3}
-.tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#12344a;border-color:#2b7fae}
+.pin{margin-top:12px;border-color:#38b6ff}.tiles .icon{margin:0 auto 7px}.new{margin:0 0 16px;background:#12344a;border-color:#2b7fae}
 .row{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px}.tile{display:block;background:#232a3b;border:1px solid #303950;border-radius:12px;overflow:hidden}
 .shot{height:82px;overflow:hidden;background:#fff;text-align:center;font-weight:bold;font-size:34px;line-height:82px;color:#fff}.shot img{display:block;width:100%}
 .name{padding:7px 9px 8px;font-size:13px;line-height:1.3}.name b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}.name small{font-size:12px}
@@ -611,6 +607,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         base, _, field = self.engine_url().partition("?")
         out.append('<form action="%s"><input type="search" name="%s" placeholder="Search or type an address">'
                    '<input type="submit" value="Search"></form>' % (html.escape(base), html.escape(field.rstrip("="))))
+        for title, url in self.data["pinned"]:
+            out.append('<a class="card big pin" href="%s">%s<div class="words"><b>%s</b><br><small>%s</small></div></a>' % (
+                html.escape(url), self.icon(url), self.short(title, 60), self.short(history.host(url), 40)))
         jobs = self.downloads.active()
         if jobs:
             out.append('<h4>Downloading now</h4><a class="card big" href="about:downloads"><div class="words"><b>%s</b><br>'
@@ -641,6 +640,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.data["bookmarks"]:
             out.append('<h4>Bookmarks</h4><div class="tiles">%s</div>' % "".join(
                 '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
+        elif not self.data["pinned"] and not visits:
+            out.append("<p><small>Open a website and press Start to bookmark it or to pin it here.</small></p>")
         out.append('<div class="more"><a href="about:phone">Send from phone</a> <a href="about:history">History</a> <a href="about:downloads">Downloads</a></div>')
         return "".join(out)
 
@@ -2112,6 +2113,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                    ("Reload", lambda: self.go(view.url, view.data, view.referer, replace=True))]
         if web:
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
+            options.append(("Unpin from the start page" if any(p[1] == view.url for p in self.data["pinned"])
+                            else "Pin to the start page", self.toggle_pin))
         focus = self.layout.targets[view.focus][0] if view.focus is not None else None
         if isinstance(focus, Link) and focus.url and not focus.video and focus.url.startswith("http"):
             options.append(("Open the link in a new page", lambda: self.open_beside(
@@ -2192,6 +2195,18 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if len(kept) == len(self.data["bookmarks"]):
             kept.append([self.view.page.title or url, url])
         self.data["bookmarks"] = kept
+        self.save_data()
+
+    def toggle_pin(self):
+        url = self.view.url
+        kept = [p for p in self.data["pinned"] if p[1] != url]
+        if len(kept) == len(self.data["pinned"]):
+            if len(kept) >= MAX_PINNED:
+                self.message("Pin to the start page", "%d pages are pinned. Unpin one first: open it, then use this menu." % MAX_PINNED)
+                return
+            kept.append([self.view.page.title or url, url])
+            self.toast = ("Pinned to the start page", time.time() + 3)
+        self.data["pinned"] = kept
         self.save_data()
 
     def size(self):

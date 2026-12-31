@@ -166,7 +166,10 @@ def finish():
 def restart():
     sys.stdout.flush()
     sys.stderr.flush()
-    os.execv(sys.executable, [sys.executable, "-u", "-B", os.path.join(APP, "browser.py")] + sys.argv[1:])
+    first = os.path.join(APP, "start.py")       # versions up to 0.16.0 have none; one of them may just have come back
+    if not os.path.exists(first):
+        first = os.path.join(APP, "browser.py")
+    os.execv(sys.executable, [sys.executable, "-u", "-B", first] + sys.argv[1:])
 
 
 def proven():
