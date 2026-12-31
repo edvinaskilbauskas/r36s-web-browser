@@ -16,6 +16,7 @@ if __name__ == "__main__":
 
 import bisect
 import ctypes
+import functools
 import html
 import json
 import os
@@ -38,6 +39,7 @@ import frames
 import games
 import history
 import icons
+import kept
 import logins
 import net
 import phone
@@ -139,6 +141,7 @@ class Visit:
         self.shot = False           # its picture for the start page is taken
         self.goal = None            # #name to jump to, or how far to scroll, once laid out
         self.embedded = self.frames = self.arrived = None       # see collect_frames
+        self.kept = None            # number of the page on the shelf, if this is not from the network, see kept.py
         self.private = False        # opened before the history was deleted: not to be written down
 
 
@@ -160,6 +163,7 @@ class Browser:
         self.shots = icons.Shots(os.path.join(os.path.dirname(DATA_FILE), "shots"))
         self.icons.on = self.shots.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
+        self.shelf = kept.Shelf(os.path.join(os.path.dirname(DATA_FILE), "kept"))
         self.session = history.Session(os.path.join(os.path.dirname(DATA_FILE), "open.json"))
         self.session.on = self.data["history"]
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
@@ -769,7 +773,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
 
     def own_page(self, url):
-        make = {"about:downloads": self.downloads_html, "about:history": self.history_html}.get(url, self.home_html)
+        make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html}.get(url, self.home_html)
         return Page(url, make())
 
     @staticmethod
@@ -865,8 +869,70 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
         elif not self.data["pinned"] and not visits:
             out.append("<p><small>Open a website and press Start to bookmark it or to pin it here.</small></p>")
-        out.append('<div class="more"><a href="about:phone">Send from phone</a> <a href="about:history">History</a> <a href="about:downloads">Downloads</a></div>')
+        out.append('<div class="more"><a href="about:phone">Send from phone</a> <a href="about:history">History</a> <a href="about:downloads">Downloads</a>%s</div>' % (
+            ' <a href="about:kept">Kept pages</a>' if self.shelf.all() else ""))
         return "".join(out)
+
+    def kept_html(self):
+        rows = ['<li><a class="card" href="about:kept?%d">%s<div class="words"><b>%s</b><br><small>%s, %s, %s</small></div></a></li>' % (
+            number, self.icon(url), self.short(title or url, 64), self.short(history.host(url), 40), time.strftime("%d.%m.%Y", time.localtime(when)), net.human(size))
+            for number, url, title, when, size in self.shelf.all()]
+        return "<title>Kept pages</title>" + self.OWN_CSS + "<h1>Kept pages</h1><ul>%s</ul>%s" % ("".join(rows) or
+            '<li class="card"><div class="words">Nothing yet. Open a website, press Start and choose "Keep this page offline".</div></li>',
+            '<div class="more"><small>These open without Wi-Fi. X on one of them: delete it.</small></div>' if rows else "")
+
+    # ------------------------------------------------------------ pages kept on the card
+    def keep_page(self):
+        view, state = self.view, [0.0, "Getting what belongs to it"]
+        page, painter = view.page, self.painter if not self.plain else None
+        if painter:
+            parts = painter.parts()
+        else:
+            def picture(url, top=view.url):
+                return cache.get(url, engine.origin(top), "image/webp,image/png,image/jpeg,image/*;q=0.8", net.MAX_IMAGE, top, 15)
+            parts = [(url, functools.partial(picture, url)) for url in sorted({i[1] for i in page.items if i[0] == "img" and i[1].startswith("http")})
+                     ] if self.data["images"] else []
+        try:
+            missing = self.busy("Keeping the page", lambda cancelled: self.shelf.keep(
+                view.url, page.title, page.html, page.base, page.js, parts, cancelled, lambda share: state.__setitem__(0, share)), lambda: state)
+        except net.Cancelled:
+            return
+        except Exception as exc:                # card full, read-only card...
+            print("cannot keep the page:", type(exc).__name__, exc)
+            self.message("Could not keep the page", net.explain(exc))
+            return
+        self.toast = ("Kept, see the start page" if not missing else "Kept, without %d of its pictures or files" % missing, time.time() + 3)
+
+    def open_kept(self, number, replace=False):
+        """Show a page from the card."""
+        try:
+            pack = self.shelf.open(number)
+            page = Page(pack.base, "" if pack.js else pack.html, js=pack.js)
+            if pack.js:
+                page.feed(pack.html)
+                page.close()
+                page.title = pack.title
+        except Exception as exc:                # deleted, or the card is damaged
+            print("cannot open the kept page:", type(exc).__name__, exc)
+            self.message("Kept pages", "This page cannot be read any more.")
+            return
+        self.note_place()
+        self.report_speed()
+        self.stats, self.times = dict(net.STATS), {"began": time.time()}
+        visit = Visit(pack.url)
+        visit.page, visit.kept, visit.pack = page, number, pack
+        if self.view and not replace:
+            self.history.append(self.view)
+            self.ahead = []
+        self.toast = ("Kept on %s" % time.strftime("%d.%m.%Y", time.localtime(pack.time)), time.time() + 3)
+        self.open_visit(visit)
+
+    def drop_kept(self, number):
+        if self.confirm("Kept pages", "Delete this page from the card?", "Delete", "Keep it"):
+            self.shelf.remove(number)
+            self.toast = ("Deleted", time.time() + 2)
+            if self.view.url in ("about:kept", "about:home"):
+                self.go(self.view.url, replace=True)
 
     def history_html(self):
         out, day = ["<title>History</title>", self.OWN_CSS, "<h1>History</h1>"], None
@@ -933,6 +999,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if url == "about:resume":
             self.resume()
             return
+        if url.startswith("about:kept?"):
+            if url[11:].isdigit():
+                self.open_kept(int(url[11:]), replace)
+            return
         if url in ("about:sort", "about:games"):
             self.sort_downloads() if url == "about:sort" else self.browse_games()
             return
@@ -971,6 +1041,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
             except Exception as exc:            # any site can fail in any way
                 print("load failed:", type(exc).__name__, exc)
+                number = self.shelf.find(url) if data is None else None
+                if number is not None:
+                    if self.menu("Could not open the page", ["Open the one kept on the card", "Back"], net.explain(exc)) == 0:
+                        self.open_kept(number, replace)
+                    return
                 self.message("Could not open the page", net.explain(exc))
                 return
             if res.kind == "file":
@@ -1133,7 +1208,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.data["styled"] and styled.command() and not getattr(visit, "raw", None):
             try:
                 self.painter = styled.Painter(visit.url, self.scr, self.body, self.data["images"],
-                                              self.data["motion"], self.data["fonts"], self.data["dark"])
+                                              self.data["motion"], self.data["fonts"], self.data["dark"], visit.pack if visit.kept is not None else None)
                 if visit.goal is None and visit.scroll:
                     visit.goal = visit.scroll
                 self.plain = False
@@ -1244,7 +1319,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """Ask for the small pages that this one embeds, once it is there, and put them in their places."""
         view, p = self.view, self.painter
         if not p or self.plain or not self.layout.ready or not self.layout.whole or p.sent or self.queued or not view.url.startswith("http") \
-                or getattr(view, "reading", False) or view.page is not self.layout.page:
+                or getattr(view, "reading", False) or view.kept is not None or view.page is not self.layout.page:
             return False
         if view.embedded is None:
             view.embedded, view.frames, view.arrived = {}, {}, queue.Queue()
@@ -1517,7 +1592,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             visit.page = self.own_page(visit.url)   # what it lists may have changed
         if visit.page is None:
             scroll = visit.scroll
-            self.go(visit.url, referer=visit.referer, replace=True)
+            if any(p[0] == visit.kept and p[1] == visit.url for p in self.shelf.all()):
+                self.open_kept(visit.kept, replace=True)
+            else:
+                self.go(visit.url, referer=visit.referer, replace=True)
             if self.view.url.split("#")[0] == visit.url.split("#")[0]:
                 if self.plain:
                     self.scroll_to(scroll)
@@ -1737,7 +1815,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 continue
             raw = None
             try:
-                raw = cache.get(url, engine.origin(referer), "image/webp,image/png,image/jpeg,image/*;q=0.8",
+                view = self.view
+                raw = view.pack.get(url)[0] if view.kept is not None and view.url == referer else cache.get(url, engine.origin(referer), "image/webp,image/png,image/jpeg,image/*;q=0.8",
                                 net.MAX_IMAGE, referer, 15, cancelled=lambda: generation != self.generation)[0]
             except Exception as exc:            # a missing picture is not worth a dialog
                 print("image failed:", exc)
@@ -2405,6 +2484,23 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             if not self.collect_aim():
                 time.sleep(0.004)
 
+    reached = {}
+    resting = (None, 0.0)       # the chosen link, and since when
+
+    def connect_ahead(self):
+        """Whoever rests on a link may open it: a secure connection takes this console a while, so begin."""
+        link = self.chosen_link() if self.layout else None
+        if link is not self.resting[0]:
+            self.resting = (link, time.time())
+        elif link and self.resting[1] and time.time() - self.resting[1] > 0.15:
+            self.resting = (link, 0.0)          # once
+            place = urllib.parse.urlsplit(link.url).netloc
+            if self.reached.get(place, 0) > time.time() - 5:        # pages that change often make new links all the time
+                return
+            self.reached = {place: time.time()}
+            if not (engine.private(link.url) and not engine.private(self.view.url)) and not tube.wants(link.url):
+                threading.Thread(target=net.prepare, args=(link.url,), daemon=True).start()
+
     placed = rows = None
     working = False             # busy() is waiting for something
 
@@ -2699,7 +2795,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.go(view.url, view.data, view.referer, replace=True)
 
     SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
-             ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
+             ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
              ("Reading", "book-open"), ("Send", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"),
              ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
              ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Rename", "pen"), ("Move", "arrow-left"))
@@ -2724,6 +2820,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """What can be done with the chosen link, like the right button of a mouse."""
         link = self.chosen_link()
         if not link:
+            chosen = self.layout.targets[self.view.focus][0] if self.view.focus is not None else None
+            number = (getattr(chosen, "url", "") or "").partition("about:kept?")[2]
+            if number.isdigit():
+                name = next((p[2] or p[1] for p in self.shelf.all() if p[0] == int(number)), "")
+                pick = self.menu(self.fit(name, 18, min(self.scr.w - 24, 600) - 60), ["Open", "Delete from the card"], signs=("arrow-right", "xmark"))
+                if pick is not None:
+                    (self.open_kept if pick == 0 else self.drop_kept)(int(number))
+                return
             self.main_menu()
             return
         url, marks, name = link.url, self.data["bookmarks"], self.words_of(link)
@@ -2779,8 +2883,15 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             options.append(("Open the link in a new page", lambda: self.open_link_beside(link)))
         options.append(("Open pages: %d" % (len(self.others) + 1), self.open_pages))
         if web and not getattr(view, "raw", None):
+            if view.kept is not None:
+                options.append(("Open the page of today", lambda: self.go(view.url, replace=True)))
+                options.append(("Delete it from the card", lambda: self.drop_kept(view.kept)))
+            else:
+                options.append(("Keep this page offline", self.keep_page))
             options.append(("Find on this page", self.find_words))
             options.append(("Back to the full page", self.back) if getattr(view, "reading", False) else ("Reading view", self.read))
+        if self.shelf.all():
+            options.append(("Kept pages", lambda: self.go("about:kept")))
         options += [("Send from phone", self.from_phone),
                     ("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
@@ -3884,6 +3995,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """Whatever the helpers finished in the meantime. True if the screen changed."""
         self.tell_place()
         self.take_shot()
+        self.connect_ahead()
         return self.watch_scripts() | self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_aim() | self.collect_frames() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):

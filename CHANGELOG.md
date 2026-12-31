@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.26.0
+
+- Pages to read without a network: "Keep this page offline" in the menu puts the page on the card, with its style, pictures and fonts, up to
+  30 MB each. The start page then has a button for the kept pages, X on one of them deletes it, and when a website cannot be
+  reached the kept page is offered. Kept pages run no scripts and fetch nothing
+- Links open faster: the browser connects to the website as soon as you rest on a link, before you press A. Nothing is asked for until
+  you do. On a PC the first answer of Wikipedia then came after 45 ms instead of 115
+
 ## 0.25.0
 
 - Pages that their scripts keep changing react much faster: a small change on a large page took the script's side and the browser's side

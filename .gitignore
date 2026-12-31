@@ -14,6 +14,7 @@
 /app/compiled.bin
 /app/compiled.bin.tmp
 /app/cache/
+/app/kept/
 /app/tube/
 /app/history.json
 /app/history.json.tmp

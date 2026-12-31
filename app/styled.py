@@ -6,6 +6,7 @@ painted strips. A StyledLayout looks like page.Layout to the rest of the browser
 """
 
 import base64
+import functools
 import os
 import platform
 import queue
@@ -124,8 +125,10 @@ class StyledLayout:
 class Painter:
     """One visited page. Loads can be repeated, when scripts change the page."""
 
-    def __init__(self, url, screen, body, pictures, motion=True, fonts=True, dark=False):
+    def __init__(self, url, screen, body, pictures, motion=True, fonts=True, dark=False, pack=None):
         self.fonts, self.font_bytes = fonts, 0      # the ones a site brings along
+        self.pack = pack                    # of a kept page: where everything comes from, see kept.py
+        self.font_urls = set()
         self.motion = motion                # GIF pictures move
         self.movies = {}                    # number -> [time of the next frame, of the last one, asked, where it was not seen from, where we asked]
         self.movie_bytes = 0
@@ -633,8 +636,35 @@ class Painter:
         return url
 
     def get(self, url, accept, limit, agent=None):
+        if self.pack:
+            return self.pack.get(url)
         return cache.get(self.check(url), engine.origin(self.url), accept, limit, self.url, 12,
                          engine.same_site(self.url, url), lambda: not self.alive, self.check, agent)
+
+    def parts(self):
+        """What the page is made of, for keeping it: [(address, function that gets (bytes, type, final address))]."""
+        def text(entry):
+            entry[0].wait(15)
+            return re.sub(r'\A@charset "[^"]*";?', "", entry[1]).encode("utf-8", "replace"), "text/css", entry[2]
+
+        def picture(url):
+            held = PICTURES.get(url)
+            return (held, "image/*", url) if held else self.get(url, "image/webp,image/svg+xml,image/png,image/jpeg,image/*;q=0.8", net.MAX_IMAGE)
+
+        def font(url):
+            held = FONTS.get(url)
+            return (held, "font/*", url) if held else self.get(url, "font/woff2,font/woff,*/*;q=0.1", MAX_FONT)
+        with self.sheet_lock:
+            out = [(url, functools.partial(text, entry)) for url, entry in list(self.sheets.items())]
+        with self.turn:
+            sources = [source for _, source in sorted(self.sources.items())]
+        seen = set()
+        for base, src in sources if self.pictures else ():
+            url = None if src.startswith("data:") else resolve(base, src)
+            if url and url.startswith("http") and url not in seen:
+                seen.add(url)
+                out.append((url, functools.partial(picture, url)))
+        return out[:400] + [(url, functools.partial(font, url)) for url in sorted(list(self.font_urls))]
 
     def sheet(self, url):
         """Text of a style sheet. Several threads may ask; one fetches."""
@@ -686,6 +716,7 @@ class Painter:
             elif self.fonts:
                 url = resolve(base, src)
                 if url and url.startswith("http"):
+                    self.font_urls.add(url)
                     raw = FONTS.get(url)
                     if raw is None:
                         raw = self.get(url, "font/woff2,font/woff,*/*;q=0.1", MAX_FONT)[0]

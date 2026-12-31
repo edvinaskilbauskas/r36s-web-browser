@@ -41,6 +41,7 @@
   ą, é and ü, and one key for `.com` and other endings.
 - **Made for reading.** The reading view shows just the article, in large letters. Find words on a page, and keep
   several pages open. They come back after the browser was closed or the battery ran out.
+- **Works on the train.** Keep a page on the card, with its pictures, and read it without Wi-Fi.
 - **Light.** A 5 MB download, built for 1 GB of memory. Websites show their full layout, long pages are painted as you scroll,
   and sites you visited before open faster.
 - **Updates itself.** New versions install from inside the browser, over Wi-Fi.
@@ -121,7 +122,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, find on this page, reading view, open pages, send from phone, history, downloads, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, send from phone, history, downloads, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on

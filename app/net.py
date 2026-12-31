@@ -87,10 +87,13 @@ class _Connections:
     IDLE, PER_SERVER, TOTAL = 25, 6, 24         # seconds, connections
 
     def __init__(self):
+        self.coming = {}                        # key -> set once a connection made ahead is there, or failed
         self.lock, self.free = threading.Lock(), []     # (since, key, connection), oldest first
 
     def take(self, key):
-        found = None
+        found, coming = None, self.coming.get(key)
+        if coming:                              # it began earlier than we could
+            coming.wait(8)
         with self.lock:
             limit = time.monotonic() - self.IDLE
             stale = [c for c in self.free if c[0] < limit]
@@ -98,9 +101,11 @@ class _Connections:
             for n in range(len(self.free) - 1, -1, -1):
                 if self.free[n][1] == key:
                     found = self.free.pop(n)[2]
+                    if getattr(found, "unused", False):     # the server may have greeted us; if it is closed, open() finds out
+                        found.unused = False
+                        return self.leave(stale, found)
                     break
-        for _, _, old in stale:
-            old.close()
+        self.leave(stale)
         if found:
             try:        # nothing should arrive on an idle one, except that it was closed
                 if found.sock and not select.select([found.sock], [], [], 0)[0]:
@@ -109,6 +114,34 @@ class _Connections:
                 pass
             found.close()
         return None
+
+    @staticmethod
+    def leave(stale, found=None):
+        for _, _, old in stale:
+            old.close()
+        return found
+
+    def prepare(self, key, make):
+        """Connect already, for a request that is likely to come."""
+        with self.lock:
+            limit = time.monotonic() - self.IDLE + 5
+            if key in self.coming or any(c[1] == key and c[0] > limit for c in self.free):
+                return False
+            done = self.coming[key] = threading.Event()
+        conn = make(key[1], timeout=8)
+        conn.response_class = _Response
+        try:
+            conn.connect()
+            STATS["opened"] += 1
+            conn.unused = True
+            self.give(key, conn)
+        except Exception:
+            conn.close()
+            raise
+        finally:
+            del self.coming[key]
+            done.set()
+        return True
 
     def give(self, key, conn):
         drop = []
@@ -192,13 +225,31 @@ class _Https(urllib.request.HTTPSHandler):
     def https_open(self, req):
         if req._tunnel_host or req.has_proxy():
             return urllib.request.HTTPSHandler.https_open(self, req)
-        return self.pool.open(req, lambda host, timeout: http.client.HTTPSConnection(
-            host, timeout=timeout, context=self.tls))
+        return self.pool.open(req, self.make)
+
+    def make(self, host, timeout):
+        return http.client.HTTPSConnection(host, timeout=timeout, context=self.tls)
 
 
 def _opener(*more):
     pool = _Connections()       # one each: requests with and without cookies do not share
     return urllib.request.build_opener(_Http(pool), _Https(pool), _Redirects(), *more)
+
+
+def prepare(url):
+    """The reader rests on a link: connect to its server already. Sends nothing. True if there is a new connection."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc or urllib.request.getproxies():
+        return False
+    secure = next(h for h in OPENER.handlers if isinstance(h, _Https))
+    plain = next(h for h in OPENER.handlers if isinstance(h, _Http))
+    try:
+        if parts.scheme == "https":
+            return secure.pool.prepare(("https", parts.netloc), secure.make)
+        return plain.pool.prepare(("http", parts.netloc), http.client.HTTPConnection)
+    except Exception as exc:            # then the request itself will tell
+        print("not connected ahead:", type(exc).__name__, exc)
+        return False
 
 
 # Cookies live in memory only: closing the browser signs you out everywhere.

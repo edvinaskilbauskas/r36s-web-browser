@@ -310,7 +310,7 @@ def fonts(here):
         got = width("@font-face{font-family:F;src:url(%s)}body{font:20px F,sans-serif}" % name)
         check("falls back: " + name, close([got], [narrow], 1), got)
     keep = styled.Painter.__init__.__defaults__
-    styled.Painter.__init__.__defaults__ = (True, False, False)
+    styled.Painter.__init__.__defaults__ = (True, False, False, None)
     del FETCHED[:]
     check("can be turned off", close([width(css % ("ttf", ""))], [narrow], 1) and "/m.ttf" not in FETCHED, FETCHED)
     styled.Painter.__init__.__defaults__ = keep
