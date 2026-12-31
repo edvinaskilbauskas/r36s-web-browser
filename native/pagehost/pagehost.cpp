@@ -1761,11 +1761,13 @@ static uint32_t load_serial;
 static std::unordered_map<int, lh::element::ptr> fields;
 static std::set<int> flows;             // pictures whose own size decides where things go
 static std::unordered_map<int, std::vector<lh::position>> spots;       // where pictures are seen
-struct Bar                              // a header that stays when the page scrolls
+struct Bar                              // a part that stays when the page scrolls
 {
     std::weak_ptr<lh::render_item> item;
     lh::position box;                   // where it is on the page
     float top, end;                     // where it stops on the screen, and where on the page it has to stay behind
+    float foot = -1, start = 0;         // the same at the bottom: how far from there it stops (-1: it does not), and what it stays below
+    bool side = false;                  // a menu beside the text, painted without the page
 };
 static std::vector<Bar> bars;
 struct Side                             // a part of the page that scrolls sideways
@@ -2016,32 +2018,114 @@ static void measure(const lh::element::ptr& el, std::string& out, Rects& r, int 
     for(auto& c : el->children()) measure(c, out, r, depth + 1);
 }
 
-/** Finds the bars at the top that stay in sight. Nothing tall: the screen is small. */
+/** Does this box show anything that could lie on top of something else? */
+static bool shows(const std::shared_ptr<lh::render_item>& item)
+{
+    const auto el = item->src_el();
+    if(el->is_root() || el->is_body()) return false;                // behind everything
+    for(auto up = el; up; up = up->parent())
+        if(up->css().get_opacity() < 0.02f) return false;
+    if(el->is_text()) return !el->is_white_space();
+    if(el->is_replaced()) return true;
+    const auto& css = el->css();
+    if(css.get_bg().m_color.alpha > 12 || !css.get_bg().m_image.empty()) return true;
+    const auto& b = css.get_borders();
+    for(const lh::css_border* side : {&b.left, &b.right, &b.top, &b.bottom})
+        if(draws(side->style) && side->width.val() > 0 && side->color.alpha > 12) return true;
+    return false;
+}
+/** What lies on top at places of the page, for links and fields. */
+struct Tops
+{
+    std::map<const lh::element*, int> numbers;
+    Tops() { for(auto& f : fields) numbers[f.second.get()] = f.first; }
+    int target(lh::element::ptr el) const
+    {
+        for(; el; el = el->parent())
+        {
+            auto it = numbers.find(el.get());
+            if(it != numbers.end()) return it->second;
+        }
+        return -1;
+    }
+    lh::element::ptr top(float x, float y) const
+    {
+        const lh::pixel_t px(x / box.zoom), py(y / box.zoom);
+        return doc->root_render()->get_element_by_point(px, py, px, py, px, py, [&](const std::shared_ptr<lh::render_item>& item) {
+            return target(item->src_el()) >= 0 || shows(item); });
+    }
+    /** Nothing but what it stands on is there with target n. */
+    bool free(int n, float x, float y) const
+    {
+        auto it = fields.find(n);
+        if(it == fields.end()) return false;
+        const auto on_top = top(x, y);
+        bool so = !on_top || target(on_top) == n;
+        for(auto up = it->second; up && !so; up = up->parent()) so = up == on_top;
+        return so;
+    }
+};
+/** Finds the parts that stay in sight: headers, bars at the bottom, menus at the side. Nothing large: the screen is small. */
 static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
 {
-    if(depth > 500 || el->is_text() || bars.size() >= 2) return;
+    if(depth > 500 || el->is_text() || bars.size() >= 5) return;
     const auto& css = el->css();
     if(css.get_display() == lh::display_none || css.get_opacity() < 0.5f) return;
-    const bool fixed = css.get_position() == lh::element_position_fixed, sticky = css.get_position() == lh::element_position_sticky;
-    if((fixed || (sticky && !inside)) && css.get_visibility() == lh::visibility_visible && !css.get_offsets().top.is_predefined() && !el->renders().empty())
+    const bool fixed = css.was_fixed(), sticky = css.get_position() == lh::element_position_sticky && !inside;
+    const bool below = css.get_offsets().top.is_predefined();
+    if((fixed || sticky) && css.get_visibility() == lh::visibility_visible && !(below && css.get_offsets().bottom.is_predefined()) && !el->renders().empty())
         if(auto r = el->renders().front().lock())
         {
             std::vector<lh::position> l;
             r->get_rendering_boxes([&](const lh::position& p) { l.push_back(p); }, false);
-            const float most = box.view_h * 0.25f;
-            if(l.size() == 1 && l[0].width.value() >= page_w * 0.5f && l[0].height.value() >= 8 && l[0].x.value() > -1)
+            const float w = l.empty() ? 0 : l[0].width.value(), h = l.empty() ? 0 : l[0].height.value();
+            if(l.size() == 1 && h >= 8 && l[0].x.value() > -1 && l[0].right().value() <= page_w + 1)
             {
-                Bar b{r, l[0], doc->to_pixels(css.get_offsets().top, css.get_font_metrics(), box.view_h).value(), page_h};
-                if(fixed) b.top = b.box.y.value();
-                else if(auto parent = el->parent())
+                Bar b{r, l[0], -1, page_h};
+                const auto far = [&](const lh::css_length& from) { return doc->to_pixels(from, css.get_font_metrics(), box.view_h).value(); };
+                const bool wide = w >= page_w * 0.5f;
+                b.side = !wide;
+                if(below) b.foot = fixed ? page_h - b.box.bottom().value() : far(css.get_offsets().bottom);
+                else b.top = fixed ? b.box.y.value() : far(css.get_offsets().top);
+                if(sticky)
+                    if(auto parent = el->parent())
+                    {
+                        std::vector<lh::position> around;
+                        if(!parent->renders().empty())
+                            if(auto pr = parent->renders().front().lock())
+                                pr->get_rendering_boxes([&](const lh::position& p) { around.push_back(p); }, false);
+                        if(around.size() == 1) b.end = around[0].bottom().value(), b.start = around[0].y.value();
+                    }
+                int same = 0;
+                for(auto& other : bars) same += other.side == b.side && (other.foot >= 0) == below;
+                bool stays;
+                if(!wide)       // a menu beside the text, if all of it fits and nothing lies on it
                 {
-                    std::vector<lh::position> around;
-                    if(!parent->renders().empty())
-                        if(auto pr = parent->renders().front().lock())
-                            pr->get_rendering_boxes([&](const lh::position& p) { around.push_back(p); }, false);
-                    if(around.size() == 1) b.end = around[0].bottom().value();
+                    stays = !below && same < 2 && w >= 40 && h >= 60 && b.top > -1 && b.top + h <= box.view_h && page_h > box.view_h * 1.1f &&
+                            css.get_display() != lh::display_table_cell && css.get_transform().empty();
+                    const Tops tops;
+                    for(float at : {.1f, .5f, .9f})
+                        for(float down : {.1f, .5f, .9f})
+                        {
+                            if(!stays) break;
+                            auto on = tops.top((b.box.x.value() + w * at) * box.zoom, (b.box.y.value() + h * down) * box.zoom);
+                            const auto first = on;
+                            while(on && on != el) on = on->parent();
+                            auto up = el;
+                            while(!on && up && up != first) up = up->parent();      // what it stands on shows through
+                            stays = on || !first || up;
+                        }
                 }
-                if(b.top > -1 && b.top + b.box.height.value() <= most) { bars.push_back(b); return; }
+                // Without scripts a notice can not be closed, so then only what is really small stays.
+                else if(below) stays = same < 1 && b.foot > -1 && b.foot + h <= box.view_h * (scripts_ask ? 0.35f : 0.15f) && page_h > box.view_h;
+                else stays = same < 2 && b.top > -1 && b.top + h <= box.view_h * 0.25f;
+                if(b.foot < 0 && below) b.foot = 0;
+                if(stays)
+                {
+                    bars.push_back(b);
+                    if(b.side) lh::left_out.push_back(r.get());
+                    return;
+                }
             }
         }
     if(css.get_overflow_y() != lh::overflow_visible && el->tag() != lh::_html_ && el->tag() != lh::_body_) inside = true;
@@ -2097,7 +2181,7 @@ static void find_feet(const lh::element::ptr& el, std::vector<std::shared_ptr<lh
         {
             lh::position p = r->get_placement();
             const float up = box.view_h - p.y.value();
-            if(p.width.value() >= page_w * 0.5f && up > 0 && up <= box.view_h * 0.25f)
+            if(p.width.value() >= page_w * 0.5f && up > 0 && up <= box.view_h * 0.35f)
             {
                 feet.push_back(r);
                 tall = max(tall, up);
@@ -2203,11 +2287,14 @@ static void report()
     say('m', m);
     m.clear();
     bars.clear();
+    lh::left_out.clear();
     if(doc->root()) find_bars(doc->root(), false);
     for(auto& b : bars)
     {
         r.rect(m, b.box);
         put<float>(m, b.top * box.zoom); put<float>(m, b.end * box.zoom);
+        put<float>(m, b.foot < 0 ? -1 : b.foot * box.zoom); put<float>(m, b.start * box.zoom);
+        put<float>(m, b.side);
     }
     say('b', m);
     m.clear();
@@ -2234,11 +2321,47 @@ static std::string opened_as;            // size, address and own rules of the p
 static bool tell;                       // for tests: say how pages were opened
 static bool typed_in;                   // its fields no longer show what the source says
 /** Most of the time a script changed a detail of the page that is open: keep the rest. */
+// ---- :hover
+
+static std::weak_ptr<lh::element> hovered;      // what the pointer is on
+static double hover_due;                        // when the page is laid out for it, 0: it need not be
+static float hover_x = -1, hover_y = -1;        // where that was
+
+// Shows the page as it is with the pointer on el. A new layout takes long, so that waits until the pointer rests,
+// and where it takes very long, it is made only if something appears, such as a menu.
+static void hover(const lh::element::ptr& el, bool rested)
+{
+    hover_due = 0;
+    hovered = el;
+    float from = 1e9, to = -1e9;
+    const auto came = doc->point_at(el, rested, [&](const lh::position& p) {
+        from = min(from, p.y.value()); to = max(to, (p.y + p.height).value()); });
+    if(came == lh::document::pointing_paints)
+    {
+        std::string m;          // with room for shadows
+        put<uint32_t>(m, load_serial);
+        put<int32_t>(m, int32_t(floorf((from - 40) * box.zoom))); put<int32_t>(m, int32_t(ceilf((to + 40) * box.zoom)));
+        if(from < to) say('e', m);
+    }
+    else if(came == lh::document::pointing_moves) report();
+    else if(came == lh::document::pointing_lays_out) { lay_out(); report(); }
+    else if(came == lh::document::pointing_would_show || (came == lh::document::pointing_would_size && layout_ms < 400))
+        hover_due = now_ms() + (layout_ms > 150 ? 300 : 60);
+    else if(came == lh::document::pointing_would_size && el) hover(nullptr, false);     // at least not what it was on before
+}
+
 static bool change_page(const std::string& as, const std::string& source, float width, float height, float zoom)
 {
     if(!doc || typed_in || as != opened_as) return false;
+    const auto on = doc->pointed();
+    const auto nothing = [](const lh::position&) {};
+    bool other = on && doc->point_at(nullptr, true, nothing) == lh::document::pointing_lays_out;
     const auto done = doc->update(source);
     if(done == lh::document::update_failed) return false;
+    auto up = on;
+    while(up && up != doc->root()) up = up->parent();
+    if(up) other = doc->point_at(on, true, nothing) == lh::document::pointing_lays_out || other;    // it is still there
+    if(done == lh::document::update_same && other) lay_out();
     if(done == lh::document::update_changed)
     {
         const bool shrunk = box.zoom != zoom;   // what was too wide may be gone, or be there only now
@@ -2264,6 +2387,9 @@ static void open_page(const std::string& body, const std::string& master)
     as += base + '\0' + extra;
     if(change_page(as, source, width, height, zoom)) return;
     if(tell) say('d', "opened");
+    hovered.reset();
+    hover_due = 0;
+    hover_x = hover_y = -1;
     opened_as = as;
     typed_in = false;
     if(box.base != base) slid.clear();
@@ -2417,8 +2543,13 @@ static void paint_bar(const std::string& body)
     int x = int(floorf(b.box.x.value() * box.zoom)), y = int(floorf(b.box.y.value() * box.zoom));
     int w = min(int(ceilf(b.box.right().value() * box.zoom)), int(ceilf(box.view_w * box.zoom))) - x, h = int(ceilf(b.box.bottom().value() * box.zoom)) - y;
     if(!item || w < 1 || h < 1 || w > 4096 || h > 1024) return;
-    lh::position clip = start_surface(x, y, w, h, backdrop()), place = item->get_placement();
+    // Beside the text there may be another color than behind all of the page.
+    lh::position clip = start_surface(x, y, w, h, b.side ? 0xffffffff : backdrop()), place = item->get_placement();
+    if(b.side) doc->draw(0, 0, 0, &clip);
+    std::vector<const lh::render_item*> others;
+    std::swap(others, lh::left_out);
     lh::draw_element_layer(item, 0, place.x - item->pos().x, place.y - item->pos().y, &clip, nullptr, nullptr, nullptr, nullptr);
+    std::swap(others, lh::left_out);
     std::string head;
     put<uint32_t>(head, n); put<int32_t>(head, w); put<int32_t>(head, h);
     Surface& s = *box.layers[0];
@@ -2506,63 +2637,62 @@ static void slide(const std::string& body)
         }
     if(doc) report();
 }
-/** Does this box show anything that could lie on top of something else? */
-static bool shows(const std::shared_ptr<lh::render_item>& item)
-{
-    const auto el = item->src_el();
-    if(el->is_root() || el->is_body()) return false;                // behind everything
-    for(auto up = el; up; up = up->parent())
-        if(up->css().get_opacity() < 0.02f) return false;
-    if(el->is_text()) return !el->is_white_space();
-    if(el->is_replaced()) return true;
-    const auto& css = el->css();
-    if(css.get_bg().m_color.alpha > 12 || !css.get_bg().m_image.empty()) return true;
-    const auto& b = css.get_borders();
-    for(const lh::css_border* side : {&b.left, &b.right, &b.top, &b.bottom})
-        if(draws(side->style) && side->width.val() > 0 && side->color.alpha > 12) return true;
-    return false;
-}
 /** What the pointer is on: a question's number, its place, and links near it, the nearest first, each with its nearest point.
     What lies on top counts, by z-index and all. Boxes that show nothing do not hide what is behind them. */
+/** Which of these links and fields can not be seen, because something else lies on them? */
+static void find_covered(const std::string& body)
+{
+    Reader r{body};
+    const uint32_t question = r.get<uint32_t>();
+    std::string m;
+    put<uint32_t>(m, load_serial); put<uint32_t>(m, question);
+    if(doc && doc->root_render())
+    {
+        const Tops tops;
+        for(int left = 200; left && r.i + 20 <= body.size(); left--)
+        {
+            const uint32_t n = r.get<uint32_t>();
+            const float x = r.get<float>(), y = r.get<float>(), w = r.get<float>(), h = r.get<float>();
+            bool seen = !fields.count(int(n));
+            for(float at : {.5f, .1f, .9f})
+                for(float down : {.5f, .15f, .85f}) seen = seen || tops.free(int(n), x + w * at, y + h * down);
+            if(!seen) put<uint32_t>(m, n);
+        }
+    }
+    say('k', m);
+}
 static void under_pointer(const std::string& body)
 {
     Reader r{body};
     const uint32_t question = r.get<uint32_t>();
     int found = -1;
-    std::map<const lh::element*, int> numbers;
-    for(auto& f : fields) numbers[f.second.get()] = f.first;
-    auto target = [&](lh::element::ptr el) {
-        for(; el; el = el->parent())
-        {
-            auto it = numbers.find(el.get());
-            if(it != numbers.end()) return it->second;
-        }
-        return -1;
-    };
-    auto top = [&](float x, float y) {
-        const lh::pixel_t px(x / box.zoom), py(y / box.zoom);
-        return doc->root_render()->get_element_by_point(px, py, px, py, px, py, [&](const std::shared_ptr<lh::render_item>& item) {
-            return target(item->src_el()) >= 0 || shows(item); });
-    };
-    if(doc && doc->root_render())
+    const Tops tops;
+    lh::element::ptr on;
+    const float x = r.get<float>(), y = r.get<float>();
+    if(doc && doc->root_render() && x >= 0)
     {
-        const float x = r.get<float>(), y = r.get<float>();
-        found = target(top(x, y));
+        found = tops.target(tops.top(x, y));
         for(int left = 6; found < 0 && left && r.i + 12 <= body.size(); left--)
         {
             const int n = int(r.get<uint32_t>());
             const float nx = r.get<float>(), ny = r.get<float>();
-            auto it = fields.find(n);
-            if(it == fields.end()) continue;
-            const auto on_top = top(nx, ny);
-            bool free = !on_top || target(on_top) == n;
-            for(auto up = it->second; up && !free; up = up->parent()) free = up == on_top;     // only what it stands on
-            if(free) found = n;
+            if(tops.free(n, nx, ny)) found = n;
         }
+        // Here it counts what is there, whether it shows anything or not.
+        const lh::pixel_t px(x / box.zoom), py(y / box.zoom);
+        if(x != hover_x || y != hover_y)
+            on = doc->root_render()->get_element_by_point(px, py, px, py, px, py, nullptr);
+        if(found >= 0 && tops.target(on) != found) on = fields[found];
     }
     std::string m;
     put<uint32_t>(m, load_serial); put<uint32_t>(m, question); put<int32_t>(m, found);
     say('q', m);
+    // After a new layout it asks again about the same place. That something else came to be there does not count:
+    // it could be due to the pointer, and then it would go to and fro.
+    if(!doc || (x == hover_x && y == hover_y)) return;
+    hover_x = x; hover_y = y;
+    if(on && on->is_text()) on = on->parent();
+    if(on != hovered.lock() || !on) hover(on, false);
 }
 /** The user filled in a field. */
 static void set_field(const std::string& body)
@@ -2626,6 +2756,44 @@ static void find_words(const std::string& body)
 
 namespace litehtml { extern bool dark_pages; }
 
+static int view_top = 0, view_height = 0;    // what is on the screen, see 'Y'
+
+// The next message to act on. What is quick and waited for goes before painting, and of what is to be painted
+// first what is nearest to the screen. Nothing goes past a message that changes the page.
+static void next_message(char& type, std::string& body)
+{
+    pollfd p{0, POLLIN, 0};
+    size_t held = 0;            // the rest of many pictures better waits in the app, which has them anyway
+    for(const auto& one : box.later) held += one.second.size();
+    while(held < 256 << 10 && poll(&p, 1, 0) > 0)
+    {
+        hear(type, body);
+        held += body.size();
+        box.later.emplace_back(type, std::move(body));
+    }
+    if(box.later.empty()) { hear(type, body); return; }
+    size_t best = 0;
+    int nearest = INT_MAX;
+    for(size_t i = 0; i < box.later.size() && strchr("TBNGHYK", box.later[i].first); i++)
+    {
+        const auto& [kind, words] = box.later[i];
+        if(kind == 'H' || kind == 'Y' || kind == 'K') { best = i; break; }
+        if(kind != 'T' || words.size() < 12)
+        {
+            if(nearest > 0) { best = i; nearest = 0; }
+            continue;
+        }
+        Reader r{words};
+        int y = r.get<int32_t>(); r.get<int32_t>();
+        int h = r.get<int32_t>();
+        int away = max(max(y - (view_top + view_height - 1), view_top - (y + h - 1)), 0);
+        if(away < nearest) { best = i; nearest = away; }
+    }
+    type = box.later[best].first;
+    body = std::move(box.later[best].second);
+    box.later.erase(box.later.begin() + best);
+}
+
 int main(int argc, char** argv)
 {
     if(argc < 2 || FT_Init_FreeType(&ft)) return 2;
@@ -2677,12 +2845,17 @@ int main(int argc, char** argv)
                 continue;
             }
         }
-        if(!box.later.empty())
+        if(hover_due)
         {
-            type = box.later.front().first;
-            body = std::move(box.later.front().second);
-            box.later.erase(box.later.begin());
-        } else hear(type, body);
+            double left = hover_due - now_ms();
+            pollfd p{0, POLLIN, 0};
+            if(box.later.empty() && (left <= 0 || poll(&p, 1, int(left) + 1) <= 0))
+            {
+                hover(hovered.lock(), true);
+                continue;
+            }
+        }
+        next_message(type, body);
         switch(type)
         {
         case 'L': open_page(body, master); stale = moved = restyle = false; break;
@@ -2707,6 +2880,8 @@ int main(int argc, char** argv)
         case 'F': find_words(body); break;
         case 'S': slide(body); break;
         case 'H': under_pointer(body); break;
+        case 'K': find_covered(body); break;
+        case 'Y': { Reader r{body}; view_top = r.get<int32_t>(); view_height = r.get<int32_t>(); break; }
         default: break;
         }
     }

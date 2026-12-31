@@ -72,7 +72,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_update.py` | online updates, power cuts and broken releases, against a made-up GitHub |
 | `test_speed.py` | kept connections, files and compiled scripts kept on the card, order of the pictures |
 | `test_video.py` | moving pictures, videos, and installing ffmpeg with a made-up `apt-get`; plays only if ffmpeg is there |
-| `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers that stay, parts that scroll sideways, what the pointer is on, site icons |
+| `test_places.py` | what scripts learn about sizes and scrolling, lists that load more, headers, bars and menus that stay, parts that scroll sideways, what the pointer is on and what changes under it, site icons |
 | `test_frames.py` | embedded pages shown in place: which ones, that nothing in them gets out of its box, their styles and forms |
 | `test_sockets.py` | WebSocket and EventSource against small servers, their limits, and what they may not reach |
 | `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop, the top of a long page first |

@@ -146,7 +146,7 @@ browser on a small console, so some things are out of reach:
 - **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
   search works, but asks for such a check after many searches in a short time; the browser then offers another search engine
 - GIF pictures move, and so do small things that keep turning, blinking or bouncing. Other animations show how they end.
-  Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Headers stay at the top if they are small; other parts that would stick to the screen scroll along
+  Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Small headers, bars at the bottom and menus beside the text stay on the screen; larger parts that would stick to it scroll along
 
 Known ad and tracking scripts are skipped, because they cost more time than most pages.
 The settings can allow them, but ads themselves are never shown, so a site that insists on

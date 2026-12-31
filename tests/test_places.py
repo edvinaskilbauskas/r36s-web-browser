@@ -70,6 +70,21 @@ PAGES["/bar"] = """<html><head><style>body{margin:0;background:#fff}header{posit
  <section><div id=sub>chapter</div><a href="/one">one</a></section><div id=tall></div><h2 id=there>there</h2><div style="height:3000px"></div></body></html>"""
 
 
+PAGES["/hover"] = """<html><head><style>body{margin:0;background:#fff}a{display:block;height:40px;width:200px;background:#eee}#red:hover{background:#c00000}
+ li{display:block;margin-top:20px;width:200px;height:40px;background:#eee}ul{display:none;position:absolute;left:200px;top:60px;width:200px;height:200px;margin:0;padding:0;background:#0000c0}
+ li:hover ul{display:block}#pale{visibility:hidden}#box:hover #pale{visibility:visible}#box{height:60px;margin-top:20px;background:#eee}#pale{background:#00c000}
+ #grow{height:40px;background:#eee}#grow:hover{height:140px}</style></head><body><a id=red href=/red>red</a><li>menu<ul><a href=/in>in</a></ul></li>
+ <div id=box><a id=pale href=/pale>pale</a></div><div id=grow>grow</div><a href=/last>last</a><i id=n></i><script>
+ document.getElementById('red').onclick = e => { e.preventDefault(); document.getElementById('n').textContent += 'words '; };</script></body></html>"""
+PAGES["/hidden"] = """<html><head><style>body{margin:0;height:600px}a{position:absolute;left:0;width:200px;height:30px;background:#eee}</style></head><body><a href=/1 style="top:0">1</a>
+ <a href=/2 style="top:50px">2</a><a href=/3 style="top:100px">3</a><a href=/4 style="top:300px">4</a>
+ <div style="position:absolute;z-index:3;left:0;top:45px;width:300px;height:200px;background:#ddf"><a href=/5 style="top:120px">5</a></div></body></html>"""
+PAGES["/stay"] = """<html><head><style>body{margin:0;background:#fff}#h{position:fixed;top:0;left:0;right:0;height:40px;background:#c00000}#w{display:flex;padding-top:60px}
+ #m{position:sticky;top:50px;width:150px;height:200px;background:#0000c0;align-self:flex-start}#t{flex:1;height:3000px}#f{position:fixed;bottom:0;left:0;right:0;height:50px;background:#00c000}
+ a{display:block;height:20px}</style></head><body><div id=h>top</div><div id=w><div id=m><a href=/menu>menu</a></div><div id=t>%s</div></div><div id=f><a href=/foot>foot</a></div></body></html>""" % (
+     "".join('<a href="/t%d">t%d</a><br>' % (n, n) for n in range(40)))
+
+
 PAGES["/side"] = """<html><head><style>body{margin:0;font:16px/20px sans-serif}.row{display:flex;overflow-x:auto;width:600px;height:60px}.row a{flex:0 0 200px;height:40px}
  pre{overflow:auto;margin:10px;width:500px;white-space:pre;background:#eee}.tall{height:30px;overflow:auto}#in{overflow-x:scroll;width:300px}#in div{width:2000px;height:50px;background:linear-gradient(90deg,#f00 50%%,#00f 50%%)}</style></head>
  <body><p><a href=/first>first</a></p><div class=row>%s</div><p><a href=/after>after</a> <b id=n>0</b> <i id=m></i></p><pre>%s</pre><div class=tall><p>a<p>b<p>c <a href=/deep>deep</a></div><div id=in><div></div></div>
@@ -158,6 +173,7 @@ def sideways(app, base, spin):
     check("the right stick moves the one under the pointer", sides()[2][1] >= sides()[2][2] - 1 and not sides()[0][1] and before[0] > 200 > 60 > color()[0] and color()[2] > 200,
           (sides()[2][1:], before, color()))
     app.pointed = 0
+    spin(lambda: still() and all(t[0].jsid for t in app.layout.targets))     # before its scripts run, a button loads the page again
     for name in ("do", "more"):
         was = app.layout
         app.view.focus = [n for n, t in enumerate(app.layout.targets) if type(t[0]).__name__ == "Field"][("do", "more").index(name)]
@@ -286,6 +302,60 @@ def main():
     spin(lambda: False, 2)
     check("nothing is laid out again and again", loads[0] <= 1, loads[0])
     styled.Painter.load = load
+
+    # ---- what changes under the pointer
+    still = lambda: not app.loading() and app.painter.complete(app.view.scroll) and not app.painter.again
+    pixel = lambda x, y: tuple(app.scr.pixels()[((browser.TOP + y) * app.scr.w + x) * 3:][:3])
+    link = lambda: app.view.focus is not None and app.layout.targets[app.view.focus][0].url.rpartition("/")[2]
+
+    def aim(x, y, seen, seconds=6):
+        app.pointer, app.pointed = [x, browser.TOP + y], time.time()
+        app.aim()
+        return spin(lambda: app.collect_aim() or seen(), seconds)
+    grey, white, red, blue, green = (238, 238, 238), (255, 255, 255), (192, 0, 0), (0, 0, 192), (0, 192, 0)
+    app.go(here + "/hover")
+    spin(lambda: still() and app.layout.targets and app.layout.targets[0][0].jsid)
+    was = app.layout
+    check("a link changes its color under the pointer", pixel(150, 30) == grey and aim(100, 10, lambda: pixel(150, 30)[0] > 180 > 90 > pixel(150, 30)[1]), pixel(150, 30))
+    check("without another layout", app.layout is was)
+    check("and back", aim(100, 90, lambda: pixel(150, 30) == grey), pixel(150, 30))
+    check("a menu opens", spin(lambda: pixel(300, 110) == blue, 6), pixel(300, 110))
+    check("and stays while the pointer is in it", aim(300, 80, lambda: link() == "in") and not spin(lambda: pixel(300, 110) != blue, 1.2), (link(), pixel(300, 110)))
+    check("it closes behind the pointer", aim(500, 300, lambda: pixel(300, 110) == white), pixel(300, 110))
+    check("a link that shows only then can be chosen", aim(300, 130, lambda: pixel(150, 145) == green) and aim(100, 131, lambda: link() == "pale"), (link(), pixel(150, 145)))
+    last = lambda: next(t[1][0].y for t in app.layout.targets if t[0].url.endswith("/last"))
+    before = last()
+    check("what grows moves the rest", aim(100, 190, lambda: last() == before + 100), (before, last()))
+    app.move("down")
+    check("nothing is pointed at with the directions", spin(lambda: last() == before, 6), (before, last()))
+    app.go(here + "/hidden")
+    spin(still)
+    app.pointed, app.view.focus, way = 0, None, []
+    for _ in range(4):
+        app.move("down")
+        way.append(link())
+    check("the directions pass over what is hidden", way[:3] == ["1", "5", "4"], way)
+
+    # ---- parts that stay
+    app.go(here + "/stay")
+    spin(still)
+    app.view.focus, app.pointed = None, 0
+    app.scroll_to(0)
+    look = lambda: [pixel(*p) for p in ((600, 30), (140, 200), (140, 300), (600, app.body - 10))]
+    check("a header, a menu and a bar at the bottom", spin(lambda: look() == [red, blue, white, green], 5), look())
+    app.scroll_to(700)
+    check("stay when the page scrolls", spin(lambda: look() == [red, blue, white, green], 5) and app.covered() == 40 and app.footed() == 50, (look(), app.covered(), app.footed()))
+    check("with their links under the pointer", aim(50, 60, lambda: link() == "menu") and aim(50, app.body - 40, lambda: link() == "foot"), link())
+    app.view.focus, app.pointed = None, 0
+    way = []
+    for _ in range(30):
+        app.move("down")
+        if app.view.focus is not None:
+            b = app.layout.targets[app.view.focus][1][0]
+            way.append(app.view.scroll + 38 <= b.y and b.y + b.h <= app.view.scroll + app.body - 48)
+    check("the directions choose nothing below them", len(way) > 20 and all(way), way)
+    app.scroll_to(10 ** 6)
+    check("the bar has its place at the end", spin(lambda: pixel(600, app.body - 10) == green, 5) and app.footed() == 0, app.footed())
 
     app.data["styled"] = False
     app.go(here + "/feed")

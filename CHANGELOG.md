@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.16.0
+
+- Websites react to the mouse pointer: links and buttons change their looks, and menus that open under the pointer do so.
+  If that needs a new layout, it waits until the pointer rests
+- The pointer finds what it is on much faster, also while the page scrolls, and what is on the screen is painted first
+- Headers that websites fix to the top stay there now, and so do small bars at the bottom and menus beside the text
+- The D-pad passes over links that are hidden behind a menu or a popup
+- Less memory again, most of all for long texts. Measured on a computer, Wikipedia takes 85 MB instead of 101, and a plain page with 900
+  paragraphs 80 instead of 112
+
 ## 0.15.0
 
 - The top of a long page shows first, and the rest follows. Measured on a computer, the first look at Wikipedia came after

@@ -1346,7 +1346,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.finding[2] = (self.finding[2] + step) % len(places)
         box = places[self.finding[2]][0]
         self.view.focus, self.pointed = None, 0
-        if not self.view.scroll + self.covered() + 8 <= box.y <= self.view.scroll + self.body - box.h - 30:
+        if not self.view.scroll + self.covered() + 8 <= box.y <= self.view.scroll + self.body - self.footed() - box.h - 30:
             self.scroll_to(box.y - self.body // 3)
 
     def draw_found(self, off):
@@ -1397,7 +1397,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.view.focus = None
                 self.scroll_to(marks[name] - 6 - self.covered(marks[name]))
                 return
-        self.scroll_to(self.view.scroll + self.body - 40 - self.covered())
+        self.scroll_to(self.view.scroll + self.body - 40 - self.covered() - self.footed())
 
     def image_size(self, url):
         if not self.data["images"] and not getattr(self.view, "raw", None):
@@ -1638,14 +1638,22 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     # ------------------------------------------------------------ moving around
     def stuck(self, scroll=None):
-        """The site's headers that stay in sight: [(their place on the page, y on the screen, how far they moved)]"""
+        """The site's parts that stay in sight: [(their place on the page, y on the screen, how far they moved)]"""
+        return [s[:3] for s in self.stuck_bars(scroll)]
+
+    def stuck_bars(self, scroll=None):
+        """The same, headers last, with: is it at the bottom, is it a menu at the side"""
         bars = getattr(self.layout, "bars", ())
-        return [(bars[n][0], y, moved) for n, y, moved in
-                styled.Painter.stuck(bars, self.view.scroll if scroll is None else scroll)]
+        return sorted([(bars[n][0], y, moved, bars[n][3] >= 0, bars[n][5] > 0) for n, y, moved in
+                       styled.Painter.stuck(bars, self.view.scroll if scroll is None else scroll, self.body)], key=lambda s: -s[4])
 
     def covered(self, scroll=None):
-        """How much of the top those take."""
-        return max([0] + [int(y + bar.h) for bar, y, _ in self.stuck(scroll)])
+        """How much of the top the headers take."""
+        return max([0] + [int(y + bar.h) for bar, y, _, foot, side in self.stuck_bars(scroll) if not foot and not side])
+
+    def footed(self, scroll=None):
+        """And bars at the bottom."""
+        return max([0] + [int(self.body - y) for _, y, _, foot, side in self.stuck_bars(scroll) if foot and not side])
 
     def shift(self, b):
         """How far a box moved along with such a header."""
@@ -1653,17 +1661,19 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                      bar.y <= b.y + b.h / 2 <= bar.y + bar.h and bar.x <= b.x + b.w / 2 <= bar.x + bar.w), 0)
 
     def on_screen(self, n):
-        top, bottom = self.view.scroll + self.covered(), self.view.scroll + self.body
+        top, bottom = self.view.scroll + self.covered(), self.view.scroll + self.body - self.footed()
         return any(b.y >= top - 2 and b.y + min(b.h, 60) <= bottom + 2
                    for b in self.layout.targets[n][1])
 
     def move(self, direction):
         targets, view = self.layout.targets, self.view
+        if self.painter:
+            self.painter.leave()
         step = 1 if direction in ("down", "right") else -1
         current = view.focus
         if current is not None and not self.on_screen(current):
             current = view.focus = None
-        shown = [n for n in range(len(targets)) if self.on_screen(n)]
+        shown = self.uncovered([n for n in range(len(targets)) if self.on_screen(n)])
         pick = None
         if current is None:
             if shown:
@@ -1690,7 +1700,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         before = view.scroll
         self.scroll_to(view.scroll + step * self.body // 3)
         if view.scroll != before:
-            fresh = [n for n in range(len(targets)) if self.on_screen(n) and n not in shown]
+            fresh = self.uncovered([n for n in range(len(targets)) if self.on_screen(n) and n not in shown])
             if fresh:
                 view.focus = fresh[0] if step > 0 else fresh[-1]
             elif view.focus is not None and not self.on_screen(view.focus):
@@ -1809,6 +1819,30 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         found = self.near(x, y)[2]
         return found[0][2] if found else None
 
+    def number(self, n):
+        """How pagehost calls layout.targets[n]. None: it does not know it."""
+        if self.numbered is not self.layout:
+            self.numbered = self.layout
+            places = {id(t): i for i, (t, _) in enumerate(self.layout.targets)}
+            self.numbers = {places[id(t)]: i for i, t in enumerate(self.layout.page.targets) if id(t) in places}
+        return self.numbers.get(n)
+
+    def uncovered(self, shown):
+        """Those of these targets that no menu or popup lies on."""
+        if not self.painter or self.plain or not self.layout.ready:
+            return shown
+        if self.looked is not self.layout:
+            self.looked, self.under_others = self.layout, {}
+        new = {self.number(n): n for n in shown if n not in self.under_others}
+        new.pop(None, None)
+        if new:
+            hidden = self.painter.covered([(k, self.layout.targets[n][1][0]) for k, n in new.items()])
+            if hidden and hidden[0] == self.layout.serial:
+                self.under_others.update({n: k in hidden[2:] for k, n in new.items()})
+        return [n for n in shown if not self.under_others.get(n)]
+
+    looked, under_others = None, {}
+
     def aim(self):
         """Choose what the pointer is on. pagehost knows what lies on top there, and answers in a moment."""
         p = self.painter
@@ -1818,12 +1852,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.aim_again = True
         else:
             x, y, found = self.near(*self.pointer)
-            if self.numbered is not self.layout:
-                self.numbered = self.layout
-                places = {id(t): n for n, (t, _) in enumerate(self.layout.targets)}
-                self.numbers = {places[id(t)]: n for n, t in enumerate(self.layout.page.targets) if id(t) in places}
             inside = lambda v, start, size: max(start + min(1, size / 2), min(start + size - min(1, size / 2), v))
-            p.point(x, y, [(self.numbers[n], inside(x, b.x, b.w), inside(y, b.y, b.h)) for _, _, n, b in found if n in self.numbers])
+            p.point(x, y, [(self.numbers[n], inside(x, b.x, b.w), inside(y, b.y, b.h)) for _, _, n, b in found if self.number(n) is not None])
             self.aim_again = False
 
     aim_again = False
@@ -2915,7 +2945,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif key == "select":
             self.skip_menus()
         elif key in ("l1", "r1"):
-            self.scroll_to(view.scroll + (self.body - 40 - self.covered()) * (1 if key == "r1" else -1))
+            self.scroll_to(view.scroll + (self.body - 40 - self.covered() - self.footed()) * (1 if key == "r1" else -1))
         elif key in ("l2", "r2"):
             self.zoom(1 if key == "r2" else -1)
         elif key == "r3":

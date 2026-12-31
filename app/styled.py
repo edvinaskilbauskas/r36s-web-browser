@@ -147,6 +147,9 @@ class Painter:
         self.full = set()                   # numbers of those shown in several sizes
         self.where = None                   # number -> y, once there is a layout
         self.scroll = self.fetched = 0
+        self.told = None
+        self.again = set()                  # strips that look different since something is pointed at
+        self.hovering = False
         self.turn = threading.Condition()   # guards these four
         self.out = queue.Queue()            # bytes for pagehost
         self.sheets = {}                    # url -> [event, text]
@@ -213,8 +216,28 @@ class Painter:
     def point(self, x, y, near):
         """Ask what is on top at a place of the page. near: [(target number, x, y)] to try if that is nothing. See self.under."""
         self.questions += 1
-        self.asking = self.questions, time.time()
+        self.asking, self.hovering = (self.questions, time.time()), True
         self.send(b"H", struct.pack("<Iff", self.questions, x, y) + b"".join(struct.pack("<Iff", *n) for n in near[:6]))
+
+    def covered(self, places):
+        """The numbers of those of [(target number, Rect)] that something else lies on. Waits for it, but not long."""
+        self.questions += 1
+        self.hidden = None
+        self.send(b"K", struct.pack("<I", self.questions) + b"".join(struct.pack("<Iffff", n, b.x, b.y, b.w, b.h) for n, b in places[:200]))
+        end = time.time() + 0.25
+        while self.alive and time.time() < end:
+            if self.hidden and self.hidden[1] == self.questions:
+                return self.hidden
+            time.sleep(0.002)
+        return None
+
+    hidden = None
+
+    def leave(self):
+        """The pointer is gone: nothing is pointed at."""
+        if self.hovering:
+            self.hovering = False
+            self.send(b"H", struct.pack("<Iff", 0, -1, -1))
 
     def slide(self, n, by):
         """Move layout.sides[n] sideways. Another layout tells what came of it."""
@@ -261,6 +284,13 @@ class Painter:
                 epoch, y, w, h, pixels = self.painted.get_nowait()
             except queue.Empty:
                 return fresh
+            if pixels is None:                  # from y to w looks different now
+                self.asked_bars.clear()
+                for n in range(max(0, y // STRIP), w // STRIP + 1):
+                    if self.asked.pop(n, None) == epoch and n in self.strips:
+                        self.again.add(n)
+                fresh = True
+                continue
             if epoch < self.ghost_epoch:        # painted before the zoom
                 continue
             n, fresh = y // STRIP, True
@@ -378,6 +408,9 @@ class Painter:
             else:
                 self.draw_scaled(self.ghost[0], top, *self.ghost[1:])
         first, last = scroll // STRIP, (scroll + self.body - 1) // STRIP
+        if first != self.told:      # so that it paints what is on the screen first
+            self.told = first
+            self.send(b"Y", struct.pack("<ii", first * STRIP, (last - first + 1) * STRIP))
         for n in list(range(first, last + 1)) + [last + 1, first - 1, last + 2]:
             if n < 0 or n * STRIP >= max(height, self.body):
                 continue
@@ -386,8 +419,9 @@ class Painter:
                 self.strips.move_to_end(n)
                 if first <= n <= last:
                     self.scr.picture(strip[0], 0, top + n * STRIP - scroll, self.scr.w, strip[1])
-            if (not strip or strip[2] != self.epoch) and self.asked.get(n) != self.epoch:
+            if (not strip or strip[2] != self.epoch or n in self.again) and self.asked.get(n) != self.epoch:
                 self.asked[n] = self.epoch
+                self.again.discard(n)
                 self.send(b"T", struct.pack("<iii", n * STRIP, self.scr.w, STRIP))
         if not self.ghost:
             self.draw_frames(top, scroll)
@@ -395,17 +429,22 @@ class Painter:
 
     # ------------------------------------------------------------ headers that stay
     @staticmethod
-    def stuck(bars, scroll):
-        """[(number, y on the screen, how far from its place on the page)] of the bars that do not scroll now."""
+    def stuck(bars, scroll, body):
+        """[(number, y on the screen, how far from its place on the page)] of the bars that do not scroll now.
+        And of all menus at the side: the page is painted without them."""
         out = []
-        for n, (box, top, end) in enumerate(bars):
-            y = min(max(box.y - scroll, top), end - box.h - scroll)
-            if y > box.y - scroll + 0.5 and y + box.h > 0:
+        for n, (box, top, end, foot, start, side) in enumerate(bars):
+            y = box.y - scroll
+            if foot >= 0:
+                y = max(min(y, body - foot - box.h), start - scroll)
+            else:
+                y = min(max(y, top), max(y, end - box.h - scroll))
+            if (side or abs(y - box.y + scroll) > 0.5) and -box.h < y < body:
                 out.append((n, int(round(y)), y + scroll - box.y))
         return out
 
     def draw_bars(self, top, scroll, bars):
-        for n, y, _ in self.stuck(bars, scroll):
+        for n, y, _ in sorted(self.stuck(bars, scroll, self.body), key=lambda s: -bars[s[0]][5]):    # headers over menus
             if self.asked_bars.get(n) != self.epoch:
                 self.asked_bars[n] = self.epoch
                 self.send(b"B", struct.pack("<I", n))
@@ -472,11 +511,14 @@ class Painter:
                     y, w, h = struct.unpack_from("<iii", body)
                     if 0 < w <= 4096 and 0 < h <= 4096 and len(body) == 12 + w * h * 4:
                         self.painted.put((self.epoch, y, w, h, body[12:]))
+                elif kind == b"e":
+                    serial, y, end = struct.unpack("<Iii", body)
+                    self.painted.put((self.epoch, max(y, 0), min(end, 400000), 0, None))
                 elif kind == b"m":
                     number, *sizes = struct.unpack_from("<Iffff", body)
                     self.measured = number, sizes + [[list(b) for b in struct.iter_unpack("<Iffff", body[20:])]]
                 elif kind == b"b":
-                    self.page_bars = [(Rect(*b[:4]), b[4], b[5]) for b in struct.iter_unpack("<ffffff", body)]
+                    self.page_bars = [(Rect(*b[:4]),) + b[4:] for b in struct.iter_unpack("<9f", body)]
                 elif kind == b"o":
                     self.page_sides = [(Rect(*s[:4]), s[4], s[5]) for s in struct.iter_unpack("<ffffff", body)]
                 elif kind == b"p":
@@ -499,6 +541,8 @@ class Painter:
                     self.movers = struct.unpack("<%dI" % (len(body) // 4), body) if self.motion else ()
                 elif kind == b"q":
                     self.under = struct.unpack("<IIi", body)
+                elif kind == b"k":
+                    self.hidden = struct.unpack("<%dI" % (len(body) // 4), body)
                 elif kind == b"h":
                     self.take_found(body)
         except (ValueError, struct.error, UnicodeError) as exc:
