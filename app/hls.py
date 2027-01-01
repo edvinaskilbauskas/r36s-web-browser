@@ -42,7 +42,8 @@ def variants(text, base):
         if line.startswith("#EXT-X-STREAM-INF:"):
             about = attributes(line)
         elif line and not line.startswith("#") and about is not None:
-            lines = number(about.get("RESOLUTION", "").lower().partition("x")[2])
+            wide, _, high = about.get("RESOLUTION", "").lower().partition("x")
+            lines = min(number(wide), number(high))         # upright films have them across
             out.append((lines, number(about.get("BANDWIDTH")), about.get("CODECS", "").lower(),
                         about.get("AUDIO"), urllib.parse.urljoin(base, line)))
             about = None

@@ -9,6 +9,7 @@ import threading
 
 INFO = "/proc/meminfo"
 TIGHT, LAST = 90 << 20, 40 << 20        # free memory at which to let go of pages that are not shown, and at which scripts have to end
+FILM = 200 << 20                        # free memory below which a film does not share the console with the helper that found it
 MOST = 256 << 20                        # for one picture while it is unpacked, however much there is
 LARGE = 16 << 20                        # pictures that need more than this are unpacked one at a time
 

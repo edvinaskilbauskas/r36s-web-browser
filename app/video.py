@@ -24,7 +24,11 @@ RATE = 44100                    # of the sound: 16 bit, stereo
 SECOND = RATE * 4               # its bytes
 AHEAD = 12                      # decoded pictures to keep ready
 FASTEST = 30.0                  # pictures a second
-STEP = 10                       # seconds that left and right jump
+STEP, LEAP = 10, 60             # seconds that left and right jump, and up and down
+NOTED = 20                      # seconds after which the place is noted: these consoles are often just switched off
+
+
+JUMPS = {"left": -STEP, "right": STEP, "down": -LEAP, "up": LEAP}
 
 
 def ffmpeg():
@@ -326,6 +330,11 @@ class Player:
                 self.waiting = False
                 return due
 
+    def note(self):
+        """Tell whoever wants to know how far it was watched."""
+        if self.film and getattr(self.film, "note", None):
+            self.film.note(self.place, self.length)
+
     # ------------------------------------------------------------ the screen
     def draw(self, jump):
         s = self.app.scr
@@ -336,32 +345,51 @@ class Player:
             s.spinner(s.w // 2 - 24, s.h // 2 - 24, 48, (250, 152, 32), time.time())
         if self.paused or jump is not None or time.time() < self.bar_until:
             at = self.place if jump is None else jump
+            name = self.film and self.film.title
+            if name:
+                s.fill(0, 0, s.w, 34, (22, 26, 36))
+                s.text(16, 7, self.app.fit(name, 16, s.w - 32, True), 16, (242, 244, 248), True)
             s.fill(0, s.h - 62, s.w, 62, (22, 26, 36))
             s.round(16, s.h - 50, s.w - 32, 6, 3, (50, 58, 76))
             if self.length:
                 s.round(16, s.h - 50, max(6, int((s.w - 32) * min(1, at / self.length))), 6, 3, (250, 152, 32))
             text = clock(at) + (" / " + clock(self.length) if self.length else "")
             s.text(16, s.h - 34, text, 16, (242, 244, 248), True)
-            self.app.hints(("A play" if self.paused else "A pause") + "   B back", s.w - 170, s.h - 32, 160)
+            keys = ["A play" if self.paused else "A pause"]
+            if self.length > 2 * LEAP:
+                keys.append("Y start")
+            if getattr(self.film, "before", False) or getattr(self.film, "after", False):
+                keys.append("L1/R1 other video")
+            self.app.hints("   ".join(keys + ["B back"]), s.w - 400, s.h - 32, 390)
         s.show()
 
     def run(self):
-        """Play until the end, or until B. Raises FetchError if that fails."""
+        """Play until the end, or until B. Raises FetchError if that fails.
+
+        Returns "end", "back", or "next" and "previous" if another film of the list is wanted."""
         if self.app.busy("Opening the video", self.look):
             self.speaker = sdl.open_audio(RATE)
         self.texture = sdl.CreateTexture(self.app.scr.ren, sdl.IYUV, 1, *self.size)
         jump, jump_at, self.bar_until = None, 0, time.time() + 3
         pointing, self.app.inp.pointing = self.app.inp.pointing, False
+        begins = getattr(self.film, "start", 0.0) if self.length else 0.0
+        begins, noted = begins if begins < self.length - 5 else 0.0, time.time()
         try:
-            self.begin(0)
+            self.begin(begins)
             while True:
                 for key in self.app.events(8):
                     if key == "b":
-                        return
+                        return "back"
+                    if key == "r1" and getattr(self.film, "after", False):
+                        return "next"
+                    if key == "l1" and getattr(self.film, "before", False):
+                        return "previous"
                     if key == "a":
                         self.paused = not self.paused
-                    elif key in ("left", "right") and self.length:
-                        jump = (self.place if jump is None else jump) + (STEP if key == "right" else -STEP)
+                    elif key == "y" and self.length:
+                        jump, jump_at = 0.0, time.time()
+                    elif key in JUMPS and self.length:
+                        jump = (self.place if jump is None else jump) + JUMPS[key]
                         jump, jump_at = max(0.0, min(jump, self.length - 1)), time.time() + 0.4
                     self.bar_until = time.time() + 3
                 if jump is not None and time.time() > jump_at:      # once, after the last press
@@ -378,9 +406,16 @@ class Player:
                         print("video: nothing came\n" + self.decoder.errors)
                         raise net.FetchError("ffmpeg cannot play this video")
                     if not self.speaker or not sdl.QueuedAudio(self.speaker):
-                        return
+                        if self.length:
+                            self.place = self.length
+                        return "end"
+                if time.time() - noted > NOTED and self.shown and not self.paused:
+                    noted = time.time()
+                    self.note()
                 self.draw(jump)
         finally:
+            if self.shown:
+                self.note()
             self.app.inp.pointing = pointing
             if self.decoder:
                 self.decoder.stop()

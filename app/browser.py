@@ -88,6 +88,7 @@ DEFAULTS = {
     "images": True,
     "motion": True,             # GIF pictures move
     "onward": True,             # music of a website goes on after the reader left it
+    "hints": True,              # YouTube suggests words while a search for it is typed
     "lively": True,             # the browser's own menus and pages glide
     "fonts": True,              # letters and icons that a website brings along
     "javascript": True,
@@ -173,6 +174,9 @@ class Browser:
         self.past = history.History(os.path.join(os.path.dirname(DATA_FILE), "history.json"))
         self.icons = icons.Icons(os.path.join(os.path.dirname(DATA_FILE), "icons"))
         self.tube = tube.Helper(os.path.join(os.path.dirname(DATA_FILE), "tube"))
+        self.films = tube.Shelf(os.path.join(os.path.dirname(DATA_FILE), "tube.json"))
+        self.films.on = self.data["history"]
+        self.tubed = {}             # address of a list of YouTube -> (when it came, what yt-dlp said)
         self.shots = icons.Shots(os.path.join(os.path.dirname(DATA_FILE), "shots"))
         self.icons.on = self.shots.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
@@ -203,6 +207,7 @@ class Browser:
         self.painter = None         # styling of the current page
         self.plain = True           # showing the simple layout
         self.queued = None          # newer content from the scripts, to style next
+        self.refocus = None         # the address of a link to choose once the page is drawn
         self.waiting = False        # a click is being handled by the page's scripts
         self.acted = 0              # when the user last did something
         self.auto = 0               # things scripts did on their own since then
@@ -642,7 +647,7 @@ class Browser:
         shifted, following = {0: 1, 1: 0, 2: 1, 3: 4, 4: 3}, {0: 2, 1: 2, 2: 3, 3: 0, 4: 0}
         ends, end, ended = self.past.endings(), 0, False        # ended: one was just typed, the next takes its place
         mode, row, col, at = 0, 1, 0, len(value)                # at: where the next letter goes
-        offers, asked, steered = [], None, False
+        offers, asked, steered = [], (None, 0), False
         self.opens()
 
         def put(text):
@@ -652,8 +657,9 @@ class Browser:
             value, at = value[:at] + text + value[at:], at + len(text)
         while True:
             typed = "" if whole else value
-            if suggest and asked != typed:
-                offers, asked = suggest(typed)[::-1], typed      # the best one next to the keys
+            news = getattr(suggest, "news", 0)          # some come later, but not under the finger of who is choosing one
+            if suggest and (asked[0] != typed or asked[1] != news and row >= 0):
+                offers, asked = suggest(typed)[::-1], (typed, news)      # the best one next to the keys
             row = max(row, -len(offers))        # the offers are rows -1 and up, nearest the keys first
             x, y, w, h = self.panel(title, 330 + (96 if suggest else 0), "X delete   Y space   L1 shift   R1 !? ąé   L2/R2 move   Start done")
             s = self.scr
@@ -1178,8 +1184,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 {"about:download": self.manage_download, "about:unpack": self.unpack_later, "about:unpacking": self.manage_unpacking}[what](int(n))
             return
         asked = tube.wants(url) if data is None else None
-        if asked and asked[0] == "film":
-            self.watch_tube(url, asked[1])
+        if asked and asked[0] in ("film", "follow", "later"):
+            if asked[0] == "film":
+                self.watch_tube(asked[1])
+            elif self.view and self.ours():         # not from a link on some website
+                self.keep_tube("channels" if asked[0] == "follow" else "later", asked[1])
             return
         self.note_place()                       # before the start page lists it
         visit = Visit(url, data, referer)
@@ -1191,7 +1200,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 visit.page = self.own_page(url)
                 break
             if asked:
-                visit.page = self.tube_page(url, *asked)
+                visit.page = self.tube_page(url)
                 if not visit.page:
                     return
                 break
@@ -1476,6 +1485,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.layout, self.plain = new, False
         if focus is not None:
             view.focus = self.find_target(focus)
+        elif self.refocus:
+            view.focus = next((n for n, (t, _) in enumerate(new.targets) if isinstance(t, Link) and t.url == self.refocus), None)
+        self.refocus = None
         if view.goal is not None:
             goal, view.goal = view.goal, None
             self.reach(goal)
@@ -1975,6 +1987,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             visit.page = None                       # asked for again
         elif visit.url.startswith("about:"):
             visit.page = self.own_page(visit.url)   # what it lists may have changed
+        elif visit.page and self.is_tube(visit.url) and self.tube_known(visit.url):
+            visit.page = self.make_tube(visit.url)  # how far its films were watched
         if visit.page is None:
             scroll = visit.scroll
             if any(p[0] == visit.kept and p[1] == visit.url for p in self.shelf.all()):
@@ -2923,8 +2937,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         """Those of these targets that no menu or popup lies on."""
         if not self.painter or self.plain or not self.layout.ready:
             return shown
-        if self.looked is not self.layout:
-            self.looked, self.under_others = self.layout, {}
+        if self.numbered is not self.layout:
+            self.numbered, self.under_others = self.layout, {}
         new = {self.number(n): n for n in shown if n not in self.under_others}
         new.pop(None, None)
         if new:
@@ -2933,7 +2947,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.under_others.update({n: k in hidden[2:] for k, n in new.items()})
         return [n for n in shown if not self.under_others.get(n)]
 
-    looked, under_others = None, {}
+    numbered, under_others = None, {}
 
     def aim(self):
         """Choose what the pointer is on. pagehost knows what lies on top there, and answers in a moment."""
@@ -3092,9 +3106,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         return [round(x, 1), round(y, 1)]
 
     # ------------------------------------------------------------ YouTube
+    @staticmethod
+    def is_tube(url):
+        return (tube.wants(url) or [""])[0] in ("home", "search", "list", "new")
+
     def ours(self):
         """Is the page on the screen one that we made?"""
-        return self.view.url.startswith("about:") or (tube.wants(self.view.url) or [""])[0] in ("home", "search", "list")
+        return self.view.url.startswith("about:") or self.is_tube(self.view.url)
 
     def tube_ready(self):
         """Is the helper there that knows YouTube? Asks before it gets it."""
@@ -3120,13 +3138,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.message("Could not get the YouTube helper", net.explain(exc))
         return False
 
-    def ask_tube(self, title, work):
+    def ask_tube(self, title, work, about=""):
         """work(cancelled) with the helper. If that fails and it is not new, once more with a new one. None if it did not work."""
         if not self.tube_ready():
             return None
         for again in (False, True):
             try:
-                return self.busy(title, work, lambda: (None, "This takes a moment"))
+                return self.busy(title, work, lambda: (None, about or "This takes a moment"))
             except net.Cancelled:
                 return None
             except Exception as exc:
@@ -3135,28 +3153,179 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     self.message("YouTube", net.explain(exc))
                     return None
 
-    def tube_page(self, url, kind, what):
-        films, found, title = tube.how_many(url), None, ""
+    def tube_known(self, url):
+        """What yt-dlp said about this address a short while ago, or None."""
+        came, found = self.tubed.get(url, (0, None))
+        return found if time.time() - came < tube.FRESH else None
+
+    def tube_page(self, url):
+        """Our page for an address of YouTube, or None if it did not work."""
+        (kind, what), films = tube.wants(url), tube.how_many(url)
+        found = self.tube_known(url)
+        if kind == "home":
+            self.tube.warm()                    # a question will follow
+        elif kind == "new" and not self.films.channels:
+            found = {}
+        elif not found:
+            if kind == "search":
+                found = self.ask_tube("Searching YouTube", lambda cancelled: self.tube.search(what, films, cancelled, tube.sort_of(url)))
+            elif kind == "new":
+                found = self.ask_tube("Asking for new videos", lambda cancelled: self.tube.news([c["id"] for c in self.films.channels], cancelled))
+            else:
+                found = self.ask_tube("Asking YouTube", lambda cancelled: self.tube.channel_or_list(what, films, cancelled))
+            if not found:
+                return None
+            self.tubed.pop(url, None)
+            self.tubed[url] = (time.time(), found)
+            for old in list(self.tubed)[:-12]:
+                del self.tubed[old]
         if kind == "search":
-            found = self.ask_tube("Searching YouTube", lambda cancelled: self.tube.search(what, films, cancelled))
             self.past.search(what)
-        elif kind == "list":
-            found = self.ask_tube("Asking YouTube", lambda cancelled: self.tube.ask(what, films, cancelled))
-            title = found and re.sub(r" - Videos$", "", str(found.get("title") or "YouTube"))
-        if kind != "home" and not found:
-            return None
+        return self.make_tube(url, found)
+
+    def make_tube(self, url, found=None):
         seen = []
         for v in self.past.visits if self.data["history"] else ():
             asked = tube.wants(v["url"])
             if asked and asked[0] == "film" and len(seen) < 10:
                 seen.append({"id": asked[1], "title": v["title"]})
-        return Page(url, tube.page(self.OWN_CSS, what if kind == "search" else "", found, url, films, title, seen))
+        return Page(url, tube.page(self.OWN_CSS, url, found or self.tube_known(url) or {}, self.films, seen))
 
-    def watch_tube(self, url, number):
-        film = self.ask_tube("Opening the film", lambda cancelled: self.tube.film(number, cancelled))
-        if film:
-            self.past.visit("https://www.youtube.com/watch?v=" + number, film.title)
-            self.watch(film.url, "https://www.youtube.com/", film)
+    def tube_entry(self, number):
+        """What is known about a film, a channel or a playlist from the lists that were shown."""
+        shelf = self.films
+        lists = [[found] + (found.get("entries") or []) for _, found in reversed(list(self.tubed.values()))] + [shelf.later, list(shelf.seen.values()), shelf.channels]
+        entry = next((e for some in lists for e in some if e.get("id") == number), None)
+        if entry or not tube.CHANNEL.match(number):
+            return entry
+        # Shown as a channel, its id may be its name. Or only its films were.
+        whole = next((some[0] for some in lists[:-3] if some[0].get("channel_id") == number), None)
+        by = next((e for some in lists for e in some if e.get("channel_id") == number and e.get("channel")), None)
+        found = whole or by
+        return found and {"id": number, "title": found.get("channel") or found.get("title"), "channel": found.get("channel"), "image": whole and whole.get("image")}
+
+    def keep_tube(self, what, number):
+        """Follow a channel or keep a film for later, or not any more."""
+        entry = self.tube_entry(number)
+        if not entry:
+            return
+        kept = self.films.toggle(what, entry)
+        if what == "channels":                  # what is new is another list now
+            self.tubed = {u: f for u, f in self.tubed.items() if tube.wants(u)[0] != "new"}
+        self.toast = (("You follow it now" if kept else "Not followed any more") if what == "channels" else "Kept for later" if kept else "Not kept any more", time.time() + 2)
+        self.show_tube()
+
+    def show_tube(self):
+        """Show the page again that is on the screen: something in it changed. The chosen link stays chosen."""
+        view = self.view
+        if not self.is_tube(view.url) or not (tube.wants(view.url)[0] == "home" or self.tube_known(view.url) or view.page):
+            return
+        found = self.tubed.get(view.url, (0, None))[1]
+        if found is None and tube.wants(view.url)[0] != "home":
+            return
+        link, place = self.chosen_link(), view.scroll
+        view.page = self.make_tube(view.url, found)
+        self.open_visit(view)
+        view.goal, self.refocus = place, link and link.url
+        if self.plain and link:
+            view.focus = self.find_target(link)
+
+    def tube_menu(self, link):
+        """What X offers for a film or a channel on our pages. False if it is neither."""
+        asked = tube.wants(link.url)
+        if not asked or not self.is_tube(self.view.url):
+            return False
+        shelf, options, note = self.films, [], ""
+        if asked[0] == "film":
+            number = asked[1]
+            entry = self.tube_entry(number) or {"id": number, "title": self.words_of(link)}
+            at, share = shelf.place(number)
+            title, by, note = entry["title"], str(entry.get("channel_id") or ""), str(entry.get("channel") or "")
+            options.append(("Play on from " + video.clock(at) if at else "Play", lambda: self.watch_tube(number)))
+            if at:
+                options.append(("From the beginning", lambda: self.watch_tube(number, anew=True)))
+            options.append(("Remove from what is for later" if shelf.has("later", number) else "Keep for later", lambda: self.keep_tube("later", number)))
+            if tube.CHANNEL.match(by):
+                options += [("More of this channel", lambda: self.go(tube.channel(by), referer=self.view.url)),
+                            ("Remove from my channels" if shelf.has("channels", by) else "Add to my channels", lambda: self.keep_tube("channels", by))]
+            options.append(("Find similar ones", lambda: self.go(tube.results(str(title)[:100]), referer=self.view.url)))
+            if number in shelf.seen:
+                options.append(("Delete from what I watched", lambda: self.forget_film(number)))
+        elif asked[0] == "list" and tube.CHANNEL.match((re.search(r"/channel/([^/]+)/videos$", asked[1]) or ["", ""])[1]):
+            number = asked[1].split("/")[-2]
+            entry = self.tube_entry(number)
+            if not entry:
+                return False
+            title = entry["title"]
+            options = [("Open", lambda: self.go(link.url, referer=self.view.url)),
+                       ("Remove from my channels" if shelf.has("channels", number) else "Add to my channels", lambda: self.keep_tube("channels", number))]
+        else:
+            return False
+        pick = self.menu(self.fit(str(title), 18, min(self.scr.w - 24, 600) - 60), [o[0] for o in options], note, signs=[self.sign(o[0]) for o in options])
+        if pick is not None:
+            options[pick][1]()
+        return True
+
+    def forget_film(self, number):
+        self.films.drop(number)
+        url = tube.address(number)
+        self.past.visits = [v for v in self.past.visits if v["url"] != url]
+        self.past.changed = True
+        self.past.save()
+        self.show_tube()
+
+    def watch_tube(self, number, anew=False):
+        """Play a film, and then others of the list it is in, if that is wanted."""
+        view, shelf = self.view, self.films
+        entries = (self.tubed.get(view.url, (0, None))[1] or {}).get("entries") or [] if view and self.is_tube(view.url) else []
+        row = [e for e in entries if tube.kind(e) == "film"]
+        follows = bool(view) and urllib.parse.urlsplit(view.url).path == "/playlist"
+        began = number
+        while number:
+            entry = self.tube_entry(number) or {}
+            film = self.ask_tube("Opening the video", lambda cancelled: self.tube.film(number, cancelled), str(entry.get("title") or ""))
+            if not film:
+                break
+            self.past.visit(tube.address(number), film.title)
+            film.start = 0.0 if anew else shelf.place(number)[0]
+            entry = {"id": number, "title": film.title, "channel": film.channel or entry.get("channel"), "channel_id": film.channel_id or entry.get("channel_id")}
+            film.note = lambda at, length, entry=entry: shelf.note(entry, at, length)
+            at = next((n for n, e in enumerate(row) if e["id"] == number), None)
+            after = row[at + 1] if at is not None and at + 1 < len(row) else None
+            film.before, film.after = at is not None and at > 0, after is not None
+            if memory.short(memory.FILM):
+                self.tube.rest()
+            how, anew = self.watch(film.url, "https://www.youtube.com/", film), False
+            if how == "end" and follows and after and self.up_next(after):
+                how = "next"
+            number = after["id"] if how == "next" and after else row[at - 1]["id"] if how == "previous" and film.before else None
+            if number:
+                began = number
+        if view and view is self.view and self.is_tube(view.url):
+            place = tube.address(began)
+            chosen = self.chosen_link()
+            if chosen and chosen.url != place:          # the list follows to the film that was watched last
+                view.focus = next((n for n, (t, _) in enumerate(self.layout.targets) if isinstance(t, Link) and t.url == place), view.focus)
+                if view.focus is not None and not self.on_screen(view.focus):
+                    self.scroll_to(self.layout.targets[view.focus][1][0].y - self.body // 3)
+            if tube.wants(view.url)[0] == "home":
+                self.show_tube()
+
+    def up_next(self, entry, wait=6):
+        """The next film of a playlist begins by itself. False if the reader does not want it."""
+        end = time.time() + wait
+        self.opens()
+        while time.time() < end:
+            x, y, w, _ = self.panel("Next video", 130, "A now   B back to the list")
+            self.scr.text(x, y, self.fit(str(entry["title"]), 17, w), 17, BAR_FG)
+            self.scr.round(x, y + 36, w, 8, 4, KEY)
+            self.scr.round(x, y + 36, max(8, w * min(1.0, 1 - (end - time.time()) / wait)), 8, 4, PANEL_HI)
+            for key in self.dialog()[0]:
+                if key in ("a", "l3", "r1"):
+                    return True
+                if key == "b":
+                    return False
+        return True
 
     def get_ffmpeg(self, why):
         if not video.ffmpeg():
@@ -3181,7 +3350,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             eng.sounds.refused()
 
     def watch(self, url, referer=None, film=None):
-        """Play a video, full screen. Gets ffmpeg first, if the console has none."""
+        """Play a video, full screen. Gets ffmpeg first, if the console has none. Returns how it ended, see Player.run, or None."""
         referer = referer or (self.view.url if self.view else "")
         if engine.private(url) and not engine.private(referer):
             self.message("Could not play the video", "A website may not reach into your home network.")
@@ -3189,7 +3358,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         try:
             self.hush()
             self.get_ffmpeg("Needed once, to play videos")
-            video.Player(self, url, referer, film).run()
+            return video.Player(self, url, referer, film).run()
         except net.Cancelled:
             pass
         except video.CannotInstall as exc:
@@ -3237,9 +3406,16 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                         return
         else:
             searching = f.kind == "search" or f.kind == "text" and f.name.lower() in ("q", "query", "search", "s")
-            home = self.view.url == "about:home"
-            text = self.keyboard(f.hint or "Type", f.value, f.kind == "password", self.suggest if home else
-                                 (lambda typed: self.past.suggest(typed, pages=False)) if searching else None)
+            home, hints = self.view.url == "about:home", None
+            own = lambda typed, limit=3: self.past.suggest(typed, pages=False, limit=limit)     # noqa: E731
+            if f.name == "search_query" and self.is_tube(self.view.url) and self.tube.ready():
+                self.tube.warm()
+                hints = tube.Hints(own) if self.data["hints"] else None
+            try:
+                text = self.keyboard(f.hint or "Type", f.value, f.kind == "password", self.suggest if home else hints or (own if searching else None))
+            finally:
+                if hints:
+                    hints.close()
             if text is None:
                 return
             if home:
@@ -3645,6 +3821,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
             self.main_menu()
             return
+        if self.tube_menu(link):
+            return
         url, marks, name = link.url, self.data["bookmarks"], self.words_of(link)
         at = next((n for n, b in enumerate(marks) if b[1] == url), None)
         pinned = any(p[1] == url for p in self.data["pinned"])
@@ -3758,6 +3936,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     switch("If Google refuses", "elsewhere", "ask", "use %s" % (d["engine"] if d["engine"] != "Google" else names[0])),
                     switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
                     switch("Music of a website", "onward", "ends with its page", "goes on afterwards"),
+                    switch("YouTube suggestions", "hints", "off", "while you type a search"),
                     ("Website logins", "kept on the card" if d["stay"] else "until you close the browser", None, self.login_settings),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
                     ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files),
@@ -3844,6 +4023,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         self.past.clear()
         self.tuner.forget()
+        self.films.forget()
         self.session.clear()
         for visits, view in self.others + [[self.history, self.view]]:
             for visit in visits + [view]:
@@ -3858,7 +4038,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         net.set_page_cookie(GOOGLE, "SOCS=; Domain=.google.com; Path=/; Max-Age=0")
         self.save_data()
         if pick == 1:
-            self.data["history"] = self.tuner.on = self.past.on = self.session.on = self.icons.on = self.shots.on = not self.data["history"]
+            self.data["history"] = self.films.on = self.tuner.on = self.past.on = self.session.on = self.icons.on = self.shots.on = not self.data["history"]
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
 
@@ -4967,6 +5147,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.note_open()
         self.logins.save()
         self.stop_engine()
+        self.tube.rest()
         self.change_music(None)
         self.goodbye()
         self.stop_painter()
@@ -5095,6 +5276,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if now - self.lightened > 60:
             self.lightened = now
             self.spare(True)
+            self.tube.rest()
             memory.give_back(LIBC)
             print("memory is short: %d MB, %d MB after letting go of other pages" % (left >> 20, (memory.available() or 0) >> 20))
             return

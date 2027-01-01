@@ -26,6 +26,8 @@
 /app/downloads.json.tmp
 /app/open.json
 /app/listen.json
+/app/tube.json
+/app/tube.json.tmp
 /app/listen.json.tmp
 /app/open.json.tmp
 /app/logins.json

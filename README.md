@@ -73,7 +73,8 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
   the website allows it goes to the next song
 - **Radio:** find stations from all over the world by name, country or kind of music, and keep your favorites
 - **Podcasts:** search for them or type the address of a feed. Each episode goes on where you stopped
-- **YouTube:** search, channels, playlists, films and live broadcasts, full screen with sound
+- **YouTube:** search with suggestions, channels, playlists, shorts and live broadcasts, full screen with sound. Follow channels without an
+  account, keep videos for later, and go on where you stopped
 - **MP4, WebM and HLS** videos and live streams on other websites
 
 **Made for a handheld**

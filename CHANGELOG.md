@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.39.0
+
+- YouTube is quicker: the helper that asks it stays ready for a few minutes instead of starting anew for every search and every video
+- YouTube suggests words while you type a search on its page, so a few letters are enough. What you type there goes to Google for it;
+  **Start > Settings > YouTube suggestions** turns it off
+- Follow channels, without an account: their newest videos are on one page. Channels have their shorts, live videos, playlists and a search of their own
+- Searches can be for videos, channels, playlists or what is live now, and lists say how old a video is
+- Videos go on where you stopped, and lists show how far you watched. The first page of YouTube has what you began, your channels, and what you kept for later
+- X on a video: keep it for later, follow its channel, or find similar ones
+- While a video plays: up and down jump a minute, L1 and R1 go to the other videos of the list, Y goes back to the start. In playlists the next one
+  begins by itself
+- Shorts are as sharp as other videos
+- Fixed: after using the D-pad, a page could change to the simple view with "Something went wrong"
+
 ## 0.38.0
 
 Many more websites look and work as they do in other browsers. Popular building blocks for websites and about 25 sites were compared with Chrome.
