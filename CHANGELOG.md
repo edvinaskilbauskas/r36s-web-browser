@@ -2,6 +2,21 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.38.0
+
+Many more websites look and work as they do in other browsers. Popular building blocks for websites and about 25 sites were compared with Chrome.
+
+- Fixed: pages that could not be scrolled past the first screen
+- Fixed: links that lost their address when a page's scripts copied them, and sites made of components (for example microsoft.com) that stayed empty or
+  showed only bare text
+- Fixed: sites with a menu that waits beside the screen were shown as a tiny page for computers
+- Fixed: missing icons on sites with Font Awesome 7 (for example PyPI), and icons that showed as words, such as "chevron_right"
+- Fixed: program code that was squeezed onto a single line on many older sites
+- Fixed: buttons that could not be seen because their colors are calculated, and words for screen readers that covered others
+- Boxes, charts, menus, tables and input fields have the right size, so dashboards no longer run off the right edge. Round corners, backgrounds and
+  drop-down lists are drawn as in other browsers
+- Scripts get real sizes and colors, and events, lists, forms and templates behave as they do elsewhere: 672 things were compared one by one
+
 ## 0.37.0
 
 - Music goes on when you leave its website: open other pages, and the next songs follow by themselves. A note in the bar at the top shows what

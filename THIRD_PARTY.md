@@ -6,7 +6,7 @@ these projects, under their own terms:
 | Project | Used for | License |
 | --- | --- | --- |
 | [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | JavaScript engine | MIT |
-| [linkedom](https://github.com/WebReflection/linkedom) and its dependencies | DOM for page scripts | ISC and others |
+| [linkedom](https://github.com/WebReflection/linkedom), with a [patch](native/jshost/linkedom.patch) and its dependencies | DOM for page scripts | ISC and others |
 | [core-js](https://github.com/zloirock/core-js) | newer JavaScript features | MIT |
 | [litehtml](https://github.com/litehtml/litehtml), with a [patch](native/pagehost/litehtml.patch) | CSS and layout | BSD 3-Clause |
 | [Gumbo](https://github.com/google/gumbo-parser), as part of litehtml | HTML parser | Apache 2.0 |
