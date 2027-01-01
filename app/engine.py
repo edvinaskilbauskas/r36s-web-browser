@@ -100,7 +100,8 @@ IN_PAGE = re.compile(r"""<(?:script\b[^>]*?\bsrc|link\b(?=[^>]*\bmodulepreload)[
 
 
 class Engine:
-    embedded = None             # see frames.py
+    embedded = family = None    # see frames.py and live.py
+    home, place, inner = True, "", False
 
     def __init__(self, url, html, size=(640, 422), ads=False, dark=False, family=None, frame=None, worker=None, place=None):
         self.url, self.origin, self.ads = url, origin(url), ads

@@ -315,7 +315,7 @@ def main():
         return spin(lambda: app.collect_aim() or seen(), seconds)
     grey, white, red, blue, green = (238, 238, 238), (255, 255, 255), (192, 0, 0), (0, 0, 192), (0, 192, 0)
     app.go(here + "/hover")
-    spin(lambda: still() and app.layout.targets and app.layout.targets[0][0].jsid)
+    spin(lambda: still() and not app.queued and app.layout.targets and app.layout.targets[0][0].jsid and pixel(150, 30) == grey)     # what the scripts wrote is drawn
     was = app.layout
     check("a link changes its color under the pointer", pixel(150, 30) == grey and aim(100, 10, lambda: pixel(150, 30)[0] > 180 > 90 > pixel(150, 30)[1]), pixel(150, 30))
     check("without another layout", app.layout is was)
