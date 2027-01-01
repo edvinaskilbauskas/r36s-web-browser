@@ -313,7 +313,7 @@ export function addExtras(G, window, document, { later, absolute }) {
   method(document, 'caretPositionFromPoint', () => null); method(document, 'hasFocus', () => true); method(document, 'execCommand', () => false); method(document, 'queryCommandSupported', () => false);
 
   // ---- dialogs and forms: also where feature checks look for them
-  const names = { HTMLDialogElement: { show() { this.setAttribute('open', ''); }, showModal() { this.setAttribute('open', ''); }, close() { this.removeAttribute('open'); }, requestClose() { this.close(); } }, HTMLFormElement: { requestSubmit() {}, reset() {}, submit() {}, checkValidity: () => true, reportValidity: () => true }, HTMLMediaElement: { play: () => Promise.resolve(), pause() {}, load() {}, canPlayType: () => '' }, HTMLSlotElement: { assignedNodes: () => [], assignedElements: () => [], assign() {} } };
+  const names = { HTMLDialogElement: { show() { this.setAttribute('open', ''); }, showModal() { this.setAttribute('open', ''); }, close() { this.removeAttribute('open'); }, requestClose() { this.close(); } }, HTMLFormElement: { requestSubmit() {}, reset() {}, submit() {}, checkValidity: () => true, reportValidity: () => true }, HTMLMediaElement: { play: () => Promise.resolve(), pause() {}, load() {}, canPlayType: () => '' }, HTMLSlotElement: { assign() {} } };
   for (const n in names) if (G[n] && G[n].prototype) for (const k in names[n]) method(G[n].prototype, k, names[n][k]);
 
   const nav = G.navigator;

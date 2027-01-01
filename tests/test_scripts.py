@@ -529,6 +529,31 @@ def main():
     one.wait(lambda: " end" in one.text(), 15)
     one.eng.stop()
     check("templates copied with their content, names of lists, aria properties", "wrong:  end" in one.text() or "wrong: end" in one.text(), one.text())
+    # What frameworks for components count on. Each of these once left popular sites without words, links or looks.
+    one = Tab(here + "/", """<div id=d></div><x-card id=card><h1 slot=title>Title</h1> body <b>x</b></x-card><select id=s><option>a<option selected>b</select><p id=p></p><script>(async () => {
+        const r = {}, log = [], d = document.getElementById('d'), tick = () => new Promise(ok => setTimeout(ok, 30));
+        d.innerHTML = '<a href="/to/x?a=1&amp;b=2">go</a><?lit$1$><i class="one two">i</i>';
+        const c = d.cloneNode(true); r.link = c.querySelector('a').getAttribute('href') === '/to/x?a=1&b=2';
+        r.comment = d.childNodes[1].nodeType === 8 && d.childNodes[1].data === '?lit$1$';
+        r.open = d.querySelectorAll('[class^="one"').length === 1;
+        const live = d.getElementsByTagName('i'); d.append(document.createElement('i')); r.live = live.length === 2; d.lastChild.remove(); r.lively = live.length === 1;
+        const t = document.createElement('table'); t.innerHTML = '<tr><td>1<td>2'; r.table = t.rows.length === 1 && t.rows[0].cells.length === 2 && t.rows[0].cells[1].cellIndex === 1;
+        r.select = s.value === 'b' && s.selectedIndex === 1;
+        for (const [who, name] of [[d, 'outer'], [d.querySelector('i'), 'inner']]) for (const c of [false, true]) who.addEventListener('ping', () => log.push(name + (c ? 1 : 0)), c);
+        d.querySelector('i').dispatchEvent(new Event('ping', { bubbles: true })); r.order = log.join() === 'outer1,inner1,inner0,outer0';
+        const sheet = new CSSStyleSheet(); sheet.replaceSync('b{color:red}'); document.adoptedStyleSheets = [sheet]; r.sheets = document.adoptedStyleSheets.length === 1;
+        const told = [];
+        customElements.define('x-card', class extends HTMLElement {
+          constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<div hidden><slot name=title></slot></div><slot></slot><slot name=more><u>none</u></slot>'; }
+          connectedCallback() { this.shadowRoot.addEventListener('slotchange', e => { told.push(e.target.name); if (e.target.name === 'title') e.target.parentNode.hidden = !e.target.assignedElements().length; }); } });
+        await tick(); r.slots = told.join() === 'title,'; const slots = card.shadowRoot.querySelectorAll('slot');
+        r.given = slots[0].assignedNodes()[0].localName === 'h1' && slots[1].assignedElements().length === 1 && card.querySelector('h1').assignedSlot === slots[0];
+        r.instead = slots[2].assignedNodes().length === 0 && slots[2].assignedNodes({ flatten: true })[0].localName === 'u';
+        const more = document.createElement('em'); more.slot = 'more'; card.append(more); await tick(); r.later = told[2] === 'more' && slots[2].assignedElements()[0] === more;
+        p.textContent = 'wrong: ' + Object.keys(r).filter(k => r[k] !== true).join() + ' end'; })().catch(e => { p.textContent = 'broken ' + e + ' end'; })</script>""")
+    one.wait(lambda: " end" in one.text(), 15)
+    one.eng.stop()
+    check("what components and frameworks count on", ("wrong:  end" in one.text() or "wrong: end" in one.text()) and "Title" in one.text(), one.text())
     # A change is told by what is written again; what stayed is kept from the last time.
     one = Tab(here + "/", """<div id=box>""" + "<p class=c>some words</p>" * 30 + """<b id=a style="color:red">x</b></div><p id=p></p><script>(async () => {
         const tick = ms => new Promise(ok => setTimeout(ok, ms)), r = {}, s = a.style; await tick(FIRST);

@@ -208,10 +208,26 @@ function search(root, groups, found) {
 export function speedUpDom(window, document, hostScan) {
   scan = hostScan;
   /** What this does not know is for linkedom; what that does not know either is an error that scripts can tell by its name. */
+  const closed = s => {
+    const open = [];
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i], last = open[open.length - 1];
+      if (c === '\\') i++;
+      else if (last === '"' || last === "'") { if (c === last) open.pop(); }
+      else if (c === '"' || c === "'") open.push(c);
+      else if (c === '[') open.push(']'); else if (c === '(') open.push(')');
+      else if (c === last) open.pop();
+    }
+    return s + open.reverse().join('');
+  };
   const strict = (find, node, selector) => {
     const bad = () => new window.DOMException(`'${selector}' is not a valid selector.`, 'SyntaxError');
     if (!String(selector).trim()) throw bad();
-    try { return find.call(node, selector); } catch { throw bad(); }
+    try { return find.call(node, selector); } catch {
+      const whole = closed(String(selector));         // what is left open at the end counts as closed: [class^="a"
+      if (whole === selector) throw bad();
+      try { return find.call(node, whole); } catch { throw bad(); }
+    }
   };
   // What was found stays found until something changes. Our linkedom tells about each change, at once: see linkedom.patch.
   let changes = 0, foundAt = -1, moves = 0, renames = 0;         // all, elements that came or went, classes

@@ -247,6 +247,8 @@ MODERN = {
 
 SPRITE = """<svg xmlns="http://www.w3.org/2000/svg"><symbol id="box" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol></svg>"""
 FILES["/sprite.svg"] = ("image/svg+xml", SPRITE.encode())
+FILES["/parts.svg"] = ("image/svg+xml", b"""<svg xmlns="http://www.w3.org/2000/svg"><symbol id="box" viewBox="0 0 10 10"><rect width="10" height="10" fill="green"/></symbol>
+<symbol id="whole" viewBox="0 0 10 10"><use href="#box" width="10" height="10"/></symbol></svg>""")
 FILES["/deep/v.css"] = ("text/css", b":root{--pic:url(dot.png)}")
 FILES["/deep/dot.png"] = ("image/png", png(8, 8, (0, 128, 0)))
 # Each page is green at (20, 20) of a white page without margins, and red where something is not in its place.
@@ -270,6 +272,20 @@ GREEN = {
     "z-index calc": "<style>div{position:absolute;width:40px;height:40px}</style><div style='z-index:calc(1 + 2);background:green'></div><div style='z-index:2;background:red'></div>",
     "order calc": "<div style='display:flex'><b style='width:40px;height:40px;background:red'></b><b style='order:calc(-1 * 1);width:40px;height:40px;background:green'></b></div>",
     "main is a block": "<main style='height:40px;background:green'></main>",
+    "only sideways is cut off": "<div style='height:10px;overflow-x:hidden'><div style='height:40px;background:green'></div></div>",
+    "sums in a color": "<div style='height:40px;background:hsl(calc(100 + 20) 100% calc(20% + 5%))'></div>",
+    "sums in rgb": "<div style='height:40px;background:rgb(0 calc(64 * 2) 0)'></div>",
+    "background from the right": "<div style='width:80px;height:40px;background:linear-gradient(green,green) right 30px top 0/40px 40px no-repeat'></div>",
+    "round corner of the parent": "<body style='background:green'><div style='border-top-left-radius:100px'><div style='width:100px;height:100px;background:red;border-radius:inherit'></div></div>",
+    "round corner at the start": "<body style='background:green'><div style='width:100px;height:100px;background:red;border-start-start-radius:100px'></div>",
+    "field with its edges": "<div style='display:flex'><input style='box-sizing:border-box;width:15px;height:40px;margin:0;padding:0 5px;border:0;flex:none;background:red'>"
+                            "<b style='width:40px;height:40px;background:green'></b></div>",
+    "lines of code that may break": "<pre style='margin:0;font:10px/15px monospace;word-break:break-all'>a\n<b style='background:green'>a&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;a</b></pre>",
+    "float in a menu": "<ul style='display:flex;margin:0;padding:0;list-style:none'><li style='background:green'><b style='float:left;width:40px;height:40px'></b></li></ul>",
+    "menu beside the screen": "<style>#x{height:40px;background:green}@media(min-width:700px){#x{background:red}}</style><div style='position:fixed;right:0;top:0;width:300px;"
+                              "height:100%;transform:translate(100%)'>menu</div><div id=x></div>",
+    "clip to nothing": "<body style='background:green'><b style='position:absolute;width:40px;height:40px;clip:rect(0 0 0 0);background:red'></b>",
+    "svg use within a file": "<svg width=40 height=40><use href='parts.svg#whole' /></svg>",
 }
 
 
@@ -378,6 +394,8 @@ def fonts(here):
     for kind in ("ttf", "woff", "woff2"):
         got = width(css % (kind, ""))
         check("a site's font: " + kind, close([got], [wide], 1), got)
+    got = width("@font-face{font-family:My\\ 7 Font;src:url(m.ttf)}body{font:20px 'My 7 Font',sans-serif}")
+    check("a name as minified files write it", close([got], [wide], 1), got)
     del FETCHED[:]
     styled.FONTS.items.clear()
     got = width("@font-face{font-family:F;src:url(none1);unicode-range:U+0400-04FF,U+1C8?}@font-face{font-family:F;src:url(m.woff2);unicode-range:U+0-FF, U+131}"

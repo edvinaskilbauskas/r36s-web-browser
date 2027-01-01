@@ -365,7 +365,10 @@ private:
         const std::string id = href.substr(hash + 1), file = href.substr(0, hash);
         if(file.empty())
             for(auto& t : trees) if(const Node* n = by_id(*t, id)) return n;
-        const std::string* text = ask.file ? ask.file(file, id) : nullptr;
+        const std::string* text = nullptr;
+        if(file.empty())        // named inside another file: a part of that same file
+            for(auto* t : read_already) if(t->find("id=\"" + id + "\"") != std::string::npos || t->find("id='" + id + "'") != std::string::npos) { text = t; break; }
+        if(!text && ask.file) text = ask.file(file, id);
         if(!text) { lacks = lacks || !file.empty(); return nullptr; }
         // Files with hundreds of icons: only the one that is needed is read.
         size_t at = std::string::npos;

@@ -227,7 +227,7 @@ struct Face
         if(!a || FT_Load_Glyph(ft, a, FT_LOAD_NO_SCALE)) return;
         FT_BBox seen{};
         if(ft->glyph->outline.n_points) FT_Outline_Get_CBox(&ft->glyph->outline, &seen);
-        if(seen.xMax > seen.xMin && seen.yMax > seen.yMin) return;         // its letters can be seen
+        if(seen.xMax > seen.xMin && seen.yMax > seen.yMin && glyph('A')) return;       // a font to read: its letters can be seen, big ones too
         FT_ULong size = 0;
         if(FT_Load_Sfnt_Table(ft, FT_MAKE_TAG('G', 'S', 'U', 'B'), 0, nullptr, &size) || size < 10 || size > 4u << 20) return;
         std::vector<uint8_t> t(size);
@@ -956,7 +956,7 @@ class Container : public lh::document_container
             i = e + 1;
             const size_t n0 = n.find_first_not_of(" \"'"), n1 = n.find_last_not_of(" \"'");
             n = n0 == std::string::npos ? std::string() : n.substr(n0, n1 - n0 + 1);
-            if(n.find("material icons") == 0 || n.find("material symbols") == 0) f->words = true;
+            if(n.find(" icons") != std::string::npos || n.find(" symbols") != std::string::npos) f->words = true;     // Material Icons, Google Symbols
             const bool ours = !lh::font_files.empty() && choose(*f, n);
             auto has = [&n](const char* w) { return n.find(w) != std::string::npos; };
             if(has("mono") || has("courier") || has("consol") || has("menlo") || has("terminal")) f->base = MONO + f->bold;

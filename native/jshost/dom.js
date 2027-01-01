@@ -19,6 +19,7 @@ import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
 import { addEvents } from './events.js';
 import { addFiner } from './finer.js';
+import { addSlots, shownAt } from './slots.js';
 import { EVENTS, addMedia } from './media.js';
 import { addNewer, knownProperty, nameThings } from './newer.js';
 import { addFrames } from './frames.js';
@@ -502,7 +503,7 @@ host.source = url => {
 };
 
 // ------------------------------------------------------------------ DOM additions
-let nextId = 0, newer, finer;
+let nextId = 0, newer, finer, slots;
 const ids = new WeakMap(), byId = new Map();
 const clickable = new WeakSet();
 function idOf(node) {
@@ -916,6 +917,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   // Elements that listen for clicks can be focused with the d-pad.
   method(ET, 'addEventListener', function (type, f, o) {
     if (f && type === 'click' && this.nodeType === 1 && !/^(html|body|main)$/.test(this.localName) && !clickable.has(this)) { clickable.add(this); touch(this); dirty = true; }
+    if (type === 'slotchange') slots?.used();
     events.add(this || G, type, f, o);
   });
   method(ET, 'removeEventListener', function (type, f, o) { events.remove(this || G, type, f, o); });
@@ -1180,7 +1182,7 @@ function serialize() {
     if (name === 'details' && !node.hasAttribute('open')) { const sum = node.querySelector('summary'); if (sum) walk(sum, depth + 1); }
     else if (shadow) eachChild(shadow, inside);
     else if (name === 'slot' && node.getRootNode && node.getRootNode().host) {
-      const want = node.getAttribute('name'), kids = [...node.getRootNode().host.childNodes].filter(c => (c.getAttribute ? c.getAttribute('slot') : null) == want);
+      const kids = shownAt(node);
       for (const c of kids.length ? kids : node.childNodes) walk(c, depth + 1);
     } else eachChild(node, inside);
     out.push(`</${name}>`);
@@ -1338,6 +1340,7 @@ function install(o) {
   newer = addNewer(G, window, document, { later: G_setTimeout, fire, sha256, changed: () => { dirty = true; } });
   embeds = addFrames(G, document, { send, askSync, wanted: o.live ? new RegExp(o.live) : null, frame: o.frame || null, absolute, fire, dispatch: e => listeners.dispatch(e.type, e), later: G_setTimeout, guard, place, touch, log,
     origin: docURL.origin, message: messageEvent, local, processes: !!o.live, worker: !!o.worker });
+  slots = addSlots(document, { rootOf, fire });
   finer = addFiner(G, window, document, { fire, shownAs, rootOf, later: G_setTimeout, guard, focus: { get: () => active && active.isConnected ? active : null, set: e => { active = e; } } });
   nameThings(G, window, document);
 }
@@ -1396,6 +1399,7 @@ function begin(o) {
       if (sound && sound.localName === 'audio') media.look(sound); else if (n.querySelectorAll) for (const a of n.querySelectorAll('audio')) media.look(a);
       if (n.localName === 'link' && loaded_link(n)) G_setTimeout(() => fire(n, 'load', { bubbles: false }), 0);
     }
+    slots?.look(records);
   });
   const E = window.Element.prototype, attach = E.attachShadow;
   E.attachShadow = function (init) {        // a component may start over with what the HTML gave it
