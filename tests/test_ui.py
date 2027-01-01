@@ -279,20 +279,53 @@ def settings(app, base, play, check):
     app.scr.show = lambda: shown.append(dict(app.data)) or real()
     app.open_visit = lambda view: opened.append(view) or visit(view)
     was = dict(app.data)
-    done = press("down", "right", "down", "a", "down", "down", "down", "left", "left", "right", "up", "b")
+    done = press("down", "left", "down", "down", "down", "a", "r1", "right", "l1", "b")
     app.scr.show, app.open_visit = real, visit
-    check("settings stay open until B", done and len(shown) == 12, len(shown))
+    check("settings stay open until B", done and len(shown) == 10, len(shown))
     check("left, right and A change a setting", app.data["pointer"] != was["pointer"] and app.data["images"] != was["images"]
           and app.data["styled"] != was["styled"], app.data)
     check("which is saved", app.load_data() == app.data)
     check("the page opens again once, at the end", len(opened) == 1, len(opened))
-    press("down", "a", "down", "a", "down", "down", "down", "a", "start")
+    press("down", "a", "down", "down", "down", "a", "r1", "a", "l1", "start")
     check("and back", app.data == was, app.data)
     play()
     press("right", "right", "left", "b")
     check("zoom is one of them", app.data["zoom"] == 13 and app.zoom_at, app.data["zoom"])
     app.set_zoom(was["zoom"])
     play()
+
+
+def menu_board(app, check):
+    """The main menu: moving over its rows, and that all of it is on the screen, whatever its size."""
+    def press(*keys, of=None):
+        left, real = list(keys), app.events
+        app.events = lambda wait=0: [left.pop(0)]
+        try:
+            return app.board("Title", of or rows)
+        finally:
+            app.events = real
+
+    def row(kind, *names):
+        return kind, [browser.Cell(n, n + " in full", "house", None, (43, 111, 196) if kind == "tiles" else None, "3" if n == "a1" else "") for n in names]
+    name = lambda cell: cell and cell.name
+    rows = [row("line", "song"), row("strip", *["p%d" % n for n in range(9)])] + [row("tiles", *[r + str(n) for n in range(4)]) for r in "abc"] + [row("small", *["s%d" % n for n in range(4)])]
+    check("menu: starts at the first tile", name(press("a")) == "a0")
+    check("menu: goes around in a row", name(press("left", "a")) == "a3" and name(press("left", "right", "a")) == "a0")
+    check("menu: down stays in its column", name(press("right", "right", "down", "down", "down", "a")) == "s2")
+    check("menu: up to what is above it, and around", name(press("right", "right", "right", "up", "a")) == "p7" and name(press("up", "up", "up", "a")) == "s0")
+    check("menu: B and Start close it", press("b") is None and press("down", "start") is None)
+    drawn, real, was = [], app.draw_cell, (app.scr.w, app.scr.h)
+    app.draw_cell = lambda cell, kind, x, y, w, h, chosen: drawn.append((x, y, w, h)) or real(cell, kind, x, y, w, h, chosen)
+    app.data["lively"], lively = False, app.data["lively"]
+    for size in ((640, 480), (480, 320), (720, 720), (854, 480), (1280, 720)):
+        app.scr.w, app.scr.h = size
+        for some in (rows, rows[2:]):
+            del drawn[:]
+            press("b", of=some)
+            check("menu: all of it is on a screen of %d x %d" % size, all(x >= 0 and y >= 24 and x + w <= size[0] and y + h <= size[1] - 20 and h >= 30 for x, y, w, h in drawn)
+                  and all(a[1] + a[3] <= b[1] or a[1] == b[1] and a[0] + a[2] <= b[0] for a, b in zip(drawn, drawn[1:])), drawn)
+    app.scr.w, app.scr.h = was
+    app.draw_cell, app.data["lively"] = real, lively
 
 
 def recent(app, base, play, check, script):
@@ -813,7 +846,7 @@ def main(styled):
     play(*["down"] * 60)
     end = app.view.focus is not None and app.layout.targets[app.view.focus][0]
     check("d-pad reaches the last link", getattr(end, "url", "").endswith("/end"), end)
-    play("start", "down", "down", "down", "a")
+    play("start", "up", "right", "a")       # above the tiles: what can be done with the page
     check("bookmark saved", any(b[1] == base for b in app.load_data()["bookmarks"]))
     app.toggle_pin()
     check("pinned, and large on the start page", app.load_data()["pinned"][0][1] == base and 'big pin" href="%s"' % base in app.home_html())
@@ -867,6 +900,7 @@ def main(styled):
     check("back restarts the page", app.view.page.title == "App" and app.engine is not None)
     pointer(app, base, play, check, stick, styled)
     settings(app, base, play, check)
+    menu_board(app, check)
     background(app, base, play, check, script)
     os.remove(ROMS + "/gb/once.gb")
     placing(app, base, play, check, script)

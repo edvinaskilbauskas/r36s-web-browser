@@ -88,6 +88,12 @@ def main():
         want = app.answers.pop(0) if app.answers else None
         return next((i for i, o in enumerate(options) if want and o.startswith(want)), None)
     app.menu = menu
+
+    def board(title, rows):
+        cells = [cell for _, row in rows for cell in row]
+        pick = menu(title, [cell.words for cell in cells])
+        return None if pick is None else cells[pick]
+    app.board = board
     app.go("about:home")
     settle(app)
 

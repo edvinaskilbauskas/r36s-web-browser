@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.41.0
+
+- New main menu: **Start** fills the screen with everything at once, without scrolling. On top is what can be done with the page you are on, for example
+  bookmark it, find words or read it later; below are tiles for all other places, and a line says what the chosen one does. Start closes it again
+- The settings are in four groups: Look, General, Search and Privacy. L1 and R1 switch between them
+
 ## 0.40.0
 
 - New: **Apps and ports**, on the start page and in the menu. 21 free programs for the console's Ports menu: readers for books and for Wikipedia

@@ -160,6 +160,12 @@ class Visit:
         self.private = False        # opened before the history was deleted: not to be written down
 
 
+class Cell:
+    """One choice of the main menu. words: what it does, in full. tint: the color behind its sign. count: a number in its corner."""
+    def __init__(self, name, words, sign, act, tint=None, count="", on=False):
+        self.name, self.words, self.sign, self.act, self.tint, self.count, self.on = name, words, sign, act, tint, count, on
+
+
 class Browser:
     def __init__(self, windowed):
         self.scr = sdl.Screen("EddieKBrowser", os.path.join(APP_DIR, "fonts"), windowed)
@@ -380,6 +386,18 @@ class Browser:
         return self.mark
 
     def panel(self, title, height, hint):
+        here = self.backdrop(165)
+        s = self.scr
+        w, h = min(s.w - 24, 600), min(height, s.h - 16)
+        x, y = (s.w - w) // 2, (s.h - h) // 2 + int((1 - here) * (8 if self.deep else 22))
+        s.round(x - 1, y - 1, w + 2, h + 2, 17, (66, 76, 98))
+        s.round(x, y, w, h, 16, PANEL)
+        s.text(x + 18, y + 12, self.fit(title, 19, w - 36, True), 19, BAR_FG, True)
+        self.hints(hint, x + 16, y + h - 27, w - 32)
+        return x + 18, y + 46, w - 36, h - 78
+
+    def backdrop(self, dark):
+        """The page behind a dialog, darkened. Returns how far the dialog has come in, 0 to 1."""
         self.inp.pointing = False               # in here the stick steps through the choices
         s = self.scr
         now = time.time()
@@ -391,14 +409,8 @@ class Browser:
         s.kept("behind", self.behind[0], (0, 0, s.w, s.h), self.draw_behind)
         here = ease((time.time() - self.opened) / 0.16) if self.data["lively"] else 1.0
         self.unsettled, self.paneled = self.unsettled or here < 1, time.time()
-        s.fill(0, 0, s.w, s.h, (8, 10, 16), 165 if self.deep else int(165 * here))
-        w, h = min(s.w - 24, 600), min(height, s.h - 16)
-        x, y = (s.w - w) // 2, (s.h - h) // 2 + int((1 - here) * (8 if self.deep else 22))
-        s.round(x - 1, y - 1, w + 2, h + 2, 17, (66, 76, 98))
-        s.round(x, y, w, h, 16, PANEL)
-        s.text(x + 18, y + 12, self.fit(title, 19, w - 36, True), 19, BAR_FG, True)
-        self.hints(hint, x + 16, y + h - 27, w - 32)
-        return x + 18, y + 46, w - 36, h - 78
+        s.fill(0, 0, s.w, s.h, (8, 10, 16), dark if self.deep else int(dark * here))
+        return here
 
     behind = [0, 0, False, 0]   # the page under a dialog: how often drawn, for which dialog, does it move, when
 
@@ -524,16 +536,123 @@ class Browser:
                 elif key == "b":
                     return None
 
-    def switches(self, title, rows):
+    def board(self, title, rows):
+        """A menu over the whole screen. Returns the cell chosen, or None.
+
+        rows: (kind, cells), where kind is "line", "strip", "tiles" or "small".
+        """
+        s = self.scr
+        compact = s.h < 400
+        gap, head, foot, side = (6, 30, 24, 10) if compact else (9, 42, 34, 18)
+        tall = {"line": 30 if compact else 36, "strip": 42 if compact else 60, "small": 30 if compact else 38}
+        count = sum(kind == "tiles" for kind, _ in rows)
+        rest = s.h - head - foot - gap * (len(rows) - 1) - sum(tall.get(kind, 0) for kind, _ in rows)
+        tall["tiles"] = max(36, min(104, rest // max(1, count)))
+        top = head + max(0, (rest - count * tall["tiles"]) // 2)
+        boxes = []                              # [[(x, y, w, h)]] as rows
+        for kind, cells in rows:
+            wide = (s.w - 2 * side + gap) / float(len(cells))
+            boxes.append([(int(side + n * wide), top, int((n + 1) * wide) - int(n * wide) - gap, tall[kind]) for n in range(len(cells))])
+            top += tall[kind] + gap
+        row, at = next((n for n, r in enumerate(rows) if r[0] == "tiles"), 0), 0
+        ring, when, steered, middle = None, 0, False, None
+        self.opens()
+        while True:
+            here = self.backdrop(232)
+            rise = int((1 - here) * 16)
+            s.text(side, (head - 24) // 2, self.fit(title, 17, s.w - 2 * side - 70, True), 17, BAR_FG, True)
+            clock = time.strftime("%H:%M")
+            s.text(s.w - side - s.measure(clock, 16)[0], (head - 22) // 2, clock, 16, BAR_DIM)
+            goal, now = boxes[row][at], time.time()
+            if ring is None or not self.data["lively"]:
+                ring = list(goal)
+            elif ring != list(goal):
+                share = 1 - 0.5 ** (min(0.1, now - when) / 0.025)
+                ring = [g if abs(g - r) < 0.8 else r + (g - r) * share for r, g in zip(ring, goal)]
+                self.unsettled = True
+            when = now
+            s.round(ring[0] - 2, ring[1] - 2 + rise, ring[2] + 4, ring[3] + 4, 14, PANEL_HI)
+            for n, (kind, cells) in enumerate(rows):
+                for m, cell in enumerate(cells):
+                    x, y, w, h = boxes[n][m]
+                    self.draw_cell(cell, kind, x, y + rise, w, h, (n, m) == (row, at))
+            cell, y = rows[row][1][at], s.h - foot + (foot - 18) // 2 - 2
+            self.hints("A choose   B back", side, y, 180)
+            words = self.fit(cell.words, 14, s.w - 190 - side)
+            s.text(s.w - side - s.measure(words, 14)[0], y, words, 14, BAR_FG)
+            spots = [box + ((n, m),) for n, line in enumerate(boxes) for m, box in enumerate(line)]
+            keys, moved = self.dialog()
+            if moved:
+                steered, middle = True, None
+                row, at = self.pointed_at(spots) or (row, at)
+            elif not self.pointed:
+                steered = False
+            for key in keys:
+                if key in ("a", "l3"):
+                    if not steered or self.pointed_at(spots):
+                        return rows[row][1][at]
+                elif key in ("up", "down"):
+                    if middle is None:          # the column stays the same over rows with fewer cells
+                        middle = boxes[row][at][0] + boxes[row][at][2] / 2.0
+                    row = (row + (1 if key == "down" else -1)) % len(rows)
+                    at = min(range(len(boxes[row])), key=lambda n: abs(boxes[row][n][0] + boxes[row][n][2] / 2.0 - middle))
+                elif key in ("left", "right"):
+                    middle = None
+                    at = (at + (1 if key == "right" else -1)) % len(boxes[row])
+                elif key in ("b", "start"):
+                    return None
+
+    def draw_cell(self, cell, kind, x, y, w, h, chosen):
+        s = self.scr
+        ink = (255, 255, 255) if chosen else BAR_FG
+        s.round(x, y, w, h, 12, PICK if chosen else PANEL)
+        sign = PANEL_HI if cell.on or chosen else BAR_DIM
+        if kind in ("line", "small") or kind == "tiles" and h < 62:        # next to each other
+            size = 15 if kind == "tiles" else 13
+            s.icon(x + 20, y + h // 2, cell.sign, size + 1, cell.tint or sign)
+            words = self.fit(cell.name, size, w - 42)
+            s.text(x + 36, y + (h - size) // 2 - 2, words, size, ink)
+            return
+        size = 12 if kind == "strip" else 14
+        lines = self.wrap(cell.name, size, w - 6)[:2 if h > 84 else 1]
+        lines = lines if kind == "tiles" else [self.fit(cell.name, size, w - 4)]
+        big = 0 if kind == "strip" else 38
+        high = (big or 20) + 7 + len(lines) * (size + 4)
+        up = y + (h - high) // 2
+        if big:
+            s.round(x + (w - big) // 2, up, big, big, 11, cell.tint or KEY)
+            s.icon(x + w // 2, up + big // 2, cell.sign, 18, (255, 255, 255))
+        else:
+            s.icon(x + w // 2, up + 10, cell.sign, 17, sign)
+        for n, line in enumerate(lines):
+            s.text(x + (w - s.measure(line, size)[0]) // 2, up + (big or 20) + 5 + n * (size + 4), line, size, ink)
+        if cell.count:
+            wide = s.measure(cell.count, 12, True)[0] + 12
+            s.round(x + w - wide - 6, y + 6, wide, 18, 9, PANEL_HI)
+            s.text(x + w - wide, y + 8, cell.count, 12, (6, 32, 47), True)
+
+    tab = 0                     # the group of settings that was open last
+
+    def switches(self, title, rows, grouped=False):
         """A menu that stays open: left and right change a value, and so does A.
 
         rows: (name, values, chosen number, set(number)), or (name, text, None, open()).
+        grouped: rows gives (name, sign, rows) instead, each on a page of its own.
         """
         pos, first, steered = 0, 0, False
         self.opens()
         while True:
-            lines = rows()
-            x, y, w, h = self.panel(title, 80 + 34 * len(lines), "Left/Right change   A next   B done")
+            lines, groups = rows(), []
+            most = len(lines)
+            if grouped:
+                groups = lines
+                self.tab %= len(groups)
+                lines, most = groups[self.tab][2], max(len(g[2]) for g in groups)
+            x, y, w, h = self.panel(title, 80 + 34 * most + (46 if groups else 0),
+                                    ("L1/R1 group   " if groups else "") + "Left/Right change   " + ("" if groups else "A next   ") + "B done")
+            tabs = self.draw_tabs(groups, x - 6, y, w + 12)
+            if tabs:
+                y, h = y + 46, h - 46
             fits = max(1, h // 34)
             if not steered:
                 first = min(max(0, pos - fits // 2), max(0, len(lines) - fits))
@@ -559,15 +678,22 @@ class Browser:
             if moved:
                 steered, over = True, self.pointed_at(spots)
                 pos = pos if over is None else over
-                if self.pointer[1] > y + fits * 34 - 12 and self.inp.left[1] > 0:
+                if self.pointed_at(tabs) is not None:
+                    pass
+                elif self.pointer[1] > y + fits * 34 - 12 and self.inp.left[1] > 0:
                     first = min(max(0, len(lines) - fits), first + 1)
                 elif self.pointer[1] < y + 12 and self.inp.left[1] < 0:
                     first = max(0, first - 1)
             elif not self.pointed:
                 steered = False
             for key in keys:
+                turn = self.pointed_at(tabs) if steered and key in ("a", "l3") else None
+                if tabs and (key in ("l1", "r1") or turn is not None):
+                    self.tab = (self.tab + (1 if key == "r1" else -1)) % len(groups) if turn is None else turn
+                    pos = first = 0
+                    break
                 if key in ("a", "l3") and steered and self.pointed_at(spots) is None:
-                    if x - 18 <= self.pointer[0] <= x + w + 18 and y - 46 <= self.pointer[1] <= y + h + 32:
+                    if x - 18 <= self.pointer[0] <= x + w + 18 and y - (92 if tabs else 46) <= self.pointer[1] <= y + h + 32:
                         continue
                     return
                 key = "a" if key == "l3" else key
@@ -584,6 +710,22 @@ class Browser:
                 else:
                     continue
                 break                           # what is on the screen has changed
+
+    def draw_tabs(self, groups, x, y, w):
+        """The names of the groups, side by side. Returns where they are, for the pointer."""
+        spots, wide = [], w / float(len(groups) or 1)
+        if groups:
+            self.scr.round(x, y, w, 34, 10, (20, 25, 36))
+        for n, (name, sign, _) in enumerate(groups):
+            left, here = x + int(n * wide), n == self.tab
+            if here:
+                self.scr.round(left + 3, y + 3, int(wide) - 6, 28, 8, KEY)
+            name = self.fit(name, 15, int(wide) - 40)
+            start = left + (int(wide) - self.scr.measure(name, 15)[0] - 24) // 2
+            self.scr.icon(start + 8, y + 17, sign, 14, PANEL_HI if here else BAR_DIM)
+            self.scr.text(start + 24, y + 8, name, 15, (255, 255, 255) if here else BAR_DIM)
+            spots.append((left, y, int(wide), 34, n))
+        return spots
 
     def draw_pick(self, x, y, w, h):
         """The light on the chosen row."""
@@ -3943,54 +4085,57 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             options[pick][1]()
 
     def main_menu(self):
-        view = self.view
-        marked = [b for b in self.data["bookmarks"] if b[1] == view.url]
+        """Everything on one screen: on top what can be done with this page, below it where else to go."""
+        view, rows = self.view, []
         web = view.url.startswith("http")
-        options = [("Type an address or search", self.address),
-                   ("Start page and bookmarks", lambda: self.go("about:home")),
-                   ("Reload", lambda: self.go(view.url, view.data, view.referer, replace=True))]
-        if web:
-            options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
-            options.append(("Unpin from the start page" if any(p[1] == view.url for p in self.data["pinned"])
-                            else "Pin to the start page", self.toggle_pin))
         if self.sounding:
-            options.insert(0, (self.explain("music"), self.music_menu))
-        link = self.chosen_link()
-        if link and not link.video:
-            options.append(("Open the link in a new page", lambda: self.open_link_beside(link)))
-        options.append(("Open pages: %d" % (len(self.others) + 1), self.open_pages))
-        if web and not getattr(view, "raw", None):
-            if view.kept is not None:
-                options.append(("Open the page of today", lambda: self.go(view.url, replace=True)))
-                options.append(("Delete it from the card", lambda: self.drop_kept(view.kept)))
-            else:
-                options.append(("Keep this page offline", self.keep_page))
-            options.append(("Find on this page", self.find_words))
-            options.append(("Back to the full page", self.back) if getattr(view, "reading", False) else ("Reading view", self.read))
-        if self.shelf.all():
-            options.append(("Kept pages", lambda: self.go("about:kept")))
-        options += [(self.PHONE, self.from_phone),
-                    ("History", lambda: self.go("about:history")),
-                    ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
-                     lambda: self.go("about:downloads")),
-                    ("Radio and podcasts", lambda: self.go("about:listen")),
-                    ("Free games", lambda: self.go("about:homebrew")),
-                    ("Apps and ports", lambda: self.go("about:apps")),
-                    ("Games on this card", self.browse_games),
-                    ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
-        if web and self.data["javascript"] and engine.available():
-            options.append(("Scripts on %s: %s" % (self.site(view.url), "on" if self.scripts_on(view.url) else "off"),
-                            self.toggle_scripts))
-        options += [
-                    ("Settings", self.settings),
-                    ("Buttons", self.help),
-                    ("Report a problem", self.report_problem),
-                    ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",
-                     self.update),
-                    ("Exit browser", self.leave)]
-        pick = self.menu("Menu", [o[0] for o in options], signs=[self.sign(o[0]) for o in options])
-        if pick is not None:
-            options[pick][1]()
+            rows.append(("line", [Cell(self.explain("music"), self.explain("music"), "music", self.music_menu, on=True)]))
+        if web:
+            marked = any(b[1] == view.url for b in self.data["bookmarks"])
+            pinned = any(p[1] == view.url for p in self.data["pinned"])
+            strip = [Cell("Reload", "Load this page again", "rotate-right", lambda: self.go(view.url, view.data, view.referer, replace=True)),
+                     Cell("Bookmark", "Remove bookmark" if marked else "Bookmark this page", "star" if marked else "o:star", self.toggle_bookmark, on=marked),
+                     Cell("Pin", "Unpin from the start page" if pinned else "Pin to the start page", "thumbtack-slash" if pinned else "thumbtack", self.toggle_pin, on=pinned)]
+            if not getattr(view, "raw", None):
+                reading = getattr(view, "reading", False)
+                strip += [Cell("Find", "Find on this page", "magnifying-glass", self.find_words),
+                          Cell("Read", "Back to the full page" if reading else "Reading view", "book-open", self.back if reading else self.read, on=reading)]
+                if view.kept is not None:
+                    strip += [Cell("Today", "Open the page of today", "arrow-up-right-from-square", lambda: self.go(view.url, replace=True)),
+                              Cell("Delete", "Delete it from the card", "xmark", lambda: self.drop_kept(view.kept))]
+                else:
+                    strip.append(Cell("Keep", "Keep this page offline", "download", self.keep_page))
+            strip.append(Cell("%d%%" % self.percent(), "Zoom: %d%%" % self.percent(), "magnifying-glass-plus", self.pick_zoom))
+            if self.data["javascript"] and engine.available():
+                on = self.scripts_on(view.url)
+                strip.append(Cell("Scripts", "Scripts on %s: %s" % (self.site(view.url), "on" if on else "off"), "code", self.toggle_scripts, on=on))
+            link = self.chosen_link()
+            if link and not link.video:
+                strip.insert(0, Cell("Open link", "Open the link in a new page", "arrow-up-right-from-square", lambda: self.open_link_beside(link)))
+            rows.append(("strip", strip))
+        loads, new = self.downloads.active(), update.newer(self.data["latest"])
+        blue, green, purple, orange, teal, red, grey = (43, 111, 196), (47, 143, 91), (138, 85, 215), (192, 106, 31), (35, 136, 156), (194, 69, 107), (84, 96, 122)
+        rows += [
+            ("tiles", [Cell("Address", "Type an address or search", "pen", self.address, blue),
+                       Cell("Start page", "Start page and bookmarks", "house", lambda: self.go("about:home"), blue),
+                       Cell("Open pages", "Open pages: %d" % (len(self.others) + 1), "o:clone", self.open_pages, blue, str(len(self.others) + 1)),
+                       Cell("History", "History", "clock-rotate-left", lambda: self.go("about:history"), blue)]),
+            ("tiles", [Cell("Downloads", "Downloads" + (": " + self.downloads.summary() if loads else ""), "download", lambda: self.go("about:downloads"), green,
+                            str(len(loads)) if loads else ""),
+                       Cell("Games on this card", "Games on this card", "sd-card", self.browse_games, green),
+                       Cell("Phone", self.PHONE, "mobile-screen", self.from_phone, teal),
+                       Cell("Kept pages", "Kept pages, to read offline", "file-lines", lambda: self.go("about:kept"), teal)]),
+            ("tiles", [Cell("Free games", "Free games", "gamepad", lambda: self.go("about:homebrew"), red),
+                       Cell("Apps and ports", "Apps and ports", "puzzle-piece", lambda: self.go("about:apps"), orange),
+                       Cell("Radio, podcasts", "Radio and podcasts", "tower-broadcast", lambda: self.go("about:listen"), purple),
+                       Cell("Settings", "Settings", "gear", self.settings, grey)]),
+            ("small", [Cell("Buttons", "Buttons", "circle-question", self.help),
+                       Cell("Report", "Report a problem", "pen", self.report_problem),
+                       Cell("Update" if new else "Updates", "Update to %s" % self.data["latest"] if new else "Updates", "circle-arrow-up", self.update, on=new),
+                       Cell("Exit", "Exit browser", "right-from-bracket", self.leave)])]
+        cell = self.board((view.page.title if view.page else "") or "Menu", rows)
+        if cell:
+            cell.act()
 
     def settings(self):
         d, view = self.data, self.view
@@ -4004,28 +4149,33 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
         def rows():
             names = [n for n, _ in ENGINES]
-            return [("Zoom", ["%d%%" % self.percent(z) for z in ZOOMS],
+            return [
+                ("Look", "palette", [
+                    ("Zoom", ["%d%%" % self.percent(z) for z in ZOOMS],
                      min(range(len(ZOOMS)), key=lambda n: abs(ZOOMS[n] - d["zoom"])), zoom),
-                    switch("Left stick", "pointer", "jumps between links", "mouse pointer"),
-                    switch("Pictures", "images", "off", "on"),
-                    switch("Moving pictures", "motion", "off", "on"),
-                    switch("Website fonts", "fonts", "off", "on"),
                     switch("Page style", "styled", "simple text", "full"),
                     switch("Website colors", "dark", "as usual", "dark, if they have it"),
-                    switch("JavaScript", "javascript", "off", "on"),
-                    switch("Ads and trackers", "ads", "skipped", "allowed"),
+                    switch("Website fonts", "fonts", "off", "on"),
+                    switch("Pictures", "images", "off", "on"),
+                    switch("Moving pictures", "motion", "off", "on")]),
+                ("General", "sliders", [
+                    switch("Left stick", "pointer", "jumps between links", "mouse pointer"),
+                    switch("Animations", "lively", "off", "on"),
+                    switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
+                    switch("Music of a website", "onward", "ends with its page", "goes on afterwards")]),
+                ("Search", "magnifying-glass", [
                     ("Search with", names, names.index(d["engine"]) if d["engine"] in names else 0,
                      lambda n: d.update(engine=names[n])),
                     switch("If Google refuses", "elsewhere", "ask", "use %s" % (d["engine"] if d["engine"] != "Google" else names[0])),
-                    switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
-                    switch("Music of a website", "onward", "ends with its page", "goes on afterwards"),
-                    switch("YouTube suggestions", "hints", "off", "while you type a search"),
+                    switch("YouTube suggestions", "hints", "off", "while you type a search")]),
+                ("Privacy", "lock", [
+                    switch("JavaScript", "javascript", "off", "on"),
+                    switch("Ads and trackers", "ads", "skipped", "allowed"),
                     ("Website logins", "kept on the card" if d["stay"] else "until you close the browser", None, self.login_settings),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
-                    ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files),
-                    switch("Animations", "lively", "off", "on")]
+                    ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files)])]
         try:
-            self.switches("Settings", rows)
+            self.switches("Settings", rows, grouped=True)
         finally:
             self.save_data()
         self.pointed = 0

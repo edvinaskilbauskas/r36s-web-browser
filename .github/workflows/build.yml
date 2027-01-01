@@ -20,10 +20,32 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check scripts
         run: shellcheck install.sh native/build.sh scripts/package.sh scripts/release.sh tests/test_install.sh app/EddieKBrowser.sh
+      # The helpers only depend on native/, where every version is pinned. Most changes leave them as they are.
+      - name: Helpers of an earlier run
+        id: helpers
+        uses: actions/cache@v6
+        with:
+          key: helpers-${{ hashFiles('native/**') }}
+          path: |
+            app/js/dom.bin
+            app/js/jshost-*
+            app/render/pagehost-*
+            app/unpack/unpackhost-*
+      - name: What the compiler keeps           # so that after a change only the changed parts are compiled
+        if: steps.helpers.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          key: zig-${{ hashFiles('native/**') }}
+          restore-keys: zig-
+          path: |
+            ~/.cache/zig
+            build/ziglang
       - uses: actions/setup-node@v7
+        if: steps.helpers.outputs.cache-hit != 'true'
         with:
           node-version: 22
       - run: native/build.sh
+        if: steps.helpers.outputs.cache-hit != 'true'
       - run: scripts/package.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -63,7 +85,7 @@ jobs:
           path: app
       - run: chmod +x app/js/jshost-* app/render/pagehost-* app/unpack/unpackhost-*
       - run: sudo apt-get update -q && sudo apt-get install -qy libsdl2-2.0-0 libsdl2-ttf-2.0-0 libsdl2-image-2.0-0 ffmpeg
-      - run: make -k test             # all of them, also after one failed
+      - run: make -k -j4 --output-sync=target test      # four at a time, and all of them, also after one failed
         env:
           SLOW: 3
 

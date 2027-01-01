@@ -106,7 +106,7 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
 | :---: | :---: |
 | <img src="docs/images/homebrew-hub.png" alt="Homebrew Hub, a website with free Game Boy games, in EddieKBrowser on the R36S screen size" width="400"><br>Homebrew Hub | <img src="docs/images/react.png" alt="The website of React, which is itself made with JavaScript" width="400"><br>React |
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
-| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, pictures of recently visited sites, and free games" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with open pages, files and saves from the phone, history, downloads, radio and podcasts, free games, zoom and settings" width="400"><br>Menu |
+| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, pictures of recently visited sites, and free games" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with what can be done with the page on top, and tiles for all other places below" width="400"><br>Menu |
 
 <sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
@@ -176,7 +176,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website; for a video keep it for later or follow its channel; for a podcast episode download it |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, radio and podcasts, free games, apps and ports, games on this card, zoom, settings, updates, report a problem, ... |
+| Start | menu, all on one screen: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, radio and podcasts, free games, apps and ports, games on this card, zoom, settings, updates, report a problem, ... |
 | Start + Select | exit |
 
 While a video plays: A pauses, left and right jump 10 seconds, down and up a minute, Y goes back to the start, L1 and R1 go to the

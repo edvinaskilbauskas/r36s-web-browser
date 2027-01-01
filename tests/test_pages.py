@@ -89,6 +89,12 @@ def make(styled):
         want = app.answers.pop(0)
         return next(n for n, o in enumerate(options) if o.startswith(want))
     app.menu = menu
+
+    def board(title, rows):
+        cells = [cell for _, row in rows for cell in row]
+        pick = menu("Menu", [cell.words for cell in cells])
+        return None if pick is None else cells[pick]
+    app.board = board
     app.keyboard = lambda *args, **more: app.answers.pop(0)
     return app
 
@@ -205,8 +211,7 @@ def link_menu(app, base, how):
     check(how + "X: a bookmark is removed, and only that one", [b[0] for b in app.data["bookmarks"]] == ["First"] and
           not any(getattr(t, "url", "") == story and "My story" in app.view.page.html for t, _ in app.layout.targets), app.data["bookmarks"])
     app.view.focus = None
-    app.answers.append("Zoom")
-    app.answers.append("100%")
+    app.answers.append("Buttons")
     app.handle("x")
     check(how + "X: the whole menu where there is no link", any("Settings" in o for _, o in app.questions[-2:]), app.questions[-2:])
     del app.answers[:]
