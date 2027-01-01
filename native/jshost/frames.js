@@ -175,7 +175,8 @@ export function addFrames(G, document, { send, askSync, wanted, frame, absolute,
     const own = new RegExp('(?:^|[;\\s])' + k + '\\s*:\\s*(\\d+(?:\\.\\d+)?)px').exec(el.getAttribute('style') || ''), a = /^\s*(\d+)(px)?\s*$/.exec(el.getAttribute(k) || '');
     return own ? +own[1] : a ? +a[1] : usual;
   };
-  const size = el => { const p = place(el), real = p && p[2] > 0 && p[3] > 0; return [px(el, 'width', real ? p[2] : 300), px(el, 'height', real ? p[3] : 150)].map(v => Math.max(1, Math.round(v))); };
+  const inside = (p, i) => p[2 + i] - (p[4 + i] || 0) - (p[6 + i] || 0) - (p[8 + i] || 0) - (p[10 + i] || 0);      // without borders and padding
+  const size = el => { const p = place(el), real = p && p[2] > 0 && p[3] > 0; return [px(el, 'width', real ? inside(p, 0) : 300), px(el, 'height', real ? inside(p, 1) : 150)].map(v => Math.max(1, Math.round(v))); };
   function show(el) {
     if (!wanted || !el.isConnected) return 0;
     const url = address(el);

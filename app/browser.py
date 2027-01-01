@@ -1588,7 +1588,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 if layout.page.live:
                     boxes = eng.family.measured(layout, boxes)
                 eng.post({"t": "boxes", "n": layout.page.serial, "y": view.scroll / zoom, "w": width, "h": height, "page": total,
-                          "b": [[n] + [round(v, 1) for v in box] for n, *box in boxes]})
+                          "b": [[n] + [round(v, 1) if isinstance(v, float) else v for v in box] for n, *box in boxes]})
                 self.told = [view.scroll, view.scroll, now]
         elif view.scroll != self.told[1]:
             self.told[1:] = view.scroll, now
@@ -2828,7 +2828,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             box = next((b for n, *b in boxes if n == number), None)
             if not box:
                 return None
-            x, y = x - box[0], y + self.view.scroll / zoom - box[1]
+            edge = box[4:10] + [0] * 6
+            x, y = x - box[0] - edge[0] - edge[4], y + self.view.scroll / zoom - box[1] - edge[1] - edge[5]
         return [round(x, 1), round(y, 1)]
 
     # ------------------------------------------------------------ YouTube

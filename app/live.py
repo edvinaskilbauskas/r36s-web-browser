@@ -82,9 +82,11 @@ class Family:
             at = own.get(number)
             if not at or not inside.kid.alive:
                 continue
+            edge = at[4:12] + [0.0] * 8        # the frame's page begins inside its borders and padding
+            at = [at[0] + edge[0] + edge[4], at[1] + edge[1] + edge[5], max(0, at[2] - edge[0] - edge[2] - edge[4] - edge[6]), max(0, at[3] - edge[1] - edge[3] - edge[5] - edge[7])]
             first = inside.place * APART
             inside.kid.post({"t": "boxes", "n": inside.serial, "y": 0, "w": at[2], "h": at[3], "page": at[3],
-                             "b": [[n - first, round(b[0] - at[0], 1), round(b[1] - at[1], 1), round(b[2], 1), round(b[3], 1)] for n, *b in boxes if first <= n < first + APART]})
+                             "b": [[n - first, round(b[0] - at[0], 1), round(b[1] - at[1], 1), round(b[2], 1), round(b[3], 1)] + b[4:] for n, *b in boxes if first <= n < first + APART]})
         return [[n] + box for n, box in own.items()]
 
     def stop(self):

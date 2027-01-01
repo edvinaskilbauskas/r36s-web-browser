@@ -116,6 +116,18 @@ class Rect:
         self.x, self.y, self.w, self.h = x, y, w, h
 
 
+def asked_about(body, at=20):
+    """What pagehost tells about the elements that scripts ask for: number, box, and where there are any, the 12
+    widths of borders, padding and margins, then how it looks. See measure in pagehost.cpp."""
+    found = []
+    while at < len(body):
+        number, *box, size = struct.unpack_from("<I16fH", body, at)
+        at += 70 + size
+        looks = body[at - size:at].decode("utf-8", "replace")
+        found.append([number] + (box + [looks] if looks else box if any(box[4:]) else box[:4]))
+    return found
+
+
 class StyledLayout:
     lines = ()
     serial = 0                          # of the page in pagehost that it is about
@@ -540,7 +552,7 @@ class Painter:
                     self.painted.put((self.epoch, max(y, 0), min(end, 400000), 0, None))
                 elif kind == b"m":
                     number, *sizes = struct.unpack_from("<Iffff", body)
-                    self.measured = number, sizes + [[list(b) for b in struct.iter_unpack("<Iffff", body[20:])]]
+                    self.measured = number, sizes + [asked_about(body)]
                 elif kind == b"b":
                     self.page_bars = [(Rect(*b[:4]),) + b[4:] for b in struct.iter_unpack("<9f", body)]
                 elif kind == b"o":

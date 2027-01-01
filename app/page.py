@@ -697,7 +697,7 @@ class Page(HTMLParser):
             self._marks.append((at, (end,), '<x-frame%s data-live="1" data-t="%d">%s</x-frame>' % (kept, first - 1, inside.markup(self.shown, first))))
             self.targets.append(Link(None))
             self.targets.extend(inside.targets)
-            self.live.append((inside, int(a.get("data-jsn") or 0)))
+            self.live.append((inside, int((a.get("data-jsn") or "0").rstrip("s"))))
             self._break(6)
             self.handle_data("(A check that only shows when Page style is on.)")        # for the simple view
             self._break(6)

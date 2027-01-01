@@ -28,7 +28,7 @@ index 8904a35..3fc10a6 100644
          {
              return std::to_string(static_cast<int>(type)) + ":" + std::to_string(value) + ":" + name +
 diff --git a/include/litehtml/css_length.h b/include/litehtml/css_length.h
-index a0023e5..0d97793 100644
+index a0023e5..b9cef6c 100644
 --- a/include/litehtml/css_length.h
 +++ b/include/litehtml/css_length.h
 @@ -10,6 +10,9 @@
@@ -193,13 +193,13 @@ index a0023e5..0d97793 100644
          return m_units;
      }
  
-+    // The number that calc(), sin() ... make, if it is one.
-+    bool calc_number(const css_token& token, double& out);
++    // The number that calc(), sin() ... make, if it is one. With percent, it may be a share as well: .5 is 50%.
++    bool calc_number(const css_token& token, double& out, bool* percent = nullptr);
  } // namespace litehtml
  
  #endif // LITEHTML_CSS_LENGTH_H
 diff --git a/include/litehtml/css_properties.h b/include/litehtml/css_properties.h
-index 1a54ba8..4d9d6c1 100644
+index 1a54ba8..14c445d 100644
 --- a/include/litehtml/css_properties.h
 +++ b/include/litehtml/css_properties.h
 @@ -1,6 +1,7 @@
@@ -473,7 +473,15 @@ index 1a54ba8..4d9d6c1 100644
          grid_auto_flow      m_grid_auto_flow     = grid_auto_flow_row;
          flex_align_items    m_grid_justify_items = flex_align_items_normal;
          flex_align_items    m_grid_justify_self  = flex_align_items_auto;
-@@ -161,16 +296,12 @@ namespace litehtml
+@@ -154,6 +289,7 @@ namespace litehtml
+ 
+         caption_side m_caption_side = caption_side_top;
+         mix_blend_mode m_mix_blend_mode = mix_blend_mode_normal;
++        int            m_isolation      = 0; // 1: isolate
+ 
+         container_type m_container_type = container_type_normal;
+ 
+@@ -161,16 +297,12 @@ namespace litehtml
          css_length  m_column_width;
          column_fill m_column_fill = column_fill_balance;
          column_span m_column_span = column_span_none;
@@ -492,7 +500,7 @@ index 1a54ba8..4d9d6c1 100644
  
          void      compute_font(const html_tag* el, const std::shared_ptr<document>& doc);
          void      compute_background(const html_tag* el, const std::shared_ptr<document>& doc);
-@@ -180,9 +311,77 @@ namespace litehtml
+@@ -180,9 +312,77 @@ namespace litehtml
          void      compute_grid(const html_tag* el, const std::shared_ptr<document>& doc);
          web_color get_color_property(const html_tag* el, string_id name, bool inherited, web_color default_value,
                                       uint_ptr member_offset) const;
@@ -570,7 +578,7 @@ index 1a54ba8..4d9d6c1 100644
          void compute(const html_tag* el, const std::shared_ptr<document>& doc);
  
          std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
-@@ -191,7 +390,7 @@ namespace litehtml
+@@ -191,7 +391,7 @@ namespace litehtml
          // line layout. Two styles with equal signatures lay out the same way in the same
          // containing block. Paint-only properties (color, fill, background, visibility, opacity, cursor,
          // text decoration, border radius and colors, outline, appearance) are not included.
@@ -579,7 +587,7 @@ index 1a54ba8..4d9d6c1 100644
  
          element_position get_position() const;
          void             set_position(element_position mElPosition);
-@@ -253,17 +452,17 @@ namespace litehtml
+@@ -253,17 +453,17 @@ namespace litehtml
  
          const transform_vector& get_transform() const
          {
@@ -600,7 +608,7 @@ index 1a54ba8..4d9d6c1 100644
          }
          // The distance text shadows can paint outside the element's text boxes, or zero on each side when none.
          margins text_shadow_extents() const;
-@@ -334,7 +533,7 @@ namespace litehtml
+@@ -334,7 +534,7 @@ namespace litehtml
          const std::string&             get_list_style_image() const;
          const std::optional<uint_ptr>& get_list_style_image_id() const
          {
@@ -609,7 +617,15 @@ index 1a54ba8..4d9d6c1 100644
          }
          void set_list_style_image(const std::string& url);
  
-@@ -421,49 +620,49 @@ namespace litehtml
+@@ -392,6 +592,7 @@ namespace litehtml
+ 
+         caption_side get_caption_side() const;
+         mix_blend_mode get_mix_blend_mode() const;
++        bool is_isolated() const { return m_isolation == 1; }
+         void         set_caption_side(caption_side side);
+ 
+         container_type get_container_type() const;
+@@ -421,49 +622,49 @@ namespace litehtml
  
          const grid_track_list& get_grid_template_columns() const
          {
@@ -670,7 +686,7 @@ index 1a54ba8..4d9d6c1 100644
          }
          grid_auto_flow get_grid_auto_flow() const
          {
-@@ -536,22 +735,22 @@ namespace litehtml
+@@ -536,22 +737,22 @@ namespace litehtml
  
      inline const web_color& css_properties::get_scrollbar_thumb_color() const
      {
@@ -697,7 +713,7 @@ index 1a54ba8..4d9d6c1 100644
      }
  
      inline white_space css_properties::get_white_space() const
-@@ -719,38 +918,38 @@ namespace litehtml
+@@ -719,38 +920,38 @@ namespace litehtml
  
      inline const css_borders& css_properties::get_borders() const
      {
@@ -743,7 +759,7 @@ index 1a54ba8..4d9d6c1 100644
          return outer > 0_px ? outer : 0_px;
      }
  
-@@ -761,6 +960,10 @@ namespace litehtml
+@@ -761,6 +962,10 @@ namespace litehtml
  
      inline void css_properties::set_width(const css_length& mCssWidth)
      {
@@ -754,7 +770,7 @@ index 1a54ba8..4d9d6c1 100644
          m_css_width = mCssWidth;
      }
  
-@@ -866,40 +1069,40 @@ namespace litehtml
+@@ -866,40 +1071,40 @@ namespace litehtml
  
      inline const std::string& css_properties::get_list_style_image() const
      {
@@ -803,7 +819,7 @@ index 1a54ba8..4d9d6c1 100644
      }
  
      inline object_fit css_properties::get_object_fit() const
-@@ -909,7 +1112,7 @@ namespace litehtml
+@@ -909,7 +1114,7 @@ namespace litehtml
  
      inline const length_vector& css_properties::get_object_position() const
      {
@@ -812,7 +828,7 @@ index 1a54ba8..4d9d6c1 100644
      }
  
      inline const css_aspect_ratio& css_properties::get_aspect_ratio() const
-@@ -934,7 +1137,7 @@ namespace litehtml
+@@ -934,7 +1139,7 @@ namespace litehtml
  
      inline const font_description& css_properties::get_font_description() const
      {
@@ -821,7 +837,7 @@ index 1a54ba8..4d9d6c1 100644
      }
  
      inline void css_properties::set_font(uint_ptr mFont)
-@@ -978,20 +1181,20 @@ namespace litehtml
+@@ -978,20 +1183,20 @@ namespace litehtml
  
      inline const std::string& css_properties::get_cursor() const
      {
@@ -846,7 +862,7 @@ index 1a54ba8..4d9d6c1 100644
      }
  
      inline border_collapse css_properties::get_border_collapse() const
-@@ -1141,7 +1344,7 @@ namespace litehtml
+@@ -1141,7 +1346,7 @@ namespace litehtml
  
      inline const css_border& css_properties::get_column_rule() const
      {
@@ -855,7 +871,7 @@ index 1a54ba8..4d9d6c1 100644
      }
  
      inline int css_properties::get_order() const
-@@ -1176,17 +1379,17 @@ namespace litehtml
+@@ -1176,17 +1381,17 @@ namespace litehtml
  
      inline const std::string& css_properties::get_text_emphasis_style() const
      {
@@ -984,7 +1000,7 @@ index ce1604a..4a83471 100644
          used_selector(css_selector::ptr selector, bool used) :
              m_selector(std::move(selector)),
 diff --git a/include/litehtml/css_values.h b/include/litehtml/css_values.h
-index 1d789c3..5bf3336 100644
+index 1d789c3..018af25 100644
 --- a/include/litehtml/css_values.h
 +++ b/include/litehtml/css_values.h
 @@ -70,10 +70,10 @@ namespace litehtml
@@ -1044,6 +1060,14 @@ index 1d789c3..5bf3336 100644
      };
  
      // ==========================================================
+@@ -702,6 +709,7 @@ namespace litehtml
+     // ==========================================================
+     // CSS Property: box-sizing
+     // ==========================================================
++    inline constexpr auto isolation_strings = split_css_values<2>("auto;isolate");
+     inline constexpr auto box_sizing_strings = split_css_values<2>("content-box;border-box");
+ 
+     enum box_sizing
 diff --git a/include/litehtml/document.h b/include/litehtml/document.h
 index 042f972..af2492d 100644
 --- a/include/litehtml/document.h
@@ -1659,6 +1683,63 @@ index 410a3eb..157a550 100644
          void reset(pixel_t top, pixel_t left, pixel_t right, const css_line_height_t& line_height,
                     const font_metrics& fm, text_align align, document_mode mode,
                     css_direction dir = css_direction_ltr, bool ellipsis = false)
+diff --git a/include/litehtml/master_css.h b/include/litehtml/master_css.h
+index 08cd090..a8db229 100644
+--- a/include/litehtml/master_css.h
++++ b/include/litehtml/master_css.h
+@@ -490,9 +490,9 @@ input[type="hidden"] {
+ 
+ input:where(:not([type="checkbox"]):not([type="radio"])) {
+ 	appearance: auto;
+-	width: 20ch;
++	width: auto;
+ 	height: auto;
+-	padding: 0 2px;
++	padding: 2px 3px;
+ 	border: 1px solid #767676;
+ 	border-radius: 3px;
+ 	background-color: #fff;
+@@ -505,9 +505,9 @@ input[type="password"],
+ input[type="search"],
+ input[type="number"] {
+ 	appearance: auto;
+-	width: 20ch;
++	width: auto;
+ 	height: auto;
+-	padding: 0 2px;
++	padding: 2px 3px;
+ 	border: 1px solid #767676;
+ 	border-radius: 3px;
+ 	background-color: #fff;
+@@ -594,9 +594,8 @@ input[type="image"] {
+ 
+ textarea {
+ 	appearance: auto;
+-	box-sizing: border-box;
+-	width: 20ch;
+-	height: 3.7em;
++	width: auto;
++	height: auto;
+ 	padding: 2px;
+ 	border: 1px solid #767676;
+ 	border-radius: 3px;
+diff --git a/include/litehtml/render_control.h b/include/litehtml/render_control.h
+index 57fd1a3..faf731d 100644
+--- a/include/litehtml/render_control.h
++++ b/include/litehtml/render_control.h
+@@ -46,9 +46,10 @@ namespace litehtml
+             const auto line_h = src_el()->centered_text_line_height();
+             if(line_h <= 0_px || fm.ascent <= 0_px)
+             {
+-                return height();
++                // A box to tick stands on the line itself; the room it leaves below goes under it.
++                return height() - std::max(0_px, m_margins.bottom);
+             }
+-            return content_offset_top() + std::max(0_px, (m_pos.height - line_h) / 2_px) + fm.ascent;
++            return content_offset_top() + (m_pos.height - fm.height) / 2_px + fm.ascent;
+         }
+ 
+         pixel_t get_last_baseline() override
 diff --git a/include/litehtml/render_item.h b/include/litehtml/render_item.h
 index ac4d711..5a1f8d0 100644
 --- a/include/litehtml/render_item.h
@@ -1871,9 +1952,18 @@ index ac4d711..5a1f8d0 100644
                              const position* clip, const clipping* draw_clipping, const clipping* cur_clipping,
                              const clipping* abs_clipping, const clipping* fixed_clipping);
 diff --git a/include/litehtml/string_id.h b/include/litehtml/string_id.h
-index d5c7380..8aeda5e 100644
+index d5c7380..d221607 100644
 --- a/include/litehtml/string_id.h
 +++ b/include/litehtml/string_id.h
+@@ -97,7 +97,7 @@ namespace litehtml
+         _flex_, _flex_flow_, _flex_direction_, _flex_wrap_, _justify_content_, _align_items_, _align_content_,
+         _align_self_, _flex_grow_, _flex_shrink_, _flex_basis_,
+ 
+-        _caption_side_, _container_type_, _order_, _mix_blend_mode_,
++        _caption_side_, _container_type_, _order_, _mix_blend_mode_, _isolation_,
+ 
+         _counter_reset_, _counter_increment_,
+ 
 @@ -170,7 +170,24 @@ namespace litehtml
          _pointer_events_,
  
@@ -2468,7 +2558,7 @@ index 0000000..0ee8f29
 +    }
 +} // namespace litehtml
 diff --git a/src/css_length.cpp b/src/css_length.cpp
-index befe651..507e0f0 100644
+index befe651..1ad9dd9 100644
 --- a/src/css_length.cpp
 +++ b/src/css_length.cpp
 @@ -1,14 +1,31 @@
@@ -2793,25 +2883,29 @@ index befe651..507e0f0 100644
          }
          if(!has_percentage())
          {
-@@ -513,6 +688,17 @@ namespace litehtml
+@@ -513,6 +688,21 @@ namespace litehtml
          }
      }
  
-+    bool calc_number(const css_token& token, double& out)
++    bool calc_number(const css_token& token, double& out, bool* percent)
 +    {
 +        const auto expr = token.type == CV_FUNCTION ? math_parser::function(token, f_number) : nullptr;
-+        if(!expr || expr->length_power || expr->percentage_power)
++        if(!expr || expr->length_power || (expr->percentage_power && !(percent && expr->percentage_power == 1)))
 +        {
 +            return false;
 +        }
 +        out = expr->evaluate(0);
++        if(percent)
++        {
++            *percent = expr->percentage_power == 1;
++        }
 +        return std::isfinite(out);
 +    }
 +
      bool css_length::from_token(const css_token& token, int options, css_values keywords)
      {
          if(token.type == CV_FUNCTION)
-@@ -540,8 +726,7 @@ namespace litehtml
+@@ -540,8 +730,7 @@ namespace litehtml
              {
                  return false;
              }
@@ -2821,7 +2915,7 @@ index befe651..507e0f0 100644
              m_is_predefined = false;
              m_units         = unit;
              m_value         = 0;
-@@ -570,7 +755,7 @@ namespace litehtml
+@@ -570,7 +759,7 @@ namespace litehtml
                  return false;
              }
  
@@ -2830,7 +2924,7 @@ index befe651..507e0f0 100644
              // note: 1none and 1\% are invalid
              if(!idx.has_value() || idx.value() == css_units_none || idx.value() == css_units_percentage)
              {
-@@ -615,17 +800,17 @@ namespace litehtml
+@@ -615,17 +804,17 @@ namespace litehtml
  
      std::string css_length::to_string() const
      {
@@ -2853,7 +2947,7 @@ index befe651..507e0f0 100644
          std::string res  = std::to_string(m_value) + "{";
          res             += css_values(css_units_strings).value_by_index(m_units);
 diff --git a/src/css_properties.cpp b/src/css_properties.cpp
-index f0cf112..b7307e8 100644
+index f0cf112..a94fb60 100644
 --- a/src/css_properties.cpp
 +++ b/src/css_properties.cpp
 @@ -9,6 +9,9 @@
@@ -2889,7 +2983,20 @@ index f0cf112..b7307e8 100644
      m_visibility =
          static_cast<visibility>(el->get_property<int>(_visibility_, true, visibility_visible, offset(m_visibility)));
      m_pointer_events = static_cast<pointer_events>(
-@@ -63,6 +75,40 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -55,14 +67,52 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+         el->get_property<int>(_box_sizing_, false, box_sizing_content_box, offset(m_box_sizing)));
+     const auto overflow_x =
+         static_cast<overflow>(el->get_property<int>(_overflow_x_, false, overflow_visible, offset(m_overflow_x)));
+-    const auto overflow_y =
++    auto overflow_y =
+         static_cast<overflow>(el->get_property<int>(_overflow_y_, false, overflow_visible, offset(m_overflow_y)));
++    if(overflow_y == overflow_visible && overflow_x == overflow_hidden)
++    {
++        overflow_y = overflow_auto; // as in other browsers; on a <body> as tall as the screen it cut off all the rest
++    }
+     const auto compute_overflow = [](overflow value, overflow other) {
+         // A clip axis stays non-scrollable even when the other axis scrolls.
+         return value == overflow_visible && is_scrollable_overflow(other) ? overflow_auto : value;
      };
      m_overflow_x = compute_overflow(overflow_x, overflow_y);
      m_overflow_y = compute_overflow(overflow_y, overflow_x);
@@ -2930,7 +3037,15 @@ index f0cf112..b7307e8 100644
      m_text_align =
          static_cast<text_align>(el->get_property<int>(_text_align_, true, text_align_start, offset(m_text_align)));
      m_text_overflow = static_cast<text_overflow>(
-@@ -211,29 +257,29 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -81,6 +131,7 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+         el->get_property<int>(_caption_side_, true, caption_side_top, offset(m_caption_side)));
+     m_mix_blend_mode = static_cast<mix_blend_mode>(
+         el->get_property<int>(_mix_blend_mode_, false, mix_blend_mode_normal, offset(m_mix_blend_mode)));
++    m_isolation      = el->get_property<int>(_isolation_, false, 0, offset(m_isolation));
+     m_container_type = static_cast<container_type>(
+         el->get_property<int>(_container_type_, false, container_type_normal, offset(m_container_type)));
+ 
+@@ -211,29 +262,29 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
  
      // Overlay scrollbar styles. scrollbar-color is inherited per spec; the widths are inherited so
      // that the html-level defaults of the master stylesheet propagate to every element.
@@ -2976,7 +3091,7 @@ index f0cf112..b7307e8 100644
  
      const css_length  _auto  = css_length::predef_value(0);
      const css_length& none   = _auto;
-@@ -282,6 +328,19 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -282,6 +333,19 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_css_max_height = el->get_property<css_length>(_max_height_, false, none, offset(m_css_max_height));
  
      doc->cvt_units(m_css_width, m_font_metrics, 0_px);
@@ -2996,7 +3111,7 @@ index f0cf112..b7307e8 100644
      doc->cvt_units(m_css_height, m_font_metrics, 0_px);
  
      doc->cvt_units(m_css_min_width, m_font_metrics, 0_px);
-@@ -310,102 +369,102 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -310,102 +374,102 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      doc->cvt_units(m_css_padding.top, m_font_metrics, 0_px);
      doc->cvt_units(m_css_padding.bottom, m_font_metrics, 0_px);
  
@@ -3177,7 +3292,7 @@ index f0cf112..b7307e8 100644
  
      m_border_collapse = static_cast<border_collapse>(
          el->get_property<int>(_border_collapse_, true, border_collapse_separate, offset(m_border_collapse)));
-@@ -436,8 +495,41 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -436,8 +500,41 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
          el->get_property<std::optional<int>>(_z_index_, false, std::optional<int>{}, offset(m_z_index));
      // The computed value of opacity is clamped to [0, 1]. https://drafts.csswg.org/css-color-4/#propdef-opacity
      m_opacity   = std::clamp(el->get_property<float>(_opacity_, false, 1.0f, offset(m_opacity)), 0.0f, 1.0f);
@@ -3221,7 +3336,7 @@ index f0cf112..b7307e8 100644
      {
          if(op.type == transform_translate)
          {
-@@ -445,33 +537,33 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -445,33 +542,33 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
              doc->cvt_units(op.ty, m_font_metrics, 0_px);
          }
      }
@@ -3263,7 +3378,7 @@ index f0cf112..b7307e8 100644
  
      m_css_text_indent = el->get_property<css_length>(_text_indent_, true, 0, offset(m_css_text_indent));
      doc->cvt_units(m_css_text_indent, m_font_metrics, 0_px);
-@@ -481,13 +573,13 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -481,13 +578,13 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_list_style_position = static_cast<list_style_position>(
          el->get_property<int>(_list_style_position_, true, list_style_position_outside, offset(m_list_style_position)));
  
@@ -3283,7 +3398,7 @@ index f0cf112..b7307e8 100644
      }
  
      m_order = el->get_property<int>(_order_, false, 0, offset(m_order));
-@@ -506,17 +598,17 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -506,17 +603,17 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_column_span =
          static_cast<column_span>(el->get_property<int>(_column_span_, false, column_span_none, offset(m_column_span)));
  
@@ -3309,7 +3424,7 @@ index f0cf112..b7307e8 100644
  
      m_box_decoration_break = static_cast<box_decoration_break>(el->get_property<int>(
          _box_decoration_break_, false, box_decoration_break_slice, offset(m_box_decoration_break)));
-@@ -524,9 +616,9 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -524,9 +621,9 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      m_object_fit = static_cast<object_fit>(
          el->get_property<int>(_object_fit_, false, object_fit_fill, offset(m_object_fit)));
      const length_vector empty_object_position;
@@ -3322,7 +3437,7 @@ index f0cf112..b7307e8 100644
      {
          doc->cvt_units(pos, m_font_metrics, 0_px);
      }
-@@ -538,43 +630,125 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
+@@ -538,43 +635,125 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr&
      compute_box_shadow(el, doc);
      compute_flex(el, doc);
      compute_grid(el, doc);
@@ -3467,7 +3582,7 @@ index f0cf112..b7307e8 100644
          }
  
          doc->cvt_units(shadow.x, m_font_metrics, 0_px);
-@@ -589,7 +763,7 @@ void litehtml::css_properties::compute_box_shadow(const html_tag* el, const docu
+@@ -589,7 +768,7 @@ void litehtml::css_properties::compute_box_shadow(const html_tag* el, const docu
          {
              shadow.color = m_color;
          }
@@ -3476,7 +3591,7 @@ index f0cf112..b7307e8 100644
      }
  }
  
-@@ -601,6 +775,15 @@ litehtml::web_color litehtml::css_properties::get_color_property(const html_tag*
+@@ -601,6 +780,15 @@ litehtml::web_color litehtml::css_properties::get_color_property(const html_tag*
      if(color.is_current_color)
      {
          color = m_color;
@@ -3492,7 +3607,7 @@ index f0cf112..b7307e8 100644
      }
      return color;
  }
-@@ -621,6 +804,8 @@ namespace litehtml
+@@ -621,6 +809,8 @@ namespace litehtml
  
  void litehtml::css_properties::compute_font(const html_tag* el, const document::ptr& doc)
  {
@@ -3501,7 +3616,7 @@ index f0cf112..b7307e8 100644
      // initialize font size
      css_length sz = el->get_property<css_length>(_font_size_, true, css_length::predef_value(font_size_medium),
                                                   offset(m_font_size));
-@@ -726,8 +911,8 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
+@@ -726,8 +916,8 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
      m_font_size = static_cast<float>(font_size);
  
      // initialize font
@@ -3512,7 +3627,7 @@ index f0cf112..b7307e8 100644
      m_font_weight = el->get_property<css_length>(_font_weight_, true, css_length::predef_value(font_weight_normal),
                                                   offset(m_font_weight));
      m_font_style =
-@@ -771,24 +956,24 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
+@@ -771,24 +961,24 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
      }
  
      // text-emphasis
@@ -3548,7 +3663,7 @@ index f0cf112..b7307e8 100644
      }
  
      if(m_font_weight.is_predefined())
-@@ -837,7 +1022,7 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
+@@ -837,7 +1027,7 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
      }
  
      font_description descr;
@@ -3557,7 +3672,7 @@ index f0cf112..b7307e8 100644
      descr.size                 = font_size;
      descr.style                = m_font_style;
      descr.weight               = static_cast<int>(m_font_weight.val());
-@@ -845,11 +1030,35 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
+@@ -845,11 +1035,35 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
      descr.decoration_thickness = m_text_decoration_thickness;
      descr.decoration_style     = m_text_decoration_style;
      descr.decoration_color     = m_text_decoration_color;
@@ -3597,7 +3712,7 @@ index f0cf112..b7307e8 100644
      if(el_parent)
      {
          const css_properties& parent_css = el_parent->css();
-@@ -865,60 +1074,59 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
+@@ -865,60 +1079,59 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
  
  void litehtml::css_properties::compute_background(const html_tag* el, const document::ptr& doc)
  {
@@ -3685,7 +3800,7 @@ index f0cf112..b7307e8 100644
      {
          image.image_id.reset();
          switch(image.type)
-@@ -929,7 +1137,7 @@ void litehtml::css_properties::compute_background(const html_tag* el, const docu
+@@ -929,7 +1142,7 @@ void litehtml::css_properties::compute_background(const html_tag* el, const docu
          case image::type_url:
              if(!image.url.empty())
              {
@@ -3694,7 +3809,7 @@ index f0cf112..b7307e8 100644
              }
              break;
          case image::type_gradient:
-@@ -943,6 +1151,7 @@ void litehtml::css_properties::compute_background(const html_tag* el, const docu
+@@ -943,6 +1156,7 @@ void litehtml::css_properties::compute_background(const html_tag* el, const docu
              break;
          }
      }
@@ -3702,7 +3817,7 @@ index f0cf112..b7307e8 100644
  }
  
  void litehtml::css_properties::compute_mask(const html_tag* el, const document::ptr& doc)
-@@ -950,52 +1159,44 @@ void litehtml::css_properties::compute_mask(const html_tag* el, const document::
+@@ -950,52 +1164,44 @@ void litehtml::css_properties::compute_mask(const html_tag* el, const document::
      if(!el->has_mask_layers())
      {
          // No mask declarations. Empty lists are treated as the initial values by mask::get_layer().
@@ -3776,7 +3891,7 @@ index f0cf112..b7307e8 100644
      {
          image.image_id.reset();
          switch(image.type)
-@@ -1005,7 +1206,7 @@ void litehtml::css_properties::compute_mask(const html_tag* el, const document::
+@@ -1005,7 +1211,7 @@ void litehtml::css_properties::compute_mask(const html_tag* el, const document::
          case image::type_url:
              if(!image.url.empty())
              {
@@ -3785,7 +3900,7 @@ index f0cf112..b7307e8 100644
              }
              break;
          case image::type_gradient:
-@@ -1019,27 +1220,29 @@ void litehtml::css_properties::compute_mask(const html_tag* el, const document::
+@@ -1019,27 +1225,29 @@ void litehtml::css_properties::compute_mask(const html_tag* el, const document::
              break;
          }
      }
@@ -3830,7 +3945,7 @@ index f0cf112..b7307e8 100644
      m_grid_auto_flow  = static_cast<grid_auto_flow>(
          el->get_property<int>(_grid_auto_flow_, false, grid_auto_flow_row, offset(m_grid_auto_flow)));
      m_grid_justify_items = static_cast<flex_align_items>(
-@@ -1071,10 +1274,19 @@ void litehtml::css_properties::compute_grid(const html_tag* el, const document::
+@@ -1071,10 +1279,19 @@ void litehtml::css_properties::compute_grid(const html_tag* el, const document::
              doc->cvt_units(track.max.length, m_font_metrics, 0_px);
          }
      };
@@ -3851,7 +3966,7 @@ index f0cf112..b7307e8 100644
  }
  
  void litehtml::css_properties::compute_flex(const html_tag* el, const document::ptr& doc)
-@@ -1100,6 +1312,13 @@ void litehtml::css_properties::compute_flex(const html_tag* el, const document::
+@@ -1100,6 +1317,13 @@ void litehtml::css_properties::compute_flex(const html_tag* el, const document::
      m_flex_align_self = static_cast<flex_align_items>(
          el->get_property<int>(_align_self_, false, flex_align_items_auto, offset(m_flex_align_self)));
      auto parent = el->layout_parent();
@@ -3865,7 +3980,7 @@ index f0cf112..b7307e8 100644
      if(parent && (parent->css().m_display == display_flex || parent->css().m_display == display_inline_flex))
      {
          m_flex_grow   = el->get_property<float>(_flex_grow_, false, 0, offset(m_flex_grow));
-@@ -1161,10 +1380,10 @@ std::vector<std::tuple<std::string, std::string>> litehtml::css_properties::dump
+@@ -1161,10 +1385,10 @@ std::vector<std::tuple<std::string, std::string>> litehtml::css_properties::dump
      ret.emplace_back("font_size", m_font_size.to_string());
      ret.emplace_back("overflow-x", css_values(overflow_strings).value_by_index(m_overflow_x));
      ret.emplace_back("overflow-y", css_values(overflow_strings).value_by_index(m_overflow_y));
@@ -3880,7 +3995,7 @@ index f0cf112..b7307e8 100644
      ret.emplace_back("white_space", css_values(white_space_strings).value_by_index(m_white_space));
      ret.emplace_back("overflow-wrap", css_values(overflow_wrap_strings).value_by_index(m_overflow_wrap));
      ret.emplace_back("word-break", css_values(word_break_strings).value_by_index(m_word_break));
-@@ -1183,9 +1402,9 @@ std::vector<std::tuple<std::string, std::string>> litehtml::css_properties::dump
+@@ -1183,9 +1407,9 @@ std::vector<std::tuple<std::string, std::string>> litehtml::css_properties::dump
      ret.emplace_back("clear", css_values(element_clear_strings).value_by_index(m_clear));
      ret.emplace_back("margins", m_css_margins.to_string());
      ret.emplace_back("padding", m_css_padding.to_string());
@@ -3893,7 +4008,7 @@ index f0cf112..b7307e8 100644
      ret.emplace_back("width", m_css_width.to_string());
      ret.emplace_back("height", m_css_height.to_string());
      ret.emplace_back("min_width", m_css_min_width.to_string());
-@@ -1210,7 +1429,7 @@ std::vector<std::tuple<std::string, std::string>> litehtml::css_properties::dump
+@@ -1210,7 +1434,7 @@ std::vector<std::tuple<std::string, std::string>> litehtml::css_properties::dump
      return ret;
  }
  
@@ -3902,7 +4017,7 @@ index f0cf112..b7307e8 100644
  {
      std::string ret;
      ret.reserve(1024);
-@@ -1246,22 +1465,25 @@ std::string litehtml::css_properties::layout_signature() const
+@@ -1246,22 +1470,25 @@ std::string litehtml::css_properties::layout_signature() const
      add_int("overflow_y", static_cast<int>(m_overflow_y));
      add_int("container_type", static_cast<int>(m_container_type));
      add("z_index", m_z_index ? std::to_string(*m_z_index) : "auto");
@@ -3942,7 +4057,7 @@ index f0cf112..b7307e8 100644
          }
      }
  
-@@ -1278,10 +1500,10 @@ std::string litehtml::css_properties::layout_signature() const
+@@ -1278,10 +1505,10 @@ std::string litehtml::css_properties::layout_signature() const
  
      add_box("margin", m_css_margins);
      add_box("padding", m_css_padding);
@@ -3957,7 +4072,7 @@ index f0cf112..b7307e8 100644
  
      add_length("width", m_css_width);
      add_length("height", m_css_height);
-@@ -1300,14 +1522,14 @@ std::string litehtml::css_properties::layout_signature() const
+@@ -1300,14 +1527,14 @@ std::string litehtml::css_properties::layout_signature() const
  
      add_int("list_style_type", static_cast<int>(m_list_style_type));
      add_int("list_style_position", static_cast<int>(m_list_style_position));
@@ -3975,7 +4090,7 @@ index f0cf112..b7307e8 100644
      add_length("font_weight", m_font_weight);
      add_int("font_style", static_cast<int>(m_font_style));
      add_float("font_metrics_size", m_font_metrics.font_size.value());
-@@ -1319,7 +1541,7 @@ std::string litehtml::css_properties::layout_signature() const
+@@ -1319,7 +1546,7 @@ std::string litehtml::css_properties::layout_signature() const
      add_float("font_metrics_sub_shift", m_font_metrics.sub_shift.value());
      add_float("font_metrics_super_shift", m_font_metrics.super_shift.value());
  
@@ -3984,7 +4099,7 @@ index f0cf112..b7307e8 100644
      add_int("border_collapse", static_cast<int>(m_border_collapse));
      add_int("table_layout", static_cast<int>(m_table_layout));
      add_int("empty_cells", static_cast<int>(m_empty_cells));
-@@ -1337,15 +1559,15 @@ std::string litehtml::css_properties::layout_signature() const
+@@ -1337,15 +1564,15 @@ std::string litehtml::css_properties::layout_signature() const
      add_int("flex_align_content", static_cast<int>(m_flex_align_content));
      add_int("order", m_order);
  
@@ -4009,7 +4124,7 @@ index f0cf112..b7307e8 100644
      add_int("grid_auto_flow", static_cast<int>(m_grid_auto_flow));
      add_int("grid_justify_items", static_cast<int>(m_grid_justify_items));
      add_int("grid_justify_self", static_cast<int>(m_grid_justify_self));
-@@ -1364,7 +1586,7 @@ std::string litehtml::css_properties::layout_signature() const
+@@ -1364,7 +1591,7 @@ std::string litehtml::css_properties::layout_signature() const
  litehtml::margins litehtml::css_properties::text_shadow_extents() const
  {
      margins out{0_px, 0_px, 0_px, 0_px};
@@ -6046,7 +6161,7 @@ index f47d779..f913c0e 100644
      // A ::before/::after pseudo-element generates a box only when its `content` is not `normal`. The element
      // is kept in the tree so declarations from all matching pseudo rules combine, but it must not take part
 diff --git a/src/el_input.cpp b/src/el_input.cpp
-index 00ece47..d9ed069 100644
+index 00ece47..47c7f91 100644
 --- a/src/el_input.cpp
 +++ b/src/el_input.cpp
 @@ -89,6 +89,18 @@ namespace litehtml
@@ -6068,7 +6183,7 @@ index 00ece47..d9ed069 100644
          switch(m_type)
          {
          case input_type::text:
-@@ -97,7 +109,8 @@ namespace litehtml
+@@ -97,24 +109,13 @@ namespace litehtml
          case input_type::search:
              m_value         = get_attr("value", "");
              m_initial_value = m_value;
@@ -6078,7 +6193,33 @@ index 00ece47..d9ed069 100644
              m_text.caret    = m_text.text.size();
              if(m_type != input_type::number)
              {
-@@ -618,7 +631,7 @@ namespace litehtml
+                 m_placeholder = get_attr("placeholder", "");
+             }
+-            {
+-                int size = 20;
+-                if(const char* attr = get_attr("size"))
+-                {
+-                    html_parse_non_negative_integer(attr, size);
+-                }
+-                if(size > 0)
+-                {
+-                    css_token tok(DIMENSION, static_cast<float>(size), css_number_integer, "ch");
+-                    add_attr_property(_width_, {tok});
+-                }
+-            }
+             break;
+         case input_type::checkbox:
+         case input_type::radio:
+@@ -590,7 +591,7 @@ namespace litehtml
+                     html_parse_non_negative_integer(attr, chars);
+                 }
+                 const auto ch_width = fm.ch_width > 0_px ? fm.ch_width : pixel_t(8);
+-                sz.width            = pixel_t(chars) * ch_width;
++                sz.width            = pixel_t(chars > 0 ? chars : 20) * ch_width * 1.035_px; // the average letter is a little wider than a zero
+                 sz.height           = fm.height;
+             }
+             break;
+@@ -618,7 +619,7 @@ namespace litehtml
          get_document()->container()->draw_solid_fill(hdc, layer, color, clip_chain);
      }
  
@@ -6087,7 +6228,7 @@ index 00ece47..d9ed069 100644
      {
          if(pos.width <= 0_px || pos.height <= 0_px)
          {
-@@ -636,7 +649,9 @@ namespace litehtml
+@@ -636,7 +637,9 @@ namespace litehtml
          auto container = get_document()->container();
          auto font      = css().get_font();
          auto color     = css().get_color();
@@ -6098,7 +6239,7 @@ index 00ece47..d9ed069 100644
  
          const bool    show_placeholder = data.text.empty() && !m_placeholder.empty();
          const pixel_t input_indent     = css().get_text_indent().calc_percent(pos.width);
-@@ -668,9 +683,9 @@ namespace litehtml
+@@ -668,9 +671,9 @@ namespace litehtml
  
          const auto caret_x  = control_text::measure(*get_document(), font, text, 0, caret);
          const auto caret_px = std::max(0_px, pos.width - 1_px);
@@ -6110,7 +6251,7 @@ index 00ece47..d9ed069 100644
          } else
          {
              const auto caret_content_x = text_indent + caret_x;
-@@ -684,9 +699,11 @@ namespace litehtml
+@@ -684,9 +687,11 @@ namespace litehtml
              m_text_scroll = std::max(0_px, m_text_scroll);
          }
  
@@ -6124,7 +6265,7 @@ index 00ece47..d9ed069 100644
  
          size_t selection_start = std::min(data.selection_start, data.selection_end);
          size_t selection_end   = std::max(data.selection_start, data.selection_end);
-@@ -801,6 +818,22 @@ namespace litehtml
+@@ -801,6 +806,22 @@ namespace litehtml
              return;
          }
  
@@ -6147,7 +6288,7 @@ index 00ece47..d9ed069 100644
          switch(m_type)
          {
          case input_type::hidden:
-@@ -854,7 +887,12 @@ namespace litehtml
+@@ -854,7 +875,12 @@ namespace litehtml
              }
              break;
          default:
@@ -6219,6 +6360,35 @@ index f210e5c..0afc489 100644
      {
          doc->container()->link(doc, shared_from_this());
      }
+diff --git a/src/el_select.cpp b/src/el_select.cpp
+index cad2190..e1fdde2 100644
+--- a/src/el_select.cpp
++++ b/src/el_select.cpp
+@@ -650,7 +650,8 @@ namespace litehtml
+         {
+             max_width = (fm.ch_width > 0_px ? fm.ch_width : pixel_t(8)) * 10_px;
+         }
+-        sz.width  = max_width + line_h + 8_px;
++        // Room for the arrow, where there is one.
++        sz.width  = css().get_appearance() == appearance_auto ? max_width + (fm.height > 0_px ? fm.height : line_h) + 4_px : max_width;
+         sz.height = line_h;
+     }
+ 
+@@ -694,11 +695,12 @@ namespace litehtml
+ 
+         auto       container   = get_document()->container();
+         auto       font        = css().get_font();
+-        const auto line_h      = select_line_height(*this);
++        const auto font_h      = css().get_font_metrics().height;
++        const auto line_h      = font_h > 0_px ? font_h : select_line_height(*this);
+         const bool show_marker = css().get_appearance() == appearance_auto;
+         const auto arrow_w     = show_marker ? (line_h > 0_px ? line_h : pixel_t(12)) : 0_px;
+         const auto text        = selected_text();
+-        position   text_pos(pos.x, pos.y + std::max(0_px, (pos.height - line_h) / 2_px),
++        position   text_pos(pos.x, pos.y + (pos.height - line_h) / 2_px,
+                             show_marker ? std::max(0_px, pos.width - arrow_w - 2_px) : pos.width, line_h);
+ 
+         clipping select_clipping(pos, border_radiuses{}, clip_chain, true, true,
 diff --git a/src/el_style.cpp b/src/el_style.cpp
 index 14c4c97..a02c30b 100644
 --- a/src/el_style.cpp
@@ -6404,8 +6574,51 @@ index d040add..1018607 100644
      web_color       color        = normal_color;
      if(sel.color)
      {
+diff --git a/src/el_textarea.cpp b/src/el_textarea.cpp
+index f2e7623..73adc88 100644
+--- a/src/el_textarea.cpp
++++ b/src/el_textarea.cpp
+@@ -53,27 +53,6 @@ namespace litehtml
+         m_text.text    = text;
+         m_text.caret   = text.size();
+ 
+-        int cols = 20;
+-        if(const char* attr = get_attr("cols"))
+-        {
+-            html_parse_non_negative_integer(attr, cols);
+-        }
+-        if(cols > 0)
+-        {
+-            css_token tok(DIMENSION, static_cast<float>(cols), css_number_integer, "ch");
+-            add_attr_property(_width_, {tok});
+-        }
+-
+-        int rows = 2;
+-        if(const char* attr = get_attr("rows"))
+-        {
+-            html_parse_non_negative_integer(attr, rows);
+-        }
+-        if(rows > 0)
+-        {
+-            css_token tok(DIMENSION, static_cast<float>(rows) * 1.6f + 0.5f, css_number_number, "em");
+-            add_attr_property(_height_, {tok});
+-        }
+     }
+ 
+     bool el_textarea::is_replaced() const
+@@ -208,8 +187,8 @@ namespace litehtml
+         {
+             html_parse_non_negative_integer(attr, rows);
+         }
+-        sz.width  = pixel_t(cols) * ch_width;
+-        sz.height = pixel_t(rows) * line_h;
++        sz.width  = pixel_t(cols > 0 ? cols : 20) * ch_width * 1.1_px; // a typewriter's letters are wider, and so is its room here
++        sz.height = pixel_t(rows > 0 ? rows : 2) * line_h;
+     }
+ 
+     void el_textarea::fill_rect(uint_ptr hdc, const position& pos, const web_color& color, const clipping* clip_chain)
 diff --git a/src/element.cpp b/src/element.cpp
-index dad12a7..c6940cd 100644
+index dad12a7..3439667 100644
 --- a/src/element.cpp
 +++ b/src/element.cpp
 @@ -926,7 +926,7 @@ namespace litehtml
@@ -6429,6 +6642,15 @@ index dad12a7..c6940cd 100644
      bool element::is_block_formatting_context() const
      {
          // HTML buttons and fieldsets establish their own formatting context.
+@@ -1119,7 +1124,7 @@ namespace litehtml
+         {
+             return true;
+         }
+-        if(m_css->get_display() == display_block)
++        if(is_one_of(m_css->get_display(), display_block, display_list_item))
+         {
+             auto par = layout_parent();
+             if(par && is_one_of(par->css().get_display(), display_inline_flex, display_flex, display_grid,
 @@ -1134,7 +1139,7 @@ namespace litehtml
             m_css->get_display() == display_table_caption || is_root() || m_css->get_float() != float_none ||
             m_css->get_position() == element_position_absolute || m_css->get_position() == element_position_fixed ||
@@ -6513,9 +6735,18 @@ index dad12a7..c6940cd 100644
  
      pixel_t litehtml::element::v_scroll(pixel_t dy) const
 diff --git a/src/flex_item.cpp b/src/flex_item.cpp
-index f05dd1d..f3cb0af 100644
+index f05dd1d..5d60870 100644
 --- a/src/flex_item.cpp
 +++ b/src/flex_item.cpp
+@@ -248,7 +248,7 @@ void litehtml::flex_item_row_direction::direction_specific_init(const litehtml::
+     if(!el->css().get_min_width().is_auto_or_none())
+     {
+         min_size = width_value(el->css().get_min_width()) + el->render_offset_width();
+-    } else if(is_scrollable_overflow(el->css().get_overflow_x()))
++    } else if(is_scrollable_overflow(el->css().get_overflow_x()) || el->css().is_unrolled())
+     {
+         min_size = el->content_offset_width();
+     } else if(width.is_auto_or_none())
 @@ -509,7 +509,8 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
          {
              auto measured_height = el->height();
@@ -7880,7 +8111,7 @@ index dc79d14..fa33a6c 100644
          {
              return;
 diff --git a/src/render_item.cpp b/src/render_item.cpp
-index 8d7e381..66ecdb6 100644
+index 8d7e381..ee633dd 100644
 --- a/src/render_item.cpp
 +++ b/src/render_item.cpp
 @@ -48,11 +48,17 @@ namespace
@@ -8198,7 +8429,7 @@ index 8d7e381..66ecdb6 100644
      // https://drafts.fxtf.org/compositing-1/#mix-blend-mode — a blend mode other than normal
      // creates a stacking context. Table internal boxes are excluded for the same reason as opacity.
 -    if(css.get_mix_blend_mode() != mix_blend_mode_normal && supports_atomic_painting(css))
-+    if((css.get_mix_blend_mode() != mix_blend_mode_normal || css.get_effects() || src_el()->is_animated()) &&
++    if((css.get_mix_blend_mode() != mix_blend_mode_normal || css.is_isolated() || css.get_effects() || src_el()->is_animated()) &&
 +       supports_atomic_painting(css))
      {
          return true;
@@ -8347,7 +8578,7 @@ index ded6d69..ef61af2 100644
              {
                  table_cell* cell = m_grid->cell(col, row);
 diff --git a/src/style.cpp b/src/style.cpp
-index 165b2ff..1e83495 100644
+index 165b2ff..72e1db0 100644
 --- a/src/style.cpp
 +++ b/src/style.cpp
 @@ -295,7 +295,7 @@ namespace litehtml
@@ -8359,7 +8590,15 @@ index 165b2ff..1e83495 100644
          {_background_origin_,      background_box_strings              },
  
          {_mask_repeat_,            background_repeat_strings           },
-@@ -416,6 +416,65 @@ namespace litehtml
+@@ -314,6 +314,7 @@ namespace litehtml
+ 
+         {_caption_side_,           caption_side_strings                },
+         {_mix_blend_mode_,         mix_blend_mode_strings              },
++        {_isolation_,              isolation_strings                   },
+         {_object_fit_,             object_fit_strings                  },
+         {_container_type_,         container_type_strings              },
+ 
+@@ -416,6 +417,65 @@ namespace litehtml
          add_declarations(decls, baseurl, container, mode);
      }
  
@@ -8425,7 +8664,7 @@ index 165b2ff..1e83495 100644
      void style::add_declarations(raw_declaration::vector& decls, const std::string& baseurl,
                                   document_container* container, document_mode mode)
      {
-@@ -426,6 +485,17 @@ namespace litehtml
+@@ -426,6 +486,24 @@ namespace litehtml
              // Note: decl.value is already componentized, see consume_qualified_rule and consume_style_block_contents.
              // Note: decl.value may be empty.
              std::string     name = decl.name.substr(0, 2) == "--" ? decl.name : lowcase(decl.name);
@@ -8440,10 +8679,17 @@ index 165b2ff..1e83495 100644
 +                    name = plain;
 +                }
 +            }
++            if(name.size() > 20 && name.compare(0, 7, "border-") == 0 && name.compare(name.size() - 7, 7, "-radius") == 0)
++            {
++                // Corners by reading direction; nearly all pages that use them read from left to right.
++                const std::string corner = name.substr(7, name.size() - 14);
++                name = corner == "start-start" ? "border-top-left-radius" : corner == "start-end" ? "border-top-right-radius"
++                     : corner == "end-start" ? "border-bottom-left-radius" : corner == "end-end" ? "border-bottom-right-radius" : name;
++            }
              const string_id id   = _id(name);
              if(mode == quirks_mode && accepts_quirky_length(id))
              {
-@@ -440,8 +510,13 @@ namespace litehtml
+@@ -440,8 +518,13 @@ namespace litehtml
                      }
                  }
              }
@@ -8457,7 +8703,7 @@ index 165b2ff..1e83495 100644
      }
  
      bool has_var(const css_token_vector& tokens)
-@@ -577,6 +652,28 @@ namespace litehtml
+@@ -577,6 +660,34 @@ namespace litehtml
          if(value.size() == 1 && value[0].type == IDENT && _s(name).substr(0, 2) != "--")
          {
              const std::string ident = value[0].ident();
@@ -8483,10 +8729,16 @@ index 165b2ff..1e83495 100644
 +                add_parsed_property(_appearance_, property_value(static_cast<int>(appearance_none), important));
 +                return;
 +            }
++            if(ident == "inherit" && is_one_of(name, _border_radius_, _border_top_left_radius_, _border_top_right_radius_,
++                                               _border_bottom_right_radius_, _border_bottom_left_radius_))
++            {
++                add_css_wide_keyword(name, property_value(inherit{}, important)); // a corner is two properties here
++                return;
++            }
              if(ident == "initial" || ident == "unset")
              {
                  const auto alias = logical_property_alias(name);
-@@ -709,6 +806,14 @@ namespace litehtml
+@@ -709,6 +820,14 @@ namespace litehtml
  
          // valid only if value contains a single token
          css_token val = value.size() == 1 ? value[0] : css_token();
@@ -8501,7 +8753,7 @@ index 165b2ff..1e83495 100644
          // nonempty if value is a single identifier
          std::string ident = val.ident();
  
-@@ -974,6 +1079,57 @@ namespace litehtml
+@@ -974,6 +1093,57 @@ namespace litehtml
                  add_parsed_property(name, property_value(ops, important));
                  return;
              }
@@ -8559,7 +8811,15 @@ index 165b2ff..1e83495 100644
          case _transform_origin_:
              parse_transform_origin(value, important);
              return;
-@@ -1111,6 +1267,69 @@ namespace litehtml
+@@ -1031,6 +1201,7 @@ namespace litehtml
+         case _caption_side_:
+         case _container_type_:
+         case _mix_blend_mode_:
++        case _isolation_:
+         case _object_fit_:
+ 
+             if(auto index = m_valid_values.at(name).value_index(ident); index.has_value())
+@@ -1111,6 +1282,69 @@ namespace litehtml
              }
              break;
  
@@ -8629,7 +8889,7 @@ index 165b2ff..1e83495 100644
          // auto || <ratio>
          // https://drafts.csswg.org/css-sizing-4/#aspect-ratio
          case _aspect_ratio_:
-@@ -1289,6 +1508,7 @@ namespace litehtml
+@@ -1289,6 +1523,7 @@ namespace litehtml
                  return inherit_property(name, important);
              }
              // fallthrough
@@ -8637,7 +8897,7 @@ index 165b2ff..1e83495 100644
          case _background_color_:
          case _border_top_color_:
          case _border_bottom_color_:
-@@ -2743,7 +2963,7 @@ namespace litehtml
+@@ -2743,7 +2978,7 @@ namespace litehtml
              else if(!origin_found && parse_keyword(tokens[i], bg.m_origin[0], background_box_strings))
              {
                  origin_found = true, bg.m_clip[0] = bg.m_origin[0];
@@ -8646,7 +8906,101 @@ index 165b2ff..1e83495 100644
              {
                  clip_found = true;
              } else
-@@ -2935,6 +3155,44 @@ namespace litehtml
+@@ -2820,7 +3055,80 @@ namespace litehtml
+     // https://www.w3.org/TR/css-values-4/#position
+     // <bg-position> = [ left | center | right | top | bottom | <length-percentage> ] |
+     //   [ left | center | right | <length-percentage> ]  [ top | center | bottom | <length-percentage> ]
+-    // Side-relative values (like bottom 10%) are not supported, so only 1 or 2 values are parsed (not 3 or 4).
++    // or, counted from a side: [ left | right ] <length-percentage>? [ top | bottom | center ] <length-percentage>?, in any order
++    static bool parse_bg_position_from_sides(const css_token_vector& tokens, int& index, css_length& x, css_length& y)
++    {
++        int        i     = index;
++        css_length at_x, at_y;
++        bool       has_x = false, has_y = false, distance = false, centered = false;
++        for(int part = 0; part < 2; part++)
++        {
++            const auto& side = at(tokens, i);
++            if(side.type != IDENT)
++            {
++                return false;
++            }
++            const std::string name = lowcase(side.ident());
++            if(!is_one_of(name, "left", "right", "top", "bottom", "center"))
++            {
++                return false;
++            }
++            i++;
++            if(name == "center")
++            {
++                if(centered)
++                {
++                    return false;
++                }
++                centered = true;
++                continue;
++            }
++            const bool across = name == "left" || name == "right", far_side = name == "right" || name == "bottom";
++            bool&      has    = across ? has_x : has_y;
++            css_length away;
++            if(has)
++            {
++                return false;
++            }
++            has = true;
++            css_length& to = across ? at_x : at_y;
++            to.set_value(far_side ? 100.f : 0.f, css_units_percentage);
++            if(away.from_token(at(tokens, i), f_length_percentage))
++            {
++                distance = true;
++                if(far_side)
++                {
++                    css_token sum(CV_FUNCTION, "calc"), minus(css_token_type('-'));
++                    minus.whitespace_before = minus.whitespace_after = true;
++                    sum.value = {css_token(PERCENTAGE, 100), minus, tokens[i]};
++                    if(!to.from_token(sum, f_length_percentage))
++                    {
++                        return false;
++                    }
++                } else
++                {
++                    to = away;
++                }
++                i++;
++            }
++        }
++        if(!distance || (!has_x && !has_y))
++        {
++            return false; // one or two values: below
++        }
++        if(!has_x)
++        {
++            at_x.set_value(50, css_units_percentage);
++        }
++        if(!has_y)
++        {
++            at_y.set_value(50, css_units_percentage);
++        }
++        x     = at_x;
++        y     = at_y;
++        index = i;
++        return true;
++    }
+     bool parse_bg_position(const css_token_vector& tokens, int& index, css_length& x, css_length& y,
+                            bool convert_keywords_to_percents)
+     {
+@@ -2833,6 +3141,11 @@ namespace litehtml
+             center = background_position_center
+         };
+ 
++        if(parse_bg_position_from_sides(tokens, index, x, y))
++        {
++            return true;
++        }
++
+         css_length a, b;
+ 
+         if(!a.from_token(at(tokens, index), f_length_percentage, background_position_strings))
+@@ -2935,6 +3248,44 @@ namespace litehtml
              return true;
          }
  
@@ -8691,7 +9045,7 @@ index 165b2ff..1e83495 100644
          if(parse_gradient(tok, bg_image.m_gradient, container))
          {
              bg_image.type = image::type_gradient;
-@@ -3972,25 +4230,28 @@ namespace litehtml
+@@ -3972,25 +4323,28 @@ namespace litehtml
  
      void style::add_parsed_property(string_id name, const property_value& propval)
      {
@@ -9624,7 +9978,7 @@ index 3873c64..6e76d99 100644
              {
                  // Universal ::selection rules are collected by the document once; only the scoped ones are kept
 diff --git a/src/web_color.cpp b/src/web_color.cpp
-index 4893bcc..62fe0d2 100644
+index 4893bcc..1cf3b53 100644
 --- a/src/web_color.cpp
 +++ b/src/web_color.cpp
 @@ -3,6 +3,8 @@
@@ -9674,7 +10028,7 @@ index 4893bcc..62fe0d2 100644
          // For historical reasons, if the saturation is less than 0% it is clamped to 0% at parsed-value time, before
          // being converted to an sRGB color.
          if(sat < 0)
-@@ -477,9 +501,364 @@ namespace litehtml
+@@ -477,9 +501,402 @@ namespace litehtml
      }
  
      // https://drafts.csswg.org/css-color-5/#typedef-color-function
@@ -9798,7 +10152,8 @@ index 4893bcc..62fe0d2 100644
 +
 +    // oklch() oklab() lch() lab() color(), and any of them or rgb() with "from <color>"
 +    static bool parse_wide_func(const css_token& tok, web_color& color, document_container* container)
-+    {
+     {
+-        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color);
 +        if(tok.type != CV_FUNCTION)
 +        {
 +            return false;
@@ -10034,14 +10389,51 @@ index 4893bcc..62fe0d2 100644
 +    }
 +
 +    bool parse_func_color(const css_token& tok, web_color& color, document_container* container)
-     {
--        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color);
++    {
++        // hsl(171deg, 100%, calc(41% - 5%)): many a design makes its colors from such sums. What starts from
++        // another color ("from ...") does its own, with letters in them.
++        if(tok.type == CV_FUNCTION && !(tok.value.size() && tok.value[0].type == IDENT && lowcase(tok.value[0].name()) == "from") &&
++           is_one_of(lowcase(tok.name()), "rgb", "rgba", "hsl", "hsla", "hwb", "oklch", "oklab", "lch", "lab"))
++        {
++            css_token                                        plain;
++            const std::function<bool(const css_token_vector&)> angles = [&](const css_token_vector& list) {
++                return std::any_of(list.begin(), list.end(), [&](const css_token& t) {
++                    return t.type == DIMENSION || ((t.type == CV_FUNCTION || t.type == ROUND_BLOCK) && angles(t.value));
++                });
++            };
++            for(size_t i = 0; i < tok.value.size(); i++)
++            {
++                double sum;
++                bool   percent;
++                if(tok.value[i].type != CV_FUNCTION || !calc_number(tok.value[i], sum, &percent))
++                {
++                    continue;
++                }
++                if(plain.type != CV_FUNCTION)
++                {
++                    plain = tok;
++                }
++                if(!percent && angles(tok.value[i].value))
++                {
++                    sum *= 180 / std::acos(-1.0); // it was counted in radians
++                }
++                css_token& t      = plain.value[i];
++                const bool before = t.whitespace_before, after = t.whitespace_after;
++                t                   = css_token(percent ? PERCENTAGE : NUMBER, float(percent ? sum * 100 : sum));
++                t.whitespace_before = before;
++                t.whitespace_after  = after;
++            }
++            if(plain.type == CV_FUNCTION)
++            {
++                return parse_func_color(plain, color, container);
++            }
++        }
 +        return parse_rgb_func(tok, color) || parse_hsl_func(tok, color) || parse_wide_func(tok, color, container) ||
 +               parse_color_mix(tok, color, container) || parse_light_dark(tok, color, container);
      }
  
      std::string resolve_name(const std::string& name, document_container* container)
-@@ -523,7 +902,7 @@ namespace litehtml
+@@ -523,7 +940,7 @@ namespace litehtml
      // https://drafts.csswg.org/css-color-5/#typedef-color
      bool parse_color(const css_token& tok, web_color& color, document_container* container)
      {

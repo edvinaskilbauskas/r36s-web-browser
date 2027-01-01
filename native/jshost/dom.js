@@ -514,18 +514,64 @@ const G_WeakRef = G.WeakRef;
 
 // ------------------------------------------------------------------ sizes and places
 /* pagehost knows them, but it works on its own time. So the first question about an element gets
- * a guess and marks it; from the next layout on, its real place comes along. Observers wait for that. */
-const MOST_WATCHED = 500;
-const watched = new Set(), places = new Map();      // ids; id -> [x, y, w, h] on the page, in CSS pixels
+ * a guess and marks it; from the next layout on, its real place comes along. Observers wait for that.
+ * Right after the reader pressed something, a script waits for the answer instead, see settle. */
+const MOST_WATCHED = 500, MOST_LOOKED_AT = 200;
+const watched = new Set(), places = new Map();      // ids; id -> [x, y, w, h] on the page with its borders, in CSS pixels, and the edges, see Edge
+const lookedAt = new Set();                         // those of them whose looks count, too: text like "display:flex;" comes last then
+const Edge = { border: 4, padding: 8, margin: 12 }, SIDES = ['Left', 'Top', 'Right', 'Bottom'];
 const batches = new Map();                          // number of a sent page -> the watched ids in it
 const view = { y: 0, w: 640, h: 422, page: 422, known: false };
 const observers = new Set(), wishes = new Map();    // those with targets; id -> where to scroll once it is known
 let batch = 0;
-function place(node) {
-  if (!node || !node.isConnected) return null;
+function watch(node, looks) {
   const id = idOf(node);
-  if (!watched.has(id) && watched.size < MOST_WATCHED) { watched.add(id); touch(node); dirty = true; }
-  return places.get(id) || null;
+  if (watched.has(id) ? looks && !lookedAt.has(id) && lookedAt.size < MOST_LOOKED_AT : watched.size < MOST_WATCHED) { watched.add(id); if (looks) lookedAt.add(id); touch(node); dirty = true; }
+  return id;
+}
+function place(node, looks) {
+  return node && node.isConnected ? places.get(watch(node, looks)) || null : null;
+}
+/** The same, but while the reader waits for what a press does, a menu should open at its first try and in its
+ *  right place, and a chart or a row of pictures gets its real width when the page loads: what was never measured, or was hidden and may have been shown just now, is asked for at once. */
+let patience = 0, settled = 0;                      // ms and times left for this, after a press and while the page loads
+function surely(node, looks) {
+  let p = place(node, looks);
+  const open = () => !p || looks && !looksOf(p) && p[2] + p[3] > 0 || dirty && !(p[2] + p[3]);
+  if (!open() || !node || !node.isConnected || working || settled < 1 || patience < 50 || loaded && (!view.known || clock() - gesture > 3000)) return p;
+  let n = 0;
+  for (let b = node.parentNode && node.parentNode.firstElementChild; b && n < 40; b = b.nextElementSibling, n++) if (b !== node) watch(b, looks);      // likely to be asked about next
+  if (!loaded) for (const c of [...document.getElementsByTagName('canvas')].slice(0, 20)) if (c.parentNode) { watch(c); watch(c.parentNode); }       // charts look for their room
+  const began = clock();
+  settled--; push(true);
+  for (const want = batch; ;) {
+    const left = patience - (clock() - began), line = left > 0 ? recv(left) : null;
+    if (line === null) { settled = 0; break; }
+    const m = receive(line);
+    if (m.t !== 'boxes') { backlog.push(m); continue; }
+    if (measured(m, true)) G_setTimeout(() => fire(G, 'resize', { bubbles: false }), 0);
+    if (m.n >= want) { G_setTimeout(look, 0); break; }
+  }
+  patience -= clock() - began;
+  return p = place(node, looks);
+}
+function looksOf(p) {
+  const text = p && p[p.length - 1];
+  if (typeof text !== 'string') return p && p.looks || null;
+  p.pop();
+  return p.looks = Object.assign(Object.create(null), Object.fromEntries(text.split(';').filter(Boolean).map(x => { const at = x.indexOf(':'); return [x.slice(0, at), x.slice(at + 1)]; })));
+}
+const round2 = v => `${Math.round(v * 100) / 100}px`;
+/** One of the widths around an element, like paddingLeft or borderTopWidth; undefined if it is not one or not known. */
+function edge(e, k) {
+  const m = /^(border|padding|margin)(Left|Top|Right|Bottom)?(Width|Style)?$/.exec(k);
+  if (!m || !e || e.nodeType !== 1 || m[3] && m[1] !== 'border' || m[1] === 'border' && !m[3] || isRoot(e)) return;
+  const p = place(e), at = s => p[Edge[m[1]] + SIDES.indexOf(s)] || 0;
+  if (!p || !(p[2] + p[3])) return;
+  const say = s => m[3] === 'Style' ? at(s) ? 'solid' : 'none' : round2(at(s));
+  if (m[2]) return say(m[2]);
+  const [l, t, r, b] = SIDES.map(say);
+  return l !== r ? `${t} ${r} ${b} ${l}` : t !== b ? `${t} ${r} ${b}` : t !== r ? `${t} ${r}` : t;
 }
 /** For getComputedStyle: the styles are pagehost's business, so this is what can be told from here. */
 const INLINE = new Set('a abbr b bdi bdo br cite code data dfn em font i img input kbd label mark q s samp select small span strong sub sup svg textarea time u var button canvas video audio'.split(' '));
@@ -571,19 +617,23 @@ for (const side of ['Top', 'Right', 'Bottom', 'Left']) Object.assign(INITIAL, { 
 for (const at of ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight']) INITIAL[`border${at}Radius`] = '0px';
 const FROM_PARENT = new Set('color fontSize fontWeight fontStyle fontFamily lineHeight letterSpacing wordSpacing textAlign textTransform textIndent whiteSpace wordBreak direction writingMode visibility cursor pointerEvents listStyleType colorScheme'.split(' '));
 const WEIGHTS = { B: '700', STRONG: '700', TH: '700', H1: '700', H2: '700', H3: '700', H4: '700', H5: '700', H6: '700' };
+const LOOKS = new Set('position float visibility overflow overflowX overflowY textAlign whiteSpace textTransform boxSizing flexDirection fontSize lineHeight opacity zIndex color backgroundColor'.split(' '));
+const around = (p, i, at) => (p[at + i] || 0) + (p[at + 2 + i] || 0);      // both sides of a box: i 0 is across, 1 is down
 const inRgb = v => { const m = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(v); if (!m) return v; const h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1], n = parseInt(h, 16); return `rgb(${n >> 16}, ${n >> 8 & 255}, ${n & 255})`; };
 function computedStyle(e) {
   const own = n => n && n.nodeType === 1 && n.hasAttribute('style') && n.style || null;
   const told = k => {         // a property in camelCase
     let v = own(e) && e.style[k];
     if (typeof v === 'string' && v && v !== 'inherit' && !(k === 'width' || k === 'height') ) return /color$/i.test(k) ? inRgb(v) : v;
-    if (k === 'display') return shownAs(e);
+    if (k === 'display') { const before = dirty, now = shownAs(e), p = now !== 'none' && e && e.nodeType === 1 && !isRoot(e) && surely(e, true), l = looksOf(p); return l && l.display && !(l.display === 'none' && dirty) ? l.display : !l && p && !before && !(p[2] + p[3]) && now === 'block' ? 'none' : now; }
     if (k === 'width' || k === 'height') {
       if (v && /^[\d.]+px$/.test(v)) return v;
       if (!e || e.nodeType !== 1 || !e.isConnected || shownAs(e) === 'none') return v || 'auto';
-      const box = isRoot(e) ? [0, 0, view.w, view.page] : place(e);
-      return box ? `${Math.round(box[k === 'width' ? 2 : 3] * 100) / 100}px` : v || 'auto';
+      const box = isRoot(e) ? [0, 0, view.w, view.page] : surely(e, true), i = k === 'width' ? 0 : 1, l = looksOf(box);
+      return box ? round2(Math.max(0, box[2 + i] - (l && l.boxSizing === 'border-box' ? 0 : around(box, i, 4) + around(box, i, 8)))) : v || 'auto';
     }
+    v = edge(e, k); if (v !== undefined) return v;
+    if (LOOKS.has(k) && e && e.nodeType === 1 && !isRoot(e)) { const l = looksOf(place(e, true)); if (l && l[k] !== undefined) return l[k]; }
     if (FROM_PARENT.has(k)) for (let n = e; n && n.nodeType === 1; n = n.parentNode) {
       v = own(n) && n.style[k]; if (typeof v === 'string' && v && v !== 'inherit') return k === 'color' ? inRgb(v) : v;
       if (k === 'fontWeight' && WEIGHTS[n.nodeName]) return WEIGHTS[n.nodeName];
@@ -600,7 +650,7 @@ function computedStyle(e) {
 }
 const isRoot = e => e === document.documentElement || e === document.body;
 function rectOf(e, guess) {
-  let [x, y, w, h] = isRoot(e) ? [0, 0, view.w, view.page] : place(e) || [0, view.y, guess, 24];
+  let [x, y, w, h] = isRoot(e) ? [0, 0, view.w, view.page] : surely(e) || [0, view.y, guess, 24];
   y -= view.y;
   return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h, toJSON() { return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h }; } };
 }
@@ -609,7 +659,8 @@ function scrollPage(y, smooth) {                    // only where the reader has
   if (clock() - gesture < 5000 && Math.abs(y - view.y) >= 1) send({ t: 'scroll', y });
 }
 const scrollArgs = (x, y) => x && typeof x === 'object' ? x.top : y;
-function measured(m) {
+/** True if the window has another size now. quiet: a script is at work, tell nobody yet. */
+function measured(m, quiet) {
   const sent = batches.get(m.n);
   for (const n of batches.keys()) if (n <= m.n) batches.delete(n);
   const first = !view.known, wide = view.w !== m.w;
@@ -618,6 +669,7 @@ function measured(m) {
   for (const [id, ...p] of m.b) { places.set(id, p); got.add(id); }
   if (sent) for (const id of sent) if (!got.has(id)) places.set(id, [0, 0, 0, 0]);     // not displayed
   for (const [id, block] of wishes) if (places.has(id)) { wishes.delete(id); scrollTowards(places.get(id), block); }
+  if (quiet) return wide && loaded && !first;
   if (wide && loaded && !first) fire(G, 'resize', { bubbles: false });
   look();
 }
@@ -682,11 +734,11 @@ class IntersectionObserver extends Observer {
 }
 class ResizeObserver extends Observer {
   _entry(e, p, s) {
-    const [, , w, h] = p || [0, 0, view.w, 24];
+    const all = p || [0, 0, view.w, 24], inside = i => Math.max(0, all[2 + i] - around(all, i, 4) - around(all, i, 8)), w = inside(0), h = inside(1);
     if (s.last && Math.abs(s.last[0] - w) < 1 && Math.abs(s.last[1] - h) < 1) return null;
     s.last = [w, h];
-    const size = [{ inlineSize: w, blockSize: h }];
-    return { target: e, contentRect: { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h }, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
+    const size = (w, h) => [{ inlineSize: w, blockSize: h }], x = all[8] || 0, y = all[9] || 0;
+    return { target: e, contentRect: { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h }, borderBoxSize: size(all[2], all[3]), contentBoxSize: size(w, h), devicePixelContentBoxSize: size(w, h) };
   }
 }
 
@@ -731,10 +783,12 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   for (const p of [E, proto('HTMLStyleElement'), proto('HTMLLinkElement')]) define(p, 'sheet', { get() { return this.localName === 'style' || this.localName === 'link' ? sheetOf(this) : undefined; } });
   method(E, 'getBoundingClientRect', function () { return rectOf(this, wide); });
   method(E, 'getClientRects', function () { const r = rectOf(this, wide); return r.width || r.height ? [r] : []; });
-  const size = (n, guess) => function () { const p = isRoot(this) ? [0, 0, view.w, view.page] : place(this); return p ? Math.round(p[n]) : guess; };
-  const inner = (n, guess) => { const f = size(n, guess); return function () { return isRoot(this) ? Math.round(n === 2 ? view.w : view.h) : f.call(this); }; };
-  for (const [k, f] of [['offsetWidth', size(2, wide)], ['offsetHeight', size(3, 24)], ['scrollWidth', size(2, wide)], ['scrollHeight', size(3, 422)],
-    ['clientWidth', inner(2, wide)], ['clientHeight', inner(3, 422)], ['offsetTop', size(1, 0)], ['offsetLeft', size(0, 0)], ['clientTop', () => 0], ['clientLeft', () => 0]])
+  const size = (n, guess) => function () { const p = isRoot(this) ? [0, 0, view.w, view.page] : surely(this); return p ? Math.round(p[n]) : guess; };
+  // Without the borders.
+  const inner = (n, guess, whole) => function () { if (isRoot(this)) return Math.round(n === 2 ? view.w : whole ? view.page : view.h); const p = surely(this); return p ? Math.round(p[n] - around(p, n - 2, 4)) : guess; };
+  const border = i => function () { const p = !isRoot(this) && place(this); return p ? Math.round(p[4 + i] || 0) : 0; };
+  for (const [k, f] of [['offsetWidth', size(2, wide)], ['offsetHeight', size(3, 24)], ['scrollWidth', inner(2, wide)], ['scrollHeight', inner(3, 422, true)],
+    ['clientWidth', inner(2, wide)], ['clientHeight', inner(3, 422)], ['offsetTop', size(1, 0)], ['offsetLeft', size(0, 0)], ['clientTop', border(1)], ['clientLeft', border(0)]])
     define(E, k, { get: f });
   // Places are counted from the page, so the page is what everything is placed in.
   define(E, 'offsetParent', { get() { if (isRoot(this)) return null; const p = place(this); return p && !p[2] && !p[3] ? null : document.body; } });
@@ -1113,7 +1167,7 @@ function serialize() {
     const live = name === 'iframe' && embeds && embeds.number(node);
     if (live) s += ` data-live="${live}"`;
     const id = watched.size && ids.get(node);
-    if (id && watched.has(id)) { seen.add(id); inOrder.push(id); s += ` data-jsn="${id}"`; }
+    if (id && watched.has(id)) { seen.add(id); inOrder.push(id); s += ` data-jsn="${id}${lookedAt.has(id) ? 's' : ''}"`; }
     // Containers that listen on behalf of what is inside them are not targets.
     if (control || name === 'label' && fileFor(node) || (listens || clickable.has(node)) &&
         !node.querySelector('a[href],button,input,select,textarea,[onclick]') && node.textContent.length < 300)
@@ -1141,7 +1195,7 @@ function serialize() {
   if (adopted) style(adopted);
   for (const id of watched) if (!seen.has(id)) {
     const e = byId.get(id).deref();
-    if (e && e.isConnected) places.set(id, [0, 0, 0, 0]); else { watched.delete(id); places.delete(id); }
+    if (e && e.isConnected) places.set(id, [0, 0, 0, 0]); else { watched.delete(id); lookedAt.delete(id); places.delete(id); }
   }
   return ['<!DOCTYPE html>' + out.join(''), seen];
 }
@@ -1323,7 +1377,7 @@ function beginWorker(w) {
   stages = [() => execute(null, w.code, base, w.module)];
 }
 function begin(o) {
-  started = clock(); allowAds = !!o.ads; preferDark(!!o.dark);
+  started = clock(); patience = 1500; settled = 2; allowAds = !!o.ads; preferDark(!!o.dark);
   docURL = new URL(o.url); base = o.url; states[0][1] = docURL.href; cookies = o.cookies;
   if (o.frame) { referrer = o.frame.referrer; above = o.frame.above; }
   install(o);
@@ -1556,13 +1610,13 @@ function handle(m) {
   else if (m.t === 'goback') { used++; gesture = clock(); history.go(-1); }
   else if (m.t === 'files') {
     const ref = byId.get(m.node), node = ref && ref.deref();
-    gesture = clock(); used++;
+    gesture = clock(); used++; patience = 700; settled = 6;
     if (isFile(node)) { choose(node, m.files.map(f => new Chosen(f))); guard(() => { fire(node, 'input'); fire(node, 'change'); }); }
     G_setTimeout(() => { push(true); send({ t: 'done', seq: m.seq }); }, 0);
   }
   else if (m.t === 'click' || m.t === 'input') {
     const ref = byId.get(m.node), node = ref && ref.deref();
-    gesture = clock(); used++;
+    gesture = clock(); used++; patience = 700; settled = 6;
     if (node && node.isConnected) { if (m.t === 'click') { pressed = m.at || null; guard(activate, null, node); pressed = null; } else guard(userInput, null, node, m.value, m.enter); }
     // Promises first, then tell the browser we are through with this one.
     G_setTimeout(() => { push(true); send({ t: 'done', seq: m.seq }); }, 0);

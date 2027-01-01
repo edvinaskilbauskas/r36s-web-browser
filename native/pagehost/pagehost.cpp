@@ -2010,16 +2010,67 @@ struct Words
     }
 };
 
-/** Where the elements are that the page's scripts have asked about: number, x, y, w, h in CSS pixels. */
 static bool scripts_ask;
+/** What getComputedStyle has to tell about an element, as far as the style sheets decide it. */
+static std::string looks_of(const lh::element::ptr& el)
+{
+    const auto& css = el->css();
+    std::string s;
+    char b[96];
+    const auto say = [&](const char* name, const std::string_view value) { s += name; s += ':'; s += value; s += ';'; };
+    const auto color = [&](const char* name, const lh::web_color& c)
+    {
+        if(c.alpha == 255) snprintf(b, sizeof b, "rgb(%d, %d, %d)", c.red, c.green, c.blue);
+        else snprintf(b, sizeof b, "rgba(%d, %d, %d, %.3g)", c.red, c.green, c.blue, c.alpha / 255.0);
+        say(name, b);
+    };
+    const auto number = [&](const char* name, float v, const char* unit) { snprintf(b, sizeof b, "%.5g%s", v, unit); say(name, b); };
+    say("display", lh::style_display_strings[css.get_display()]);
+    say("position", lh::element_position_strings[css.get_position()]);
+    say("float", lh::element_float_strings[css.get_float()]);
+    say("visibility", lh::visibility_strings[css.get_visibility()]);
+    say("overflowX", lh::overflow_strings[css.get_overflow_x()]);
+    say("overflowY", lh::overflow_strings[css.get_overflow_y()]);
+    say("overflow", lh::overflow_strings[css.get_overflow_y()]);
+    say("textAlign", lh::text_align_strings[css.get_text_align()]);
+    say("whiteSpace", lh::white_space_strings[css.get_white_space()]);
+    say("textTransform", lh::text_transform_strings[css.get_text_transform()]);
+    say("boxSizing", lh::box_sizing_strings[css.get_box_sizing()]);
+    if(css.get_display() == lh::display_flex || css.get_display() == lh::display_inline_flex) say("flexDirection", lh::flex_direction_strings[css.get_flex_direction()]);
+    number("fontSize", css.get_font_size().value(), "px");
+    if(!css.line_height().css_value.is_predefined()) number("lineHeight", css.line_height().computed_value.value(), "px");
+    number("opacity", css.get_opacity(), "");
+    if(css.get_position() != lh::element_position_static && css.get_z_index()) number("zIndex", float(css.get_z_index()), "");
+    color("color", css.get_color());
+    color("backgroundColor", css.get_bg().m_color);
+    return s;
+}
+/** Where the elements are that the page's scripts ask about, in CSS pixels: the box with its borders, as
+ *  getBoundingClientRect has it, then borders, padding and margins (left, top, right, bottom), and for
+ *  those with an "s" after their number how they look. */
 static void measure(const lh::element::ptr& el, std::string& out, Rects& r, int depth = 0)
 {
-    if(depth > 500 || el->is_text() || el->css().get_display() == lh::display_none) return;
+    if(depth > 500 || el->is_text()) return;
+    const bool gone = el->css().get_display() == lh::display_none;
     if(const char* n = el->get_attr("data-jsn"))
     {
+        const bool styled = n[strspn(n, "0123456789")] == 's';
+        if(gone && !styled) return;
         lh::position p = el->get_placement();
+        lh::margins edges[3] = {};
+        std::shared_ptr<lh::render_item> item;
+        for(auto& weak : el->renders()) if((item = weak.lock())) break;
+        if(item && !gone) edges[0] = item->get_borders(), edges[1] = item->get_paddings(), edges[2] = item->get_margins();
         std::vector<lh::position> l;
-        if(el->css().get_display() == lh::display_inline || p.width.value() <= 0) r.boxes(el, l);
+        const bool line = el->css().get_display() == lh::display_inline && el->css().get_position() != lh::element_position_absolute && el->css().get_float() == lh::float_none;
+        if(!line && !gone)
+        {
+            p.width = max(0.f, p.width.value()); p.height = max(0.f, p.height.value());
+            p.x -= edges[0].left + edges[1].left; p.width += edges[0].left + edges[1].left + edges[0].right + edges[1].right;
+            p.y -= edges[0].top + edges[1].top; p.height += edges[0].top + edges[1].top + edges[0].bottom + edges[1].bottom;
+        }
+        if(gone) p = lh::position();
+        else if(line || p.width.value() <= 0) r.boxes(el, l);
         if(!l.empty())
         {
             float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
@@ -2029,8 +2080,13 @@ static void measure(const lh::element::ptr& el, std::string& out, Rects& r, int 
         }
         put<uint32_t>(out, uint32_t(atoi(n)));
         put<float>(out, p.x.value()); put<float>(out, p.y.value()); put<float>(out, p.width.value()); put<float>(out, p.height.value());
+        for(auto& e : edges)
+            put<float>(out, e.left.value()), put<float>(out, e.top.value()), put<float>(out, e.right.value()), put<float>(out, e.bottom.value());
+        const std::string looks = styled ? looks_of(el) : std::string();
+        put<uint16_t>(out, uint16_t(looks.size()));
+        out += looks;
     }
-    for(auto& c : el->children()) measure(c, out, r, depth + 1);
+    if(!gone) for(auto& c : el->children()) measure(c, out, r, depth + 1);
 }
 
 /** Does this box show anything that could lie on top of something else? */

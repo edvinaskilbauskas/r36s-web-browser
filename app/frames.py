@@ -68,9 +68,10 @@ class Rewrite(HTMLParser):
                     or self.numbers is None and name in ("data-drawn", "data-jsn", "data-scope"):
                 continue
             if name == "data-jsn":
-                if not value.isdigit() or int(value) >= 10000000:
+                number = value[:-1] if value.endswith("s") else value       # "s": and how it looks
+                if not (number.isascii() and number.isdigit()) or int(number) >= 10000000:
                     continue
-                value = str(self.numbers + int(value))
+                value = str(self.numbers + int(number)) + value[len(number):]
             seen.add(name)
             if name == "data-t":
                 if not (value.isdigit() and int(value) < self.count):
