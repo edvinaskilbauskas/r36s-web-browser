@@ -87,6 +87,8 @@ echo "== dom.js"
 mkdir -p dom
 cp "$SRC/jshost/package.json" "$SRC/jshost/package-lock.json" dom/
 (cd dom && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null)
+# Lists that change along with the page, templates, components, who is told about changes: see the patch.
+(cd dom/node_modules/linkedom && git init -q && git apply "$SRC/jshost/linkedom.patch")
 # Stands in for linkedom's optional native module. It must work: linkedom calls
 # it for every <canvas>, and an exception there would lose the whole page.
 echo "module.exports = { createCanvas: (width, height) => ({ width, height, getContext: () => null, toDataURL: () => 'data:,' }) };" > dom/no-canvas.js

@@ -12,11 +12,13 @@ import 'core-js/actual/structured-clone';
 import 'core-js/actual/atob';
 import 'core-js/actual/btoa';
 import { parseHTML } from 'linkedom';
-import { NEXT, VALUE } from 'linkedom-symbols';
+import { MUTATION_OBSERVER, NEXT, VALUE } from 'linkedom-symbols';
 import { WRITTEN, touch, speedUpStyles, speedUpParser, speedUpClasses, speedUpDom, escapeText, escapeAttribute, eachAttribute, eachChild } from './fast.js';
 import { addCanvas, contextOf } from './canvas.js';
 import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
+import { addEvents } from './events.js';
+import { addFiner } from './finer.js';
 import { EVENTS, addMedia } from './media.js';
 import { addNewer, knownProperty, nameThings } from './newer.js';
 import { addFrames } from './frames.js';
@@ -281,7 +283,7 @@ class Request {
     const from = input instanceof Request ? input : {};
     this.url = absolute(from.url || input); this.method = (o.method || from.method || 'GET').toUpperCase();
     this.headers = new Headers(o.headers || from.headers); this._body = o.body ?? from._body ?? null;
-    this.credentials = o.credentials || from.credentials || 'same-origin'; this.signal = o.signal || from.signal || null;
+    this.credentials = o.credentials || from.credentials || 'same-origin'; this.signal = o.signal || from.signal || null; this.mode = o.mode || from.mode || 'cors'; this.cache = o.cache || 'default'; this.redirect = o.redirect || 'follow'; this.referrer = 'about:client'; this.integrity = o.integrity || ''; this.keepalive = !!o.keepalive;
   }
   clone() { return new Request(this); }
   text() { return Promise.resolve(this._body == null ? '' : String(this._body)); }
@@ -325,7 +327,7 @@ function problem(e) {
   log(e);
   if (inProblem) return;
   inProblem = true;
-  try { const ev = new window.Event('error'); ev.error = e; ev.message = String(e); listeners.dispatch('error', ev); if (typeof G.onerror === 'function') G.onerror(String(e), base, 0, 0, e); } catch {}
+  try { const ev = new window.ErrorEvent('error', { cancelable: true }); ev.error = e; ev.message = 'Uncaught ' + e; ev.filename = base; ev.lineno = ev.colno = 0; listeners.dispatch('error', ev); if (typeof G.onerror === 'function') G.onerror('Uncaught ' + e, base, 0, 0, e); } catch {}
   inProblem = false;
 }
 
@@ -337,15 +339,9 @@ function until(o, stop) {
   if (signal.aborted) return false;
   signal.addEventListener('abort', stop); return true;
 }
-const listeners = {
-  m: new Map(),
-  add(type, f, o) { if (!f || !until(o, () => this.remove(type, f))) return; if (!this.m.has(type)) this.m.set(type, []); const l = this.m.get(type); if (!l.some(x => x.f === f)) l.push({ f, once: !!(o && o.once) }); },
-  remove(type, f) { const l = this.m.get(type); if (l) this.m.set(type, l.filter(x => x.f !== f)); },
-  dispatch(type, ev) {
-    for (const x of [...(this.m.get(type) || [])]) { if (x.once) this.remove(type, x.f); guard(x.f, G, ev); }
-    if (type !== 'error' && typeof G['on' + type] === 'function') guard(G['on' + type], G, ev);
-  },
-};
+/** What events.js says: add(target, type, f, options), remove(...), dispatch(target, event). */
+let events = null;
+const listeners = { dispatch: (type, ev) => events.dispatch(G, ev) };
 /** Events that did not come from a script, for isTrusted. pretended: a script calls click(). */
 const real = new WeakSet();
 let pretended = false;
@@ -356,15 +352,12 @@ function messageEvent(data, more) {
   real.add(e);
   return e;
 }
+const KIND = { submit: 'SubmitEvent', input: 'InputEvent', keydown: 'KeyboardEvent', keyup: 'KeyboardEvent', keypress: 'KeyboardEvent', focus: 'FocusEvent', blur: 'FocusEvent', focusin: 'FocusEvent', focusout: 'FocusEvent' };
 function fire(target, type, init = {}, Kind) {
-  const ev = new (Kind || window.Event)(type, { bubbles: true, cancelable: true, composed: true, ...init });
+  const ev = new (Kind || window[KIND[type]] || window.Event)(type, { bubbles: true, cancelable: true, composed: true, ...init });
   for (const k in init) if (!(k in ev)) try { ev[k] = init[k]; } catch {}
   if (!pretended) real.add(ev);
-  if (target === G) listeners.dispatch(type, ev);
-  else {
-    target.dispatchEvent(ev);           // patched below: also reaches window
-  }
-  return !ev.defaultPrevented;
+  return events.dispatch(target, ev);
 }
 
 // ------------------------------------------------------------------ navigation
@@ -378,8 +371,8 @@ function navigate(to, replace = false, out = false) {         // out: of the fra
     if (old !== url) { if (replace) states[at] = [null, url]; else { states.length = ++at; states.push([null, url]); } }
     send({ t: 'url', url, jump: true, push: old !== url && !replace });
     if (old !== url) G_setTimeout(() => {
-      const p = new window.Event('popstate'); p.state = null; listeners.dispatch('popstate', p);     // routers listen to either
-      const e = new window.Event('hashchange'); e.oldURL = old; e.newURL = url; listeners.dispatch('hashchange', e); }, 0);
+      const p = new window.PopStateEvent('popstate'); listeners.dispatch('popstate', p);     // routers listen to either
+      const e = new window.HashChangeEvent('hashchange', { oldURL: old, newURL: url }); listeners.dispatch('hashchange', e); }, 0);
     return;
   }
   send({ t: 'nav', url, replace, out, user: clock() - gesture < 3000 });
@@ -406,7 +399,7 @@ const history = {
   go(n) {
     if (at + n < 0 || !states[at + n]) { if (n < 0) send({ t: 'back', user: clock() - gesture < 3000 }); return; }
     at += n; docURL.href = states[at][1]; send({ t: 'url', url: docURL.href, jump: docURL.href.includes('#') });
-    G_setTimeout(() => { const e = new window.Event('popstate'); e.state = history.state; listeners.dispatch('popstate', e); }, 0);
+    G_setTimeout(() => { const e = new window.PopStateEvent('popstate', { state: history.state }); listeners.dispatch('popstate', e); }, 0);
   },
   back() { this.go(-1); }, forward() { this.go(1); },
 };
@@ -509,7 +502,7 @@ host.source = url => {
 };
 
 // ------------------------------------------------------------------ DOM additions
-let nextId = 0, newer;
+let nextId = 0, newer, finer;
 const ids = new WeakMap(), byId = new Map();
 const clickable = new WeakSet();
 function idOf(node) {
@@ -757,11 +750,8 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
     method(E, k, () => {});
   method(E, 'animate', () => ({ finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, finish() {}, addEventListener() {}, set onfinish(f) { G_setTimeout(f, 0); } }));
   method(E, 'getAnimations', () => []);
-  method(E, 'attachInternals', () => ({ setFormValue() {}, setValidity() {}, states: new Set() }));
+  method(E, 'attachInternals', function () { const e = this; return { setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true, states: new Set(), labels: [], get form() { return e.closest('form'); }, get shadowRoot() { return rootOf(e); } }; });
   method(E, 'checkVisibility', () => true);
-  method(El, 'focus', function () { active = this; });
-  method(El, 'blur', () => { active = null; });
-  define(El, 'innerText', { get() { return this.textContent; }, set(v) { this.textContent = v; } });
   method(El, 'click', function () { byScript(() => activate(this)); });
   method(E, 'requestFullscreen', () => Promise.reject(new TypeError('no fullscreen')));
 
@@ -825,12 +815,6 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   method(dialog, 'close', function (v) { this.returnValue = v; this.removeAttribute('open'); fire(this, 'close', { bubbles: false }); });
   method(form, 'submit', function () { submitForm(this); });
   method(form, 'requestSubmit', function (by) { if (fire(this, 'submit', { submitter: by || null })) submitForm(this, by); });
-  method(form, 'reset', () => {});
-  define(form, 'elements', { get() {
-    const list = [...this.querySelectorAll('input,select,textarea,button')];
-    for (const e of list) for (const n of [e.getAttribute('name'), e.id]) if (n && !(n in list)) list[n] = e;
-    list.namedItem = n => list[n] || null;
-    return list; } });
   define(form, 'action', { get() { return absolute(this.getAttribute('action') || docURL.href); }, set(v) { this.setAttribute('action', v); } });
   define(form, 'method', { get() { return (this.getAttribute('method') || 'get').toLowerCase(); }, set(v) { this.setAttribute('method', v); } });
   for (const c of ['HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'HTMLButtonElement']) {
@@ -845,19 +829,10 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   const fragment = proto('DocumentFragment');       // jQuery relies on this emptying it
   define(fragment, 'textContent', { get() { return [...this.childNodes].map(n => n.textContent).join(''); }, set(v) { for (const n of [...this.childNodes]) n.remove(); if (v) this.appendChild(document.createTextNode(v)); } });
   method(form, 'checkValidity', () => true); method(form, 'reportValidity', () => true);
-  const input = proto('HTMLInputElement'), select = proto('HTMLSelectElement'), option = proto('HTMLOptionElement');
+  const input = proto('HTMLInputElement'), option = proto('HTMLOptionElement');
   define(input, 'value', { get() { return this.getAttribute('value') ?? (/^(checkbox|radio)$/i.test(this.getAttribute('type') || '') ? 'on' : ''); }, set(v) { this.setAttribute('value', v == null ? '' : v); } });
-  define(input, 'checked', { get() { return this.hasAttribute('checked'); }, set(v) {
-    if (v && /^radio$/i.test(this.getAttribute('type') || '')) for (const o of (this.closest('form') || document).querySelectorAll('input[type=radio]')) if (o !== this && o.getAttribute('name') === this.getAttribute('name')) o.removeAttribute('checked');
-    this.toggleAttribute('checked', !!v); } });
   define(option, 'value', { get() { return this.getAttribute('value') ?? this.textContent.trim(); }, set(v) { this.setAttribute('value', v); } });
-  define(option, 'selected', { get() { return this.hasAttribute('selected'); }, set(v) { this.toggleAttribute('selected', !!v); } });
   define(option, 'text', { get() { return this.textContent.trim(); }, set(v) { this.textContent = v; } });
-  const opts = s => [...s.querySelectorAll('option')];
-  define(select, 'options', { get() { const l = opts(this); l.selectedIndex = this.selectedIndex; return l; } });
-  define(select, 'selectedOptions', { get() { const o = opts(this)[this.selectedIndex]; return o ? [o] : []; } });
-  define(select, 'selectedIndex', { get() { const l = opts(this), i = l.findLastIndex(o => o.hasAttribute('selected')); return i >= 0 ? i : l.length ? 0 : -1; }, set(i) { opts(this).forEach((o, n) => o.toggleAttribute('selected', n === i)); } });
-  define(select, 'value', { get() { const o = opts(this)[this.selectedIndex]; return o ? o.value : ''; }, set(v) { let hit = false; for (const o of opts(this)) { const on = !hit && o.value === String(v); hit ||= on; o.toggleAttribute('selected', on); } } });
   const area = proto('HTMLTextAreaElement');
   define(area, 'value', { get() { return this.textContent; }, set(v) { this.textContent = v == null ? '' : v; } });
 
@@ -878,29 +853,24 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   define(image, 'complete', { get: () => true }); define(image, 'naturalWidth', { get: () => 64 }); define(image, 'naturalHeight', { get: () => 64 });
   method(image, 'decode', () => Promise.resolve());
   media = addMedia(G, { only, define, method, send, later: G_setTimeout, fire, absolute, clock, bytesOf, used: () => used > 0, changed: e => { if (e.hasAttribute('controls')) { touch(e); dirty = true; } } });
-  for (const n of ['video', 'audio']) { const p = only(n); for (const k of ['textTracks', 'audioTracks', 'videoTracks']) { const none = { length: 0, addEventListener() {}, removeEventListener() {}, getTrackById: () => null, [Symbol.iterator]: () => [][Symbol.iterator]() }; define(p, k, { get: () => none }); } if (n === 'audio') continue; method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
+  for (const n of ['video', 'audio']) { const p = only(n); for (const k of ['textTracks', 'audioTracks', 'videoTracks']) { const none = { length: 0, addEventListener() {}, removeEventListener() {}, getTrackById: () => null, [Symbol.iterator]: () => [][Symbol.iterator]() }; define(p, k, { get: () => none }); } if (n === 'audio') continue; for (const k of ['buffered', 'played', 'seekable']) define(p, k, { get: () => ({ length: 0, start: () => 0, end: () => 0 }) }); method(p, 'play', () => Promise.reject(new Error('NotSupportedError'))); method(p, 'pause', () => {}); method(p, 'load', () => {}); method(p, 'canPlayType', t => /mpegurl|video\/(mp4|webm)/i.test(t) && !/av01|hvc1|hev1/i.test(t) ? 'maybe' : ''); }
 
-  const raw = ET.dispatchEvent;
-  method(ET, 'dispatchEvent', function (ev) {
-    if (this.nodeType) for (let n = this; n; n = n.parentNode) if (n.nodeType === 1 && n.hasAttribute('on' + ev.type)) bindHandler(n, ev.type);
-    const result = raw.call(this, ev);
-    if (this.nodeType && ev.bubbles && !ev.cancelBubble) listeners.dispatch(ev.type, ev);
-    return ev.defaultPrevented ? false : result;
-  });
+  method(ET, 'dispatchEvent', function (ev) { return events.dispatch(this || G, ev); });
   for (const t of 'click dblclick mousedown mouseup mouseover mouseout mouseenter mouseleave mousemove pointerdown pointerup touchstart touchend keydown keyup keypress input change submit reset focus blur load error scroll wheel toggle beforetoggle command cancel close animationend transitionend readystatechange'.split(' ').concat(EVENTS))
     define(N, 'on' + t, { get() { return handlers.get(this)?.set.get(t) ?? null; }, set(f) { bindHandler(this, t).set.set(t, typeof f === 'function' ? f : null); if (t === 'click' && f) { clickable.add(this); if (this.nodeType === 1) touch(this); dirty = true; } } });
 
   // Elements that listen for clicks can be focused with the d-pad.
-  const add = ET.addEventListener;
   method(ET, 'addEventListener', function (type, f, o) {
-    if (!f || !until(o, () => this.removeEventListener(type, f, o))) return;
-    if (type === 'click' && this.nodeType === 1 && !/^(html|body|main)$/.test(this.localName) && !clickable.has(this)) { clickable.add(this); touch(this); dirty = true; }
-    return add.call(this, type, f, o);
+    if (f && type === 'click' && this.nodeType === 1 && !/^(html|body|main)$/.test(this.localName) && !clickable.has(this)) { clickable.add(this); touch(this); dirty = true; }
+    events.add(this || G, type, f, o);
   });
+  method(ET, 'removeEventListener', function (type, f, o) { events.remove(this || G, type, f, o); });
 
   const D = document;
-  const make = D.createElement;
-  D.createElement = function (name, o) { const e = make.call(D, String(name).toLowerCase(), o); if (isScript(e)) created.add(e); return e; };
+  const make = D.createElement, watch = D[MUTATION_OBSERVER];
+  /** A script that a script puts into the page runs at once: the next line may need what it made. */
+  const inserted = nodes => { for (const n of nodes) if (n.nodeType === 1 && n.isConnected) for (const s of isScript(n) ? [n] : n.querySelectorAll('script')) if (created.has(s) && !s.hasAttribute('src')) runScript(s, false); };
+  D.createElement = function (name, o) { const e = make.call(D, String(name).toLowerCase(), o); if (isScript(e)) { created.add(e); watch.inserted = inserted; } return e; };
   const own = (k, d) => Object.defineProperty(D, k, { configurable: true, ...d });
   for (const [k, sel] of [['forms', 'form'], ['images', 'img'], ['links', 'a[href],area[href]'], ['scripts', 'script'], ['anchors', 'a[name]'], ['embeds', 'embed']])
     own(k, { get() { const l = [...D.querySelectorAll(sel)]; if (k === 'forms' && !naming) nameForms(l); for (const e of l) for (const n of [e.getAttribute('name'), e.id]) if (n && !(n in l)) l[n] = e; l.item = i => l[i] || null; l.namedItem = n => l[n] || null; return l; } });
@@ -915,7 +885,9 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   own('defaultView', { value: G }); own('compatMode', { value: 'CSS1Compat' }); own('characterSet', { value: 'UTF-8' });
   own('scrollingElement', { get: () => D.documentElement }); own('fonts', { value: { ready: Promise.resolve(), load: () => Promise.resolve([]), addEventListener() {}, check: () => true, forEach() {} } });
   own('styleSheets', { get: () => { const l = [...D.querySelectorAll('style,link[rel~=stylesheet]')].map(sheetOf); l.item = i => l[i] || null; return l; } });
-  let adopted = []; own('adoptedStyleSheets', { get: () => adopted, set(v) { adopted = [...v]; dirty = true; } });
+  // lit and others look for it on the classes, and share one sheet among all of their components if it is there.
+  const sheetsOf = new WeakMap();
+  for (const p of [Object.getPrototypeOf(D), proto('Document'), proto('ShadowRoot')]) define(p, 'adoptedStyleSheets', { get() { let l = sheetsOf.get(this); if (!l) sheetsOf.set(this, l = []); return l; }, set(v) { sheetsOf.set(this, [...v]); touch(this); dirty = true; } });
   own('implementation', { value: { createHTMLDocument: t => parseHTML(`<!doctype html><html><head><title>${t || ''}</title></head><body></body></html>`).document, hasFeature: () => true } });
   D.hasFocus = () => true; D.execCommand = () => false; D.open = () => D; D.close = () => {};
   D.elementFromPoint = () => null; D.adoptNode = D.adoptNode || (n => n); D.getSelection = G.getSelection;
@@ -963,9 +935,13 @@ function clickEvent(node) {
   const p = pressed || !places.has(ids.get(node)) ? pressed : (([x, y, w, h]) => [x + w / 2, y - view.y + h / 2])(places.get(ids.get(node)));
   const [x, y] = p ? p.map(v => Math.round(v)) : [5, 5];
   const init = { button: 0, buttons: 0, detail: 1, clientX: x, clientY: y, x, y, pageX: x, pageY: Math.round(y + view.y), screenX: x, screenY: y, pointerType: 'mouse', view: G };
-  const Mouse = window.MouseEvent || window.Event;
-  for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) fire(node, t, init, Mouse);
-  return fire(node, 'click', init, Mouse);
+  const Mouse = window.MouseEvent;
+  if (pretended) return fire(node, 'click', { ...init, detail: 0, clientX: 0, clientY: 0, pointerId: -1 }, window.PointerEvent);      // el.click() is only that
+  for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    const go = fire(node, t, t.startsWith('p') ? { ...init, pointerId: 1, isPrimary: true } : init, t.startsWith('p') ? window.PointerEvent : Mouse);
+    if (t === 'mousedown' && go && !pretended) { let at = node; while (at && !finer.focusable(at)) at = at.parentNode; finer.move(at && at.nodeType === 1 ? at : null); }
+  }
+  return fire(node, 'click', { ...init, pointerId: 1 }, window.PointerEvent);
 }
 /** Click, then do what a browser would do next. True if browser.py should not. */
 function activate(node) {
@@ -986,6 +962,7 @@ function activate(node) {
     if (fire(button.form, 'submit', { submitter: button })) submitForm(button.form, button);
     return;
   }
+  if (button && button.form && !button.hasAttribute('disabled') && button.type === 'reset') { button.form.reset(); return; }
   const a = node.closest('a[href]');
   if (a) {
     const href = a.getAttribute('href');
@@ -1001,8 +978,8 @@ function activate(node) {
 }
 
 function userInput(node, value, enter) {
-  active = node;
-  fire(node, 'focus', { bubbles: false }); fire(node, 'focusin');
+  finer.move(node, true);
+  fire(node, 'focus', { bubbles: false }); fire(node, 'focusin');       // each time: the keyboard is the app's
   if (isFile(node)) return;
   if (node.localName === 'select' || value !== node.value) {
     // React watches the value property; go through the prototype's setter.
@@ -1118,7 +1095,7 @@ function serialize() {
     if (name === 'iframe' && !/^(?!about:|javascript:|data:|blob:)./.test((node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src') || '').trim())) return;
     const drawn = name === 'canvas' ? contextOf(node) : null, behind = drawn ? drawn._style() : '';
     if (name === 'canvas' && !behind && !(drawn && drawn._svg())) return;
-    let s = '<' + name + (name === 'canvas' ? ' data-drawn' : ''), gone = false, listens = false;
+    let s = '<' + name + (name === 'canvas' ? ' data-drawn' : name === 'html' ? ' data-made' : ''), gone = false, listens = false;
     eachAttribute(node, (k, v) => {
       if (k === 'style') { v = node.getAttribute(k) || ''; if (v && /display\s*:\s*none/i.test(v)) gone = true; }
       else if (k === 'onclick') listens = true;
@@ -1189,12 +1166,8 @@ function install(o) {
   complete(document);
   window = src.window;
   for (const n of names) { let v; try { v = window[n]; } catch {} if (v !== undefined) G[n] = v; }
-  Object.defineProperty(window.Event.prototype, 'isTrusted', { configurable: true, get() { return real.has(this); } });
-  // linkedom takes no null for the options.
-  for (const n of ['Event', 'CustomEvent']) if (G[n]) { const K = G[n]; G[n] = new Proxy(K, { construct: (_, [type, init], target) => Reflect.construct(K, [type, init ?? {}], target) }); }
-  for (const n of ['MouseEvent', 'PointerEvent', 'KeyboardEvent', 'FocusEvent', 'UIEvent', 'TouchEvent', 'WheelEvent', 'SubmitEvent', 'ErrorEvent', 'PopStateEvent', 'HashChangeEvent', 'MessageEvent', 'ProgressEvent', 'StorageEvent', 'TransitionEvent', 'AnimationEvent', 'PromiseRejectionEvent', 'InputEvent'])
-    G[n] = class extends window.Event { constructor(t, i) { super(t, i ??= {}); for (const k in i) if (!(k in this)) this[k] = i[k]; }
-      getModifierState() { return false; } initMouseEvent() {} };
+  events = addEvents(G, document, { guard, until, rootOf, scrolled: () => view.y, ready: (n, type) => { if (n.nodeType === 1 && n.hasAttribute('on' + type)) bindHandler(n, type); } });
+  Object.defineProperty(G.Event.prototype, 'isTrusted', { configurable: true, get() { return real.has(this); } });
   const inner = new Proxy({}, { get: (_, k) => G[k] });
   window = inner;
 
@@ -1212,8 +1185,8 @@ function install(o) {
     scrollX: 0, pageXOffset: 0,
     screen: { width: 640, height: 480, availWidth: 640, availHeight: 480, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, addEventListener() {} } },
     navigator: { userAgent: o.ua, appVersion: o.ua.replace(/^Mozilla\//, ''), appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', vendor: '', platform: 'Linux aarch64', language: 'en-US', languages: ['en-US', 'en'], onLine: true, cookieEnabled: true, hardwareConcurrency: 1, deviceMemory: 1, maxTouchPoints: 0, doNotTrack: '1', webdriver: false, plugins: [], mimeTypes: [], sendBeacon: () => true, javaEnabled: () => false, vibrate: () => false, permissions: { query: () => Promise.resolve({ state: 'denied', addEventListener() {} }) }, clipboard: { writeText: () => Promise.reject(new Error('NotAllowedError')) }, mediaDevices: undefined },
-    addEventListener: (t, f, op) => listeners.add(t, f, op), removeEventListener: (t, f) => listeners.remove(t, f),
-    dispatchEvent: e => (listeners.dispatch(e.type, e), !e.defaultPrevented),
+    addEventListener: (t, f, op) => events.add(G, t, f, op), removeEventListener: (t, f, op) => events.remove(G, t, f, op),
+    dispatchEvent: e => events.dispatch(G, e),
     setTimeout: (f, ms, ...a) => addTimer(f, ms, a, false), setInterval: (f, ms, ...a) => addTimer(f, ms, a, true),
     clearTimeout: i => { timers.delete(+i); }, clearInterval: i => { timers.delete(+i); },
     setImmediate: (f, ...a) => addTimer(f, 0, a, false), clearImmediate: i => { timers.delete(+i); },
@@ -1261,7 +1234,7 @@ function install(o) {
   G.NodeFilter = G.NodeFilter || { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
   G.HTMLDocument = G.HTMLDocument || G.Document;
   G.Notification.permission = 'denied'; G.Notification.requestPermission = () => Promise.resolve('denied'); G.MediaSource.isTypeSupported = () => false;
-  for (const [n, C] of Object.entries({ WebSocket, EventSource, CloseEvent })) G[n] = C;
+  for (const [n, C] of Object.entries({ WebSocket, EventSource })) G[n] = C;
   G.BroadcastChannel = class { postMessage() {} close() {} addEventListener() {} };
   G.DOMException = G.DOMException || class DOMException extends Error { constructor(m, n = 'Error') { super(m); this.name = n; } };
   G.FileReader = class FileReader { result = null; readyState = 0; #l = [];
@@ -1293,6 +1266,8 @@ function install(o) {
         try { this.response = this.responseType === 'json' ? parse(a.body) : this.responseType === 'arraybuffer' ? utf8.encode(a.body).buffer : this.responseType === 'blob' ? new Blob([a.body]) : this.responseType === 'document' ? new G.DOMParser().parseFromString(a.body, 'text/html') : a.body; } catch { this.response = null; }
         this.#state(4); this.#fire('load'); this.#fire('loadend');
       };
+      const here = local(this.url, true);
+      if (here) { const a = { status: 200, url: this.url, headers: { 'content-type': here.type }, body: here.body }; return this.async ? void G_setTimeout(() => finish(a), 0) : finish(a); }
       if (!this.url || !/^https?:/.test(this.url) || blocked(this.url)) return this.async ? void G_setTimeout(() => finish({ error: 'blocked' }), 0) : finish({ error: 'blocked' });
       const m = wire(this.url, this.method, this.#h, null, this.withCredentials ? 'include' : 'same-origin');
       m.body = encodeBody(body, this.#h); m.headers = Object.fromEntries(this.#h);
@@ -1309,6 +1284,7 @@ function install(o) {
   newer = addNewer(G, window, document, { later: G_setTimeout, fire, sha256, changed: () => { dirty = true; } });
   embeds = addFrames(G, document, { send, askSync, wanted: o.live ? new RegExp(o.live) : null, frame: o.frame || null, absolute, fire, dispatch: e => listeners.dispatch(e.type, e), later: G_setTimeout, guard, place, touch, log,
     origin: docURL.origin, message: messageEvent, local, processes: !!o.live, worker: !!o.worker });
+  finer = addFiner(G, window, document, { fire, shownAs, rootOf, later: G_setTimeout, guard, focus: { get: () => active && active.isConnected ? active : null, set: e => { active = e; } } });
   nameThings(G, window, document);
 }
 
@@ -1353,7 +1329,7 @@ function begin(o) {
   install(o);
   if (o.worker) return beginWorker(o.worker);
   nameGlobals();
-  const CHANGES = { childList: true, subtree: true, attributes: true, characterData: true };
+  const CHANGES = { loose: true, childList: true, subtree: true, attributes: true, characterData: true };
   const changes = new G.MutationObserver(records => {
     dirty = true;
     for (const r of records) if (r.type === 'attributes' && r.attributeName === 'src' && r.target.localName === 'audio') media.look(r.target);
@@ -1361,6 +1337,7 @@ function begin(o) {
       grown = true;
       if (n.nodeType !== 1 && n.nodeType !== 11) continue;
       for (const s of isScript(n) ? [n] : n.querySelectorAll ? n.querySelectorAll('script') : []) if (created.has(s) && s.isConnected) runScript(s, false);
+      if (n.nodeType === 1) for (const e of n.hasAttribute('id') ? [n, ...n.querySelectorAll('[id]')] : n.querySelectorAll('[id]')) { if (named > 2000) break; named++; nameOn(G, e.getAttribute('id'), id => document.getElementById(id)); }
       const sound = n.localName === 'source' ? n.parentNode : n;
       if (sound && sound.localName === 'audio') media.look(sound); else if (n.querySelectorAll) for (const a of n.querySelectorAll('audio')) media.look(a);
       if (n.localName === 'link' && loaded_link(n)) G_setTimeout(() => fire(n, 'load', { bubbles: false }), 0);
@@ -1428,7 +1405,7 @@ function nameGlobals() {
   }
 }
 /** ... and forms and their fields by name: document.login.user.value. What is there already stays. */
-let naming = false, grown = false;
+let naming = false, grown = false, named = 0;
 function nameForms(forms = document.querySelectorAll('form')) {
   naming = true;
   for (const f of forms) {
@@ -1461,8 +1438,7 @@ host.rejected = (promise, reason, handled) => { if (handled) failed.delete(promi
 function tellFailed() {
   const all = [...failed]; failed.clear();
   for (const [promise, reason] of all) {
-    const ev = new window.Event('unhandledrejection', { cancelable: true });
-    ev.promise = promise; ev.reason = reason;
+    const ev = new window.PromiseRejectionEvent('unhandledrejection', { cancelable: true, promise, reason });
     listeners.dispatch('unhandledrejection', ev);
     if (!ev.defaultPrevented) log('nobody caught:', reason);
   }
@@ -1507,9 +1483,8 @@ class Line {
     for (const [f, once] of [...this.#l.get(e.type) || []]) { if (once) this.removeEventListener(e.type, f); guard(f, this, e); }
     return true;
   }
-  _fire(type, more) { const e = new (type === 'close' ? CloseEvent : window.Event)(type); for (const [k, v] of Object.entries({ target: this, currentTarget: this, ...more })) Object.defineProperty(e, k, { value: v, configurable: true }); this.dispatchEvent(e); }
+  _fire(type, more) { const e = new window[type === 'close' ? 'CloseEvent' : type === 'message' ? 'MessageEvent' : 'Event'](type); for (const [k, v] of Object.entries({ target: this, currentTarget: this, ...more })) Object.defineProperty(e, k, { value: v, configurable: true }); this.dispatchEvent(e); }
 }
-class CloseEvent { constructor(type, o = {}) { this.type = type; this.code = o.code || 0; this.reason = o.reason || ''; this.wasClean = !!o.wasClean; } preventDefault() {} stopPropagation() {} }
 class WebSocket extends Line {
   static CLOSING = 2; static CLOSED = 3; CLOSING = 2; CLOSED = 3;
   onclose = null; protocol = ''; extensions = ''; bufferedAmount = 0; binaryType = 'blob';

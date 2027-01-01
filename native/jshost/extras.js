@@ -295,8 +295,9 @@ export function addExtras(G, window, document, { later, absolute }) {
 
   // ---- names to check against: by tag, or by what a thing has
   const checks = (name, test, own = {}) => { const C = { [name]: class {} }[name]; for (const k in own) method(C.prototype, k, own[k]); if (G[name] === undefined) { Object.defineProperty(C, Symbol.hasInstance, { value: x => { try { return x != null && !!test(x); } catch { return false; } } }); add(name, C); } };
-  for (const t of ['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'image', 'use', 'defs', 'title', 'symbol']) checks(`SVG${t === 'svg' ? 'SVG' : t[0].toUpperCase() + t.slice(1)}Element`, x => x.nodeType === 1 && x.localName === t && (t === 'svg' || x.closest('svg')));
-  checks('SVGGraphicsElement', x => x.nodeType === 1 && x.closest('svg')); checks('SVGGeometryElement', x => x.nodeType === 1 && /^(path|rect|circle|ellipse|line|polyline|polygon)$/.test(x.localName));
+  const inSvg = 'http://www.w3.org/2000/svg';
+  for (const t of ['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'image', 'use', 'defs', 'title', 'symbol']) checks(`SVG${t === 'svg' ? 'SVG' : t[0].toUpperCase() + t.slice(1)}Element`, x => x.nodeType === 1 && x.localName === t && x.namespaceURI === inSvg);
+  checks('SVGGraphicsElement', x => x.nodeType === 1 && x.namespaceURI === inSvg); checks('SVGGeometryElement', x => x.nodeType === 1 && /^(path|rect|circle|ellipse|line|polyline|polygon)$/.test(x.localName));
   checks('MathMLElement', x => x.nodeType === 1 && x.closest('math')); checks('Selection', x => 'rangeCount' in x); checks('StaticRange', () => false); checks('AbstractRange', x => 'startContainer' in x);
   checks('CSSRule', x => 'cssText' in x && 'type' in x); checks('CSSStyleRule', x => x.type === 1); checks('CSSMediaRule', x => x.type === 4); checks('CSSKeyframesRule', x => x.type === 7); checks('CSSImportRule', x => x.type === 3); checks('CSSFontFaceRule', x => x.type === 5); checks('CSSRuleList', Array.isArray);
   checks('StyleSheet', x => 'cssRules' in x); checks('MediaQueryList', x => 'matches' in x && 'media' in x); checks('VisualViewport', x => x === G.visualViewport); checks('External', () => false); checks('FileList', () => false);

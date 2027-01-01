@@ -207,14 +207,16 @@ function search(root, groups, found) {
 
 export function speedUpDom(window, document, hostScan) {
   scan = hostScan;
-  // What was found stays found until something changes. linkedom asks every observer about each change, at once:
-  // this one watches nothing, but counts.
-  let changes = 0, foundAt = -1;
+  /** What this does not know is for linkedom; what that does not know either is an error that scripts can tell by its name. */
+  const strict = (find, node, selector) => {
+    const bad = () => new window.DOMException(`'${selector}' is not a valid selector.`, 'SyntaxError');
+    if (!String(selector).trim()) throw bad();
+    try { return find.call(node, selector); } catch { throw bad(); }
+  };
+  // What was found stays found until something changes. Our linkedom tells about each change, at once: see linkedom.patch.
+  let changes = 0, foundAt = -1, moves = 0, renames = 0;         // all, elements that came or went, classes
   const found = new Map(), known = new Map(), watch = document[MUTATION_OBSERVER];
-  // It gets to see where, too: linkedom wants to know whether that is inside of what it watches.
-  const everything = [[{ contains(node) { touch(node); return false; } }, { subtree: true, childList: true }]];
-  watch.observers.add({ get nodes() { changes++; return everything; } });
-  watch.active = true;
+  watch.told = (node, kind, name) => { changes++; if (kind === 'childList') moves++; else if (name === 'class') renames++; touch(node); };
   const remembered = (map, key) => { if (foundAt !== changes) { foundAt = changes; found.clear(); } return map.get(key); };
   const inPage = el => { for (let p = el.parentNode; p; p = p.parentNode) if (p === document) return true; return false; };
   const element = document.createElement('i');
@@ -228,7 +230,7 @@ export function speedUpDom(window, document, hostScan) {
   const html = n => (n.ownerDocument || n) === document;      // XML documents have other rules
   const all = old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;
-    if (!groups) return old.call(this, selector);
+    if (!groups) return strict(old, this, selector);
     const out = new List(), key = this === document ? '*' + selector : null, before = key && remembered(found, key);
     if (before) { for (const el of before) out.push(el); return out; }
     search(this, groups, el => { out.push(el); });
@@ -237,7 +239,7 @@ export function speedUpDom(window, document, hostScan) {
   };
   const one = old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;
-    if (!groups) return old.call(this, selector);
+    if (!groups) return strict(old, this, selector);
     const key = this === document ? '1' + selector : null, before = key ? remembered(found, key) : undefined;
     if (before !== undefined) return before;
     let out = null;
@@ -245,15 +247,33 @@ export function speedUpDom(window, document, hostScan) {
     if (key && found.size < 300) found.set(key, out);
     return out;
   };
+  // These lists go along with the page: "while (list.length) list[0].remove()" has to come to an end.
+  const Live = element.children.constructor;
+  const live = (fill, byClass) => {
+    const list = new Live(); let at = -1;
+    const fresh = () => { const now = byClass ? moves + renames : moves; if (at !== now) { at = now; list.length = 0; fill(list); } return list; };
+    const indexed = k => typeof k === 'string' && k.charCodeAt(0) < 58 && /^\d+$/.test(k);
+    return new Proxy(list, {
+      get(_, k) { fresh(); return k === 'length' || indexed(k) || k in list ? list[k] : typeof k === 'string' ? list.namedItem(k) ?? undefined : undefined; },
+      has(_, k) { fresh(); return k in list; }, ownKeys() { return Reflect.ownKeys(fresh()); }, getOwnPropertyDescriptor(_, k) { return Reflect.getOwnPropertyDescriptor(fresh(), k); },
+      set: () => true, deleteProperty: () => true,
+    });
+  };
   const seen = new Set();
   for (const from of [E, document, Object.getPrototypeOf(document.createDocumentFragment())]) {
     for (const [name, make] of [['querySelectorAll', all], ['querySelector', one],
       ['getElementsByClassName', old => function (names) {
         const words = String(names).split(/\s+/).filter(Boolean);
         if (!html(this) || !words.length) return old.call(this, names);
-        const out = new List();
-        search(this, [[{ tag: null, tests: words.map(w => ['class', '~=', w]), child: false }]], el => { out.push(el); });
-        return out;
+        const groups = [[{ tag: null, tests: words.map(w => ['class', '~=', w]), child: false }]];
+        return live(out => search(this, groups, el => { out.push(el); }), true);
+      }],
+      ['getElementsByTagName', old => function (name) {
+        name = String(name);
+        if (!html(this) || !name) return old.call(this, name);
+        if (SVG.test(name)) return live(out => { const want = name.toLowerCase(); search(this, [[{ tag: null, tests: [], child: false }]], el => { if (el.localName.toLowerCase() === want) out.push(el); }); });
+        const groups = [[{ tag: name === '*' ? null : name.toLowerCase(), tests: [], child: false }]], all = this.nodeType === 1 && this.localName === 'template';
+        return live(out => all ? out.push(...old.call(this, name)) : search(this, groups, el => { out.push(el); }));
       }],
       ['getElementById', old => function (id) {
         if (!html(this)) return old.call(this, id);
@@ -287,11 +307,11 @@ export function speedUpDom(window, document, hostScan) {
   }
   put(E, 'matches', old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;
-    return groups ? matches(this, groups) : old.call(this, selector);
+    return groups ? matches(this, groups) : strict(old, this, selector);
   });
   put(E, 'closest', old => function (selector) {
     const groups = html(this) ? compile(String(selector)) : null;
-    if (!groups) return old.call(this, selector);
+    if (!groups) return strict(old, this, selector);
     for (let el = this; el && el.nodeType === ELEMENT; el = el.parentNode) if (matches(el, groups)) return el;
     return null;
   });
@@ -325,6 +345,15 @@ function rulesIn(text) {
   }
   return out;
 }
+/** One side of "margin: 1px 2px" and the like. */
+function sideOf(rules, k) {
+  const m = /^(margin|padding|inset|border)?-?(top|right|bottom|left)(?:-(width|style|color))?$/.exec(k);
+  if (!m || (m[1] === 'border') !== !!m[3]) return '';
+  const v = rules.get(m[3] ? 'border-' + m[3] : m[1] || 'inset');
+  if (!v) return '';
+  const all = v.replace(MARKED, '').match(/[^\s(]+(?:\([^)]*\))?/g) || [], i = ['top', 'right', 'bottom', 'left'].indexOf(m[2]);
+  return all[i] ?? (i === 3 ? all[1] : undefined) ?? all[0] ?? '';
+}
 /** What an element's style attribute says. A change goes to the attribute at once, so whoever watches that learns of it; linkedom's own does not tell. */
 class CSSStyleDeclaration {
   #el; #text = ''; #rules = new Map();
@@ -336,7 +365,8 @@ class CSSStyleDeclaration {
   get length() { return this.#now().size; }
   get parentRule() { return null; }
   item(i) { return [...this.#now().keys()][i] ?? ''; }
-  getPropertyValue(k) { const v = (this.#now().get(k = String(k)) ?? this.#rules.get(k.toLowerCase()) ?? '').replace(MARKED, ''); return v.includes('.') && !k.startsWith('--') ? v.replace(/(^|[\s,(-])\.(?=\d)/g, '$10.') : v; }
+  get [Symbol.toStringTag]() { return 'CSSStyleDeclaration'; }
+  getPropertyValue(k) { const v = (this.#now().get(k = String(k)) ?? this.#rules.get(k.toLowerCase()) ?? sideOf(this.#rules, k)).replace(MARKED, ''); return v.includes('.') && !k.startsWith('--') ? v.replace(/(^|[\s,(-])\.(?=\d)/g, '$10.') : v; }
   getPropertyPriority(k) { return MARKED.test(this.#now().get(String(k)) ?? '') ? 'important' : ''; }
   setProperty(k, v, mark) {
     const rules = this.#now(); k = String(k); v = v === null || v === undefined ? '' : String(v).trim(); if (!k.startsWith('--')) k = k.toLowerCase();

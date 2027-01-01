@@ -452,40 +452,6 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
     if (d && d.set) Object.defineProperty(at, 'innerHTML', { ...d, configurable: true, set(v) { d.set.call(this, v === null ? '' : String(v)); } });
   }
 
-  // ---- <template>: a copy has a copy of the content as well, also of what a script put there
-  const T = window.HTMLTemplateElement && window.HTMLTemplateElement.prototype, own = T && Object.getOwnPropertyDescriptor(T, 'content');
-  if (own && own.get) {
-    let filled = false;
-    const copy = E.cloneNode, F = window.DocumentFragment.prototype, copyAll = F.cloneNode;
-    const seen = new WeakMap();       // what the content was made of: new HTML makes it anew
-    Object.defineProperty(T, 'content', { configurable: true, get() {
-      const first = this.firstChild, was = seen.get(this);
-      if (!first) filled = true;
-      if (first !== (was || null)) {
-        const inside = own.get.call(this);
-        if (was) { while (inside.firstChild) inside.firstChild.remove(); own.get.call(this); }
-        seen.set(this, first);
-      }
-      return own.get.call(this);
-    } });
-    let at = T, html; while (at && !(html = Object.getOwnPropertyDescriptor(at, 'innerHTML'))) at = Object.getPrototypeOf(at);
-    if (html) Object.defineProperty(T, 'innerHTML', { configurable: true, get() {
-      if (this.hasChildNodes()) return html.get.call(this);
-      const div = document.createElement('div'); div.appendChild(this.content.cloneNode(true)); return div.innerHTML;
-    }, set(v) { html.set.call(this, v); if (!this.firstChild) { const inside = own.get.call(this); while (inside.firstChild) inside.firstChild.remove(); seen.delete(this); } } });
-    const templates = (n, out) => { for (const c of n.childNodes) if (c.nodeType === 1) c.localName === 'template' ? out.push(c) : templates(c, out); return out; };
-    const refill = (from, to) => { if (from.hasChildNodes()) return; const inside = own.get.call(from), into = own.get.call(to); if (inside.hasChildNodes() && !into.hasChildNodes()) into.appendChild(inside.cloneNode(true)); };
-    const whole = plainly => function (deep) {
-      const made = plainly.call(this, deep);
-      if (!filled || !deep || !made) return made;
-      if (this.localName === 'template') { refill(this, made); return made; }
-      const from = templates(this, []);
-      if (from.length) templates(made, []).forEach((t, i) => { if (from[i]) refill(from[i], t); });
-      return made;
-    };
-    put(E, 'cloneNode', whole(copy)); put(F, 'cloneNode', whole(copyAll));
-  }
-
   // ---- popovers
   const OPEN = 'data-popover-open', isOpen = n => n.hasAttribute(OPEN);
   const show = (n, v) => {

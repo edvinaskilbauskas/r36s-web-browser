@@ -1,0 +1,1496 @@
+diff --git a/esm/dom/token-list.js b/esm/dom/token-list.js
+index 27c19ff..eae68df 100644
+--- a/esm/dom/token-list.js
++++ b/esm/dom/token-list.js
+@@ -56,9 +56,11 @@ export class DOMTokenList extends Set {
+    * @param  {...string} tokens
+    */
+   remove(...tokens) {
++    let gone = false;
+     for (const token of tokens)
+-      this.delete(token);
+-    update(this);
++      gone = this.delete(token) || gone;
++    if (gone)
++      update(this);
+   }
+ 
+   /**
+@@ -86,8 +88,9 @@ export class DOMTokenList extends Set {
+    */
+   replace(token, newToken) {
+     if (this.has(token)) {
+-      this.delete(token);
+-      super.add(newToken);
++      const tokens = [...this];
++      this.clear();
++      addTokens(this, tokens.map(other => other === token ? newToken : other));
+       update(this);
+       return true;
+     }
+diff --git a/esm/html/template-element.js b/esm/html/template-element.js
+index 78973f8..752796f 100644
+--- a/esm/html/template-element.js
++++ b/esm/html/template-element.js
+@@ -1,12 +1,15 @@
+-import {CONTENT, PRIVATE} from '../shared/symbols.js';
++import {CONTENT, MARKUP, PRIVATE, markup} from '../shared/symbols.js';
++import {parseInto} from '../mixin/inner-html.js';
+ 
+ import {registerHTMLClass} from '../shared/register-html-class.js';
+ 
+ import {HTMLElement} from './element.js';
+ 
+ const tagName = 'template';
++const {[MARKUP]: outer} = HTMLElement.prototype;
+ 
+ /**
++ * What stands between its tags is its content, and not part of the page.
+  * @implements globalThis.HTMLTemplateElement
+  */
+ class HTMLTemplateElement extends HTMLElement {
+@@ -16,12 +19,20 @@ class HTMLTemplateElement extends HTMLElement {
+     (this[CONTENT] = content)[PRIVATE] = this;
+   }
+ 
+-  get content() {
+-    if (this.hasChildNodes() && !this[CONTENT].hasChildNodes()) {
+-      for (const node of this.childNodes)
+-        this[CONTENT].appendChild(node.cloneNode(true));
+-    }
+-    return this[CONTENT];
++  get content() { return this[CONTENT]; }
++
++  get innerHTML() { return this[CONTENT].childNodes.map(markup).join(''); }
++  set innerHTML(html) { parseInto(this[CONTENT], html, this.ownerDocument, tagName); }
++
++  cloneNode(deep = false) {
++    const clone = super.cloneNode(deep);
++    if (deep)
++      clone[CONTENT].appendChild(this[CONTENT].cloneNode(true));
++    return clone;
++  }
++
++  [MARKUP]() {
++    return outer.call(this.cloneNode()).replace('><', () => `>${this.innerHTML}<`);
+   }
+ }
+ 
+diff --git a/esm/html/text-element.js b/esm/html/text-element.js
+index ae23179..ec0bd1a 100644
+--- a/esm/html/text-element.js
++++ b/esm/html/text-element.js
+@@ -1,14 +1,16 @@
++import {MARKUP} from '../shared/symbols.js';
++
+ import {HTMLElement} from './element.js';
+ 
+-const {toString} = HTMLElement.prototype;
++const {[MARKUP]: markup} = HTMLElement.prototype;
+ 
+ export class TextElement extends HTMLElement {
+ 
+   get innerHTML() { return this.textContent; }
+   set innerHTML(html) { this.textContent = html; }
+ 
+-  toString() {
+-    const outerHTML = toString.call(this.cloneNode());
++  [MARKUP]() {
++    const outerHTML = markup.call(this.cloneNode());
+     return outerHTML.replace('><', () => `>${this.textContent}<`);
+   }
+ }
+diff --git a/esm/interface/character-data.js b/esm/interface/character-data.js
+index f42b102..102b1d7 100644
+--- a/esm/interface/character-data.js
++++ b/esm/interface/character-data.js
+@@ -9,7 +9,7 @@ import {previousElementSibling, nextElementSibling} from '../mixin/non-document-
+ import {before, after, replaceWith, remove} from '../mixin/child-node.js';
+ 
+ import {Node} from './node.js';
+-import {moCallback} from './mutation-observer.js';
++import {textChanged} from './mutation-observer.js';
+ 
+ /**
+  * @implements globalThis.CharacterData
+@@ -40,8 +40,9 @@ export class CharacterData extends Node {
+   /* c8 ignore start */
+   get data() { return this[VALUE]; }
+   set data(value) {
+-    this[VALUE] = String(value);
+-    moCallback(this, this.parentNode);
++    const old = this[VALUE];
++    this[VALUE] = value === null ? '' : String(value);
++    textChanged(this, old);
+   }
+ 
+   get nodeValue() { return this.data; }
+diff --git a/esm/interface/custom-element-registry.js b/esm/interface/custom-element-registry.js
+index cc7fe2f..b5d531f 100644
+--- a/esm/interface/custom-element-registry.js
++++ b/esm/interface/custom-element-registry.js
+@@ -1,7 +1,7 @@
+ import {ELEMENT_NODE} from '../shared/constants.js';
+-import {END, NEXT, UPGRADE} from '../shared/symbols.js';
++import {CUSTOM_ELEMENTS, END, NEXT, UPGRADE} from '../shared/symbols.js';
+ import {entries, setPrototypeOf} from '../shared/object.js';
+-import {shadowRoots} from '../shared/shadow-roots.js';
++import {shadowRoots, roots} from '../shared/shadow-roots.js';
+ 
+ let reactive = false;
+ 
+@@ -14,19 +14,39 @@ export const attributeChangedCallback = (element, attributeName, oldValue, newVa
+     reactive &&
+     customElements.has(element) &&
+     element.attributeChangedCallback &&
+-    element.constructor.observedAttributes.includes(attributeName)
++    Classes.get(element.constructor)?.observed.includes(attributeName)
+   ) {
+-    element.attributeChangedCallback(attributeName, oldValue, newValue);
++    attempt(element, 'attributeChangedCallback', attributeName, oldValue, newValue);
++  }
++};
++
++/** One component that fails must not keep the others from starting. */
++const attempt = (element, method, ...args) => {
++  try { element[method](...args); }
++  catch (error) { globalThis.reportError(error); }
++};
++
++/** Copied elements have attributes that their component has not heard of. */
++export const cloned = root => {
++  if (!reactive)
++    return;
++  let {[END]: end} = root;
++  for (let next = root; next !== end; next = next[NEXT]) {
++    if (next.nodeType === ELEMENT_NODE && customElements.has(next) && next.attributeChangedCallback)
++      for (const {name, value} of [...next.attributes])
++        attributeChangedCallback(next, name, null, value);
+   }
+ };
+ 
+ const createTrigger = (method, isConnected) => element => {
++  if (isConnected && !customElements.has(element) && element.localName.includes('-') && element.isConnected)
++    element.ownerDocument[CUSTOM_ELEMENTS].upgrade(element);
+   if (customElements.has(element)) {
+     const info = customElements.get(element);
+     if (info.connected !== isConnected && element.isConnected === isConnected) {
+       info.connected = isConnected;
+       if (method in element)
+-        element[method]();
++        attempt(element, method);
+     }
+   }
+ };
+@@ -99,8 +119,11 @@ export class CustomElementRegistry {
+   define(localName, Class, options = {}) {
+     const {ownerDocument, registry, waiting} = this;
+ 
++    if (!/^[a-z][^\sA-Z]*-[^\sA-Z]*$/.test(localName))
++      throw new globalThis.DOMException(`"${localName}" is not a valid custom element name`, 'SyntaxError');
++
+     if (registry.has(localName))
+-      throw new Error('unable to redefine ' + localName);
++      throw new globalThis.DOMException(`the name "${localName}" has already been used with this registry`, 'NotSupportedError');
+ 
+     if (Classes.has(Class))
+       throw new Error('unable to redefine the same class: ' + Class);
+@@ -109,7 +132,11 @@ export class CustomElementRegistry {
+ 
+     const {extends: extend} = options;
+ 
++    // Asked once and now: some components only get ready when they are asked.
++    const observed = [...Class.observedAttributes || []].map(String);
++
+     Classes.set(Class, {
++      observed,
+       ownerDocument,
+       options: {is: extend ? localName : ''},
+       localName: extend || localName
+@@ -127,9 +154,11 @@ export class CustomElementRegistry {
+         resolve(Class);
+       waiting.delete(localName);
+     }
+-    ownerDocument.querySelectorAll(
+-      extend ? `${extend}[is="${localName}"]` : localName
+-    ).forEach(this.upgrade, this);
++    const wanted = extend ? `${extend}[is="${localName}"]` : localName;
++    for (const root of [ownerDocument, ...roots])
++      if (root.ownerDocument === ownerDocument || root === ownerDocument)
++        if (root === ownerDocument || root.host.isConnected)
++          root.querySelectorAll(wanted).forEach(this.upgrade, this);
+   }
+ 
+   /**
+@@ -143,7 +172,7 @@ export class CustomElementRegistry {
+     if (registry.has(ce)) {
+       const {Class, check} = registry.get(ce);
+       if (check(element)) {
+-        const {attributes, isConnected} = element;
++        const {isConnected} = element, attributes = [...element.attributes];
+         for (const attr of attributes)
+           element.removeAttributeNode(attr);
+ 
+@@ -153,7 +182,9 @@ export class CustomElementRegistry {
+ 
+         setPrototypeOf(element, Class.prototype);
+         ownerDocument[UPGRADE] = {element, values};
+-        new Class(ownerDocument, ce);
++        try { new Class(ownerDocument, ce); }
++        catch (error) { globalThis.reportError(error); }
++        ownerDocument[UPGRADE] = null;
+ 
+         customElements.set(element, {connected: isConnected});
+ 
+@@ -161,7 +192,7 @@ export class CustomElementRegistry {
+           element.setAttributeNode(attr);
+ 
+         if (isConnected && element.connectedCallback)
+-          element.connectedCallback();
++          attempt(element, 'connectedCallback');
+       }
+     }
+   }
+diff --git a/esm/interface/document.js b/esm/interface/document.js
+index d68c9eb..be33178 100644
+--- a/esm/interface/document.js
++++ b/esm/interface/document.js
+@@ -2,7 +2,7 @@ import {DOCUMENT_NODE, DOCUMENT_FRAGMENT_NODE, DOCUMENT_TYPE_NODE, ELEMENT_NODE,
+ 
+ import {
+   CUSTOM_ELEMENTS, DOM_PARSER, GLOBALS, IMAGE, MUTATION_OBSERVER,
+-  DOCTYPE, END, NEXT, MIME, EVENT_TARGET, UPGRADE
++  DOCTYPE, END, NEXT, MIME, EVENT_TARGET, UPGRADE, markup
+ } from '../shared/symbols.js';
+ 
+ import {Facades, illegalConstructor} from '../shared/facades.js';
+@@ -32,7 +32,7 @@ import {NamedNodeMap} from './named-node-map.js';
+ import {NodeList} from './node-list.js';
+ import {Range} from './range.js';
+ import {Text} from './text.js';
+-import {TreeWalker} from './tree-walker.js';
++import {TreeWalker, NodeIterator} from './tree-walker.js';
+ 
+ const query = (method, ownerDocument, selectors) => {
+   let {[NEXT]: next, [END]: end} = ownerDocument;
+@@ -152,6 +152,7 @@ export class Document extends NonElementParentNode {
+     if (/^([a-z:]+)(\s+system|\s+public(\s+"([^"]+)")?)?(\s+"([^"]+)")?/i.test(value)) {
+       const {$1: name, $4: publicId, $6: systemId} = RegExp;
+       this[DOCTYPE] = new DocumentType(this, name, publicId, systemId);
++      this[DOCTYPE].parentNode = this;
+       knownSiblings(this, this[DOCTYPE], this[NEXT]);
+     }
+   }
+@@ -181,8 +182,8 @@ export class Document extends NonElementParentNode {
+     return range;
+   }
+   createTextNode(textContent) { return new Text(this, textContent); }
+-  createTreeWalker(root, whatToShow = -1) { return new TreeWalker(root, whatToShow); }
+-  createNodeIterator(root, whatToShow = -1) { return this.createTreeWalker(root, whatToShow); }
++  createTreeWalker(root, whatToShow = -1, filter = null) { return new TreeWalker(root, whatToShow, filter); }
++  createNodeIterator(root, whatToShow = -1, filter = null) { return new NodeIterator(root, whatToShow, filter); }
+ 
+   createEvent(name) {
+     const event = create(name === 'Event' ? new Event('') : new CustomEvent(''));
+@@ -233,7 +234,7 @@ export class Document extends NonElementParentNode {
+     const upgrade = element => {
+       const {ownerDocument, nodeType} = element;
+       element.ownerDocument = this;
+-      if (active && ownerDocument !== this && nodeType === ELEMENT_NODE)
++      if (active && nodeType === ELEMENT_NODE && (ownerDocument !== this || element.localName.includes('-')))
+         customElements.upgrade(element);
+     };
+     upgrade(node);
+@@ -254,7 +255,7 @@ export class Document extends NonElementParentNode {
+     return node;
+   }
+ 
+-  toString() { return this.childNodes.join(''); }
++  toString() { return this.childNodes.map(markup).join(''); }
+ 
+   querySelector(selectors) {
+     return query(super.querySelector, this, selectors);
+diff --git a/esm/interface/element.js b/esm/interface/element.js
+index c98f5f7..05ef09b 100644
+--- a/esm/interface/element.js
++++ b/esm/interface/element.js
+@@ -17,7 +17,7 @@ import {
+ } from '../shared/attributes.js';
+ 
+ import {
+-  CLASS_LIST, DATASET, STYLE,
++  CLASS_LIST, CONTENT, DATASET, STYLE, MARKUP,
+   END, NEXT, PREV, START,
+   MIME
+ } from '../shared/symbols.js';
+@@ -32,7 +32,7 @@ import {
+ 
+ import {elementAsJSON} from '../shared/jsdon.js';
+ import {matches, prepareMatch} from '../shared/matches.js';
+-import {shadowRoots} from '../shared/shadow-roots.js';
++import {shadowRoots, roots} from '../shared/shadow-roots.js';
+ 
+ import {isConnected, parentElement, previousSibling, nextSibling} from '../shared/node.js';
+ import {previousElementSibling, nextElementSibling} from '../mixin/non-document-type-child-node.js';
+@@ -49,6 +49,7 @@ import {Event} from './event.js';
+ import {NamedNodeMap} from './named-node-map.js';
+ import {ShadowRoot} from './shadow-root.js';
+ import {NodeList} from './node-list.js';
++import {cloned} from './custom-element-registry.js';
+ import {Attr} from './attr.js';
+ import {Text} from './text.js';
+ import {escape} from '../shared/text-escaper.js';
+@@ -69,6 +70,12 @@ const create = (ownerDocument, element, localName)  => {
+   return ownerDocument.createElement(localName);
+ };
+ 
++/** The names of attributes are written small, but not in drawings. */
++const plain = (element, name) => {
++  name = String(name);
++  return element.namespaceURI === SVG_NAMESPACE || !ignoreCase(element) ? name : name.toLowerCase();
++};
++
+ const isVoid = ({localName, ownerDocument}) => {
+   return ownerDocument[MIME].voidElements.test(localName);
+ };
+@@ -206,9 +213,9 @@ export class Element extends ParentNode {
+     setInnerHtml(this, html);
+   }
+ 
+-  get outerHTML() { return this.toString(); }
++  get outerHTML() { return this[MARKUP](); }
+   set outerHTML(html) {
+-    const template = this.ownerDocument.createElement('');
++    const template = this.ownerDocument.createElement('div');
+     template.innerHTML = html;
+     this.replaceWith(...template.childNodes);
+   }
+@@ -228,13 +235,14 @@ export class Element extends ParentNode {
+   focus() { this.dispatchEvent(new Event('focus')); }
+ 
+   getAttribute(name) {
+-    if (name === 'class')
+-      return this.className;
+     const attribute = this.getAttributeNode(name);
++    if (attribute && name === 'class')
++      return this.className;
+     return attribute && (ignoreCase(this) ? attribute.value : escape(attribute.value));
+   }
+ 
+   getAttributeNode(name) {
++    name = plain(this, name);
+     let next = this[NEXT];
+     while (next.nodeType === ATTRIBUTE_NODE) {
+       if (next.name === name)
+@@ -258,6 +266,7 @@ export class Element extends ParentNode {
+   hasAttributes() { return this[NEXT].nodeType === ATTRIBUTE_NODE; }
+ 
+   removeAttribute(name) {
++    name = plain(this, name);
+     if (name === 'class' && this[CLASS_LIST])
+         this[CLASS_LIST].clear();
+     let next = this[NEXT];
+@@ -282,6 +291,7 @@ export class Element extends ParentNode {
+   }
+ 
+   setAttribute(name, value) {
++    name = plain(this, name);
+     if (name === 'class')
+       this.className = value;
+     else {
+@@ -343,6 +353,8 @@ export class Element extends ParentNode {
+       mode: init.mode,
+       shadowRoot
+     });
++    shadowRoot.mode = init.mode;
++    roots.add(shadowRoot);
+     return shadowRoot;
+   }
+   // </ShadowDOM>
+@@ -412,6 +424,13 @@ export class Element extends ParentNode {
+           parentNode = parentNode.parentNode;
+           break;
+         case ELEMENT_NODE: {
++          if (next[CONTENT]) {
++            const copy = next.cloneNode(true);
++            addNext(copy);
++            $next = copy[END];
++            next = next[END];
++            break;
++          }
+           const node = create(ownerDocument, next, next.localName);
+           addNext(node);
+           parentNode = node;
+@@ -432,11 +451,14 @@ export class Element extends ParentNode {
+       next = next[NEXT];
+     }
+     knownAdjacent($next, clone[END]);
++    cloned(clone);
+     return clone;
+   }
+ 
+   // <custom>
+-  toString() {
++  toString() { return Object.prototype.toString.call(this); }
++
++  [MARKUP]() {
+     const out = [];
+     const {[END]: end} = this;
+     let next = {[NEXT]: this};
+@@ -474,8 +496,8 @@ export class Element extends ParentNode {
+         case ELEMENT_NODE:
+           if (isOpened)
+             out.push('>');
+-          if (next.toString !== this.toString) {
+-            out.push(next.toString());
++          if (next[MARKUP] !== this[MARKUP]) {
++            out.push(next[MARKUP]());
+             next = next[END];
+             isOpened = false;
+           }
+@@ -504,7 +526,7 @@ export class Element extends ParentNode {
+ 
+ 
+   /* c8 ignore start */
+-  getAttributeNS(_, name) { return this.getAttribute(name); }
++  getAttributeNS(space, name) { return this.getAttribute(name) ?? (space === 'http://www.w3.org/1999/xlink' ? this.getAttribute('xlink:' + name) : null); }
+   getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); }
+   hasAttributeNS(_, name) { return this.hasAttribute(name); }
+   removeAttributeNS(_, name) { this.removeAttribute(name); }
+diff --git a/esm/interface/live-lists.js b/esm/interface/live-lists.js
+new file mode 100644
+index 0000000..e01a1fa
+--- /dev/null
++++ b/esm/interface/live-lists.js
+@@ -0,0 +1,42 @@
++import {ELEMENT_NODE} from '../shared/constants.js';
++
++/** childNodes and children are lists that change along with the page: a script may empty one while it goes through it. */
++export const NODES = Symbol('childNodes');
++export const TAGS = Symbol('children');
++
++const put = (list, node, before) => {
++  const {length} = list;
++  if (!before)
++    list.unshift(node);
++  else if (list[length - 1] === before)
++    list.push(node);
++  else
++    list.splice(list.indexOf(before) + 1, 0, node);
++};
++
++const take = (list, node) => {
++  if (list[0] === node)
++    list.shift();
++  else if (list[list.length - 1] === node)
++    list.pop();
++  else {
++    const i = list.indexOf(node);
++    if (i >= 0)
++      list.splice(i, 1);
++  }
++};
++
++export const follow = (parent, node, added) => {
++  const nodes = parent[NODES], tags = node.nodeType === ELEMENT_NODE && parent[TAGS];
++  if (nodes)
++    added ? put(nodes, node, node.previousSibling) : take(nodes, node);
++  if (tags)
++    added ? put(tags, node, node.previousElementSibling) : take(tags, node);
++};
++
++export const forget = parent => {
++  if (parent[NODES])
++    parent[NODES].length = 0;
++  if (parent[TAGS])
++    parent[TAGS].length = 0;
++};
+diff --git a/esm/interface/mutation-observer.js b/esm/interface/mutation-observer.js
+index 1549f35..2e87211 100644
+--- a/esm/interface/mutation-observer.js
++++ b/esm/interface/mutation-observer.js
+@@ -1,142 +1,110 @@
+ import {MUTATION_OBSERVER} from '../shared/symbols.js';
++import {NodeList} from './node-list.js';
++import {follow} from './live-lists.js';
+ 
+-const createRecord =
+-  (type, target, element, addedNodes, removedNodes, attributeName, oldValue) =>
+- ({
+-  type,
+-  target,
+-  addedNodes,
+-  removedNodes,
+-  attributeName,
+-  oldValue,
+-  previousSibling: element?.previousSibling || null,
+-  nextSibling: element?.nextSibling || null,
+-});
++const listOf = node => {
++  const list = new NodeList;
++  if (node)
++    list.push(node);
++  return list;
++};
+ 
+-const queueAttribute = (
+-  observer, target, attributeName, attributeFilter, attributeOldValue, oldValue
+-) => {
+-  if ((!attributeFilter || attributeFilter.includes(attributeName))) {
+-    const {callback, records, scheduled} = observer;
+-    records.push(createRecord(
+-      'attributes', target, null,
+-      [], [],
+-      attributeName, attributeOldValue ? oldValue : void 0
+-    ));
+-    if (!scheduled) {
+-      observer.scheduled = true;
+-      Promise.resolve().then(() => {
+-        observer.scheduled = false;
+-        callback(records.splice(0), observer);
+-      });
+-    }
+-  }
++const inside = (target, node) => {
++  while (node && node !== target)
++    node = node.parentNode;
++  return !!node;
+ };
+ 
+-export const attributeChangedCallback = (element, attributeName, oldValue) => {
+-  const {ownerDocument} = element;
+-  const {active, observers} = ownerDocument[MUTATION_OBSERVER];
+-  if (active) {
+-    for (const observer of observers) {
+-      for (const [
+-        target,
+-        {
+-          childList,
+-          subtree,
+-          attributes,
+-          attributeFilter,
+-          attributeOldValue
+-        }
+-      ] of observer.nodes) {
+-        if (childList) {
+-          if (
+-            (subtree && (target === ownerDocument || target.contains(element))) ||
+-            (!subtree && target.children.includes(element))
+-          ) {
+-            queueAttribute(
+-              observer, element,
+-              attributeName, attributeFilter, attributeOldValue, oldValue
+-            );
+-            break;
+-          }
+-        }
+-        else if (
+-          attributes &&
+-          target === element
+-        ) {
+-          queueAttribute(
+-            observer, element,
+-            attributeName, attributeFilter, attributeOldValue, oldValue
+-          );
+-          break;
+-        }
+-      }
+-    }
++const queue = (observer, record) => {
++  observer.records.push(record);
++  if (!observer.scheduled) {
++    observer.scheduled = true;
++    Promise.resolve().then(() => {
++      observer.scheduled = false;
++      const records = observer.records.splice(0);
++      if (records.length)
++        try { observer.callback.call(observer, records, observer); }
++        catch (error) { globalThis.reportError(error); }
++    });
+   }
+ };
+ 
+-export const moCallback = (element, parentNode) => {
+-  const {ownerDocument} = element;
+-  const {active, observers} = ownerDocument[MUTATION_OBSERVER];
+-  if (active) {
+-    for (const observer of observers) {
+-      for (const [target, {subtree, childList, characterData}] of observer.nodes) {
+-        if (childList) {
+-          if (
+-            (parentNode && (target === parentNode || /* c8 ignore next */(subtree && target.contains(parentNode)))) ||
+-            (!parentNode && ((subtree && (target === ownerDocument || /* c8 ignore next */target.contains(element))) ||
+-                            (!subtree && target[characterData ? 'childNodes' : 'children'].includes(element))))
+-          ) {
+-            const {callback, records, scheduled} = observer;
+-            records.push(createRecord(
+-              'childList', target, element,
+-              parentNode ? [] : [element], parentNode ? [element] : []
+-            ));
+-            if (!scheduled) {
+-              observer.scheduled = true;
+-              Promise.resolve().then(() => {
+-                observer.scheduled = false;
+-                callback(records.splice(0), observer);
+-              });
+-            }
+-            break;
+-          }
+-        }
++const record = (type, target, added, removed, sibling, attributeName, oldValue) => ({
++  type, target,
++  addedNodes: listOf(added),
++  removedNodes: listOf(removed),
++  previousSibling: sibling ? sibling.previousSibling : null,
++  nextSibling: sibling ? sibling.nextSibling : null,
++  attributeName, attributeNamespace: null, oldValue
++});
++
++/** Calls found(observer, options) for everyone who watches this node in this way. */
++const each = ({observers}, node, kind, found) => {
++  for (const observer of observers) {
++    for (const [target, options] of observer.nodes) {
++      if (options[kind] && (target === node || (options.subtree && (options.loose || inside(target, node))))) {
++        found(observer, options);
++        break;
+       }
+     }
+   }
+ };
+ 
++export const attributeChangedCallback = (element, attributeName, oldValue) => {
++  const watch = element.ownerDocument[MUTATION_OBSERVER];
++  if (watch.told)
++    watch.told(element, 'attributes', attributeName);
++  if (watch.active)
++    each(watch, element, 'attributes', (observer, {attributeFilter, attributeOldValue}) => {
++      if (!attributeFilter || attributeFilter.includes(attributeName))
++        queue(observer, record('attributes', element, null, null, null, attributeName, attributeOldValue ? oldValue : null));
++    });
++};
++
++/** parentNode: where the node was taken from, or nothing if it was put in. */
++export const moCallback = (node, parentNode) => {
++  const parent = parentNode || node.parentNode;
++  if (!parent)
++    return;
++  follow(parent, node, !parentNode);
++  const watch = node.ownerDocument[MUTATION_OBSERVER];
++  if (!watch)
++    return;
++  if (watch.told)
++    watch.told(parent, 'childList');
++  if (watch.active)
++    each(watch, parent, 'childList', observer => {
++      queue(observer, parentNode ? record('childList', parent, null, node, null, null, null) : record('childList', parent, node, null, node, null, null));
++    });
++};
++
++export const textChanged = (node, oldValue) => {
++  const watch = node.ownerDocument[MUTATION_OBSERVER];
++  if (!watch)
++    return;
++  if (watch.told)
++    watch.told(node, 'characterData');
++  if (watch.active)
++    each(watch, node, 'characterData', (observer, {characterDataOldValue}) => {
++      queue(observer, record('characterData', node, null, null, null, null, characterDataOldValue ? oldValue : null));
++    });
++};
++
+ export class MutationObserverClass {
+   constructor(ownerDocument) {
+     const observers = new Set;
+     this.observers = observers;
+     this.active = false;
++    this.told = null;
+ 
+     /**
+      * @implements globalThis.MutationObserver
+      */
+     this.class = class MutationObserver {
+-
+       constructor(callback) {
+-        /**
+-         * @private
+-         */
+         this.callback = callback;
+-
+-        /**
+-         * @private
+-         */
+         this.nodes = new Map;
+-
+-        /**
+-         * @private
+-         */
+         this.records = [];
+-
+-        /**
+-         * @private
+-         */
+         this.scheduled = false;
+       }
+ 
+@@ -147,34 +115,21 @@ export class MutationObserverClass {
+         ownerDocument[MUTATION_OBSERVER].active = !!observers.size;
+       }
+ 
+-      /**
+-       * @param {Element} target
+-       * @param {MutationObserverInit} options
+-       */
+-      observe(target, options = {
+-        subtree: false,
+-        childList: false,
+-        attributes: false,
+-        attributeFilter: null,
+-        attributeOldValue: false,
+-        characterData: false,
+-        // TODO: not implemented yet
+-        // characterDataOldValue: false
+-      }) {
+-        if (('attributeOldValue' in options) || ('attributeFilter' in options))
+-          options.attributes = true;
+-        // if ('characterDataOldValue' in options)
+-        //   options.characterData = true;
+-        options.childList = !!options.childList;
+-        options.subtree = !!options.subtree;
+-        this.nodes.set(target, options);
++      observe(target, options = {}) {
++        const {childList, subtree, attributeFilter, attributeOldValue, characterDataOldValue, loose} = options;
++        const attributes = options.attributes ?? !!(attributeFilter || attributeOldValue);
++        const characterData = options.characterData ?? !!characterDataOldValue;
++        if (!childList && !attributes && !characterData)
++          throw new TypeError("The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
++        this.nodes.set(target, {
++          childList: !!childList, subtree: !!subtree, attributes: !!attributes, characterData: !!characterData,
++          attributeFilter: attributeFilter ? [...attributeFilter].map(String) : null,
++          attributeOldValue: !!attributeOldValue, characterDataOldValue: !!characterDataOldValue, loose: !!loose
++        });
+         observers.add(this);
+         ownerDocument[MUTATION_OBSERVER].active = true;
+       }
+ 
+-      /**
+-       * @returns {MutationRecord[]}
+-       */
+       takeRecords() { return this.records.splice(0); }
+     }
+   }
+diff --git a/esm/interface/node-list.js b/esm/interface/node-list.js
+index 029ece1..c31a309 100644
+--- a/esm/interface/node-list.js
++++ b/esm/interface/node-list.js
+@@ -6,3 +6,10 @@
+ export class NodeList extends Array {
+   item(i) { return i < this.length ? this[i] : null; }
+ }
++
++/**
++ * @implements globalThis.HTMLCollection
++ */
++export class HTMLCollection extends NodeList {
++  namedItem(name) { return this.find(node => node.getAttribute('id') === name || node.getAttribute('name') === name) || null; }
++}
+diff --git a/esm/interface/node.js b/esm/interface/node.js
+index 46161e8..dcd381f 100644
+--- a/esm/interface/node.js
++++ b/esm/interface/node.js
+@@ -17,7 +17,7 @@ import {
+   DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC
+ } from '../shared/constants.js';
+ 
+-import {NEXT, PREV} from '../shared/symbols.js';
++import {NEXT, PREV, markup} from '../shared/symbols.js';
+ 
+ import {EventTarget} from './event-target.js';
+ 
+@@ -178,7 +178,7 @@ export class Node extends EventTarget {
+           return aNodes.length === bNodes.length && aNodes.every((node, i) => node.isEqualNode(bNodes[i]));
+         }
+       }
+-      return this.toString() === node.toString();
++      return markup(this) === markup(node);
+     }
+     return false;
+   }
+diff --git a/esm/interface/text.js b/esm/interface/text.js
+index a07a8f3..6b4c083 100644
+--- a/esm/interface/text.js
++++ b/esm/interface/text.js
+@@ -33,6 +33,17 @@ export class Text extends CharacterData {
+     return text.join('');
+   }
+ 
++  splitText(offset) {
++    const {data, parentNode} = this;
++    if (offset > data.length)
++      throw new globalThis.DOMException('The offset is larger than the length of the text.', 'IndexSizeError');
++    const rest = new Text(this.ownerDocument, data.slice(offset));
++    this.data = data.slice(0, offset);
++    if (parentNode)
++      parentNode.insertBefore(rest, this.nextSibling);
++    return rest;
++  }
++
+   cloneNode() {
+     const {ownerDocument, [VALUE]: data} = this;
+     return new Text(ownerDocument, data);
+diff --git a/esm/interface/tree-walker.js b/esm/interface/tree-walker.js
+index c1a03ab..9354180 100644
+--- a/esm/interface/tree-walker.js
++++ b/esm/interface/tree-walker.js
+@@ -1,58 +1,154 @@
+-import {
+-  DOCUMENT_NODE,
+-  ELEMENT_NODE,
+-  TEXT_NODE,
+-  CDATA_SECTION_NODE,
+-  COMMENT_NODE,
+-  SHOW_ALL,
+-  SHOW_ELEMENT,
+-  SHOW_CDATA_SECTION,
+-  SHOW_COMMENT,
+-  SHOW_TEXT
+-} from '../shared/constants.js';
+-
+-import {PRIVATE, END, NEXT} from '../shared/symbols.js';
+-
+-const isOK = ({nodeType}, mask) => {
+-  switch (nodeType) {
+-    case ELEMENT_NODE:
+-      return mask & SHOW_ELEMENT;
+-    case TEXT_NODE:
+-      return mask & SHOW_TEXT;
+-    case COMMENT_NODE:
+-      return mask & SHOW_COMMENT;
+-    case CDATA_SECTION_NODE:
+-      return mask & SHOW_CDATA_SECTION;
+-  }
+-  return 0;
++import {SHOW_ALL} from '../shared/constants.js';
++
++const ACCEPT = 1, REJECT = 2, SKIP = 3;
++
++const verdict = ({whatToShow, filter}, node) => {
++  if (!(whatToShow >>> (node.nodeType - 1) & 1))
++    return SKIP;
++  if (!filter)
++    return ACCEPT;
++  return +(typeof filter === 'function' ? filter(node) : filter.acceptNode(node));
+ };
+ 
+ /**
+  * @implements globalThis.TreeWalker
+  */
+ export class TreeWalker {
+-  constructor(root, whatToShow = SHOW_ALL) {
++  constructor(root, whatToShow = SHOW_ALL, filter = null) {
+     this.root = root;
+     this.currentNode = root;
+-    this.whatToShow = whatToShow;
+-    let {[NEXT]: next, [END]: end} = root;
+-    if (root.nodeType === DOCUMENT_NODE) {
+-      const {documentElement} = root;
+-      next = documentElement;
+-      end = documentElement[END];
++    this.whatToShow = whatToShow >>> 0;
++    this.filter = filter;
++  }
++
++  nextNode() {
++    let node = this.currentNode, result = ACCEPT;
++    for (;;) {
++      let next;
++      while (result !== REJECT && (next = node.firstChild)) {
++        node = next;
++        if ((result = verdict(this, node)) === ACCEPT)
++          return (this.currentNode = node);
++      }
++      for (next = null; node && node !== this.root; node = node.parentNode)
++        if ((next = node.nextSibling))
++          break;
++      if (!next)
++        return null;
++      node = next;
++      if ((result = verdict(this, node)) === ACCEPT)
++        return (this.currentNode = node);
++    }
++  }
++
++  previousNode() {
++    let node = this.currentNode;
++    while (node && node !== this.root) {
++      let next = node.previousSibling;
++      while (next) {
++        node = next;
++        let result = verdict(this, node);
++        while (result !== REJECT && (next = node.lastChild)) {
++          node = next;
++          result = verdict(this, node);
++        }
++        if (result === ACCEPT)
++          return (this.currentNode = node);
++        next = node.previousSibling;
++      }
++      if (node === this.root || !(node = node.parentNode))
++        return null;
++      if (verdict(this, node) === ACCEPT)
++        return (this.currentNode = node);
++    }
++    return null;
++  }
++
++  parentNode() {
++    let node = this.currentNode;
++    while (node && node !== this.root) {
++      node = node.parentNode;
++      if (node && verdict(this, node) === ACCEPT)
++        return (this.currentNode = node);
++    }
++    return null;
++  }
++
++  firstChild() { return child(this, 'firstChild', 'nextSibling'); }
++  lastChild() { return child(this, 'lastChild', 'previousSibling'); }
++  nextSibling() { return sibling(this, 'nextSibling', 'firstChild'); }
++  previousSibling() { return sibling(this, 'previousSibling', 'lastChild'); }
++}
++
++const child = (walker, first, next) => {
++  let node = walker.currentNode[first];
++  while (node) {
++    const result = verdict(walker, node);
++    if (result === ACCEPT)
++      return (walker.currentNode = node);
++    if (result === SKIP && node[first]) {
++      node = node[first];
++      continue;
+     }
+-    const nodes = [];
+-    while (next && next !== end) {
+-      if (isOK(next, whatToShow))
+-        nodes.push(next);
+-      next = next[NEXT];
++    while (node && !node[next]) {
++      node = node.parentNode;
++      if (!node || node === walker.root || node === walker.currentNode)
++        return null;
+     }
+-    this[PRIVATE] = {i: 0, nodes};
++    node = node && node[next];
+   }
++  return null;
++};
++
++const sibling = (walker, next, first) => {
++  let node = walker.currentNode;
++  if (node === walker.root)
++    return null;
++  for (;;) {
++    let other = node[next];
++    while (other) {
++      node = other;
++      const result = verdict(walker, node);
++      if (result === ACCEPT)
++        return (walker.currentNode = node);
++      other = result === REJECT || !node[first] ? node[next] : node[first];
++    }
++    node = node.parentNode;
++    if (!node || node === walker.root || verdict(walker, node) === ACCEPT)
++      return null;
++  }
++};
+ 
++/**
++ * @implements globalThis.NodeIterator
++ */
++export class NodeIterator {
++  #walker; #before = true;
++  constructor(root, whatToShow, filter) {
++    // What it refuses it only skips, and what is in there still counts.
++    const look = {whatToShow, filter};
++    this.#walker = new TreeWalker(root, SHOW_ALL, node => verdict(look, node) === ACCEPT ? ACCEPT : SKIP);
++    this.root = root;
++    this.whatToShow = whatToShow >>> 0;
++    this.filter = filter;
++  }
++  get referenceNode() { return this.#walker.currentNode; }
++  get pointerBeforeReferenceNode() { return this.#before; }
+   nextNode() {
+-    const $ = this[PRIVATE];
+-    this.currentNode = $.i < $.nodes.length ? $.nodes[$.i++] : null;
+-    return this.currentNode;
++    if (this.#before) {
++      this.#before = false;
++      if (this.#walker.filter(this.#walker.currentNode) === ACCEPT)
++        return this.#walker.currentNode;
++    }
++    return this.#walker.nextNode();
++  }
++  previousNode() {
++    if (!this.#before) {
++      this.#before = true;
++      if (this.#walker.filter(this.#walker.currentNode) === ACCEPT)
++        return this.#walker.currentNode;
++    }
++    return this.#walker.previousNode();
+   }
++  detach() {}
+ }
+diff --git a/esm/mixin/inner-html.js b/esm/mixin/inner-html.js
+index ac37e8f..be1795b 100644
+--- a/esm/mixin/inner-html.js
++++ b/esm/mixin/inner-html.js
+@@ -1,5 +1,5 @@
+ import {ELEMENT_NODE, DOCUMENT_FRAGMENT_NODE} from '../shared/constants.js';
+-import {CUSTOM_ELEMENTS} from '../shared/symbols.js';
++import {CONTENT, CUSTOM_ELEMENTS, NEXT, END, markup} from '../shared/symbols.js';
+ import {parseFromString} from '../shared/parse-from-string.js';
+ import {ignoreCase} from '../shared/utils.js';
+ 
+@@ -8,29 +8,36 @@ import {ignoreCase} from '../shared/utils.js';
+  * @param {Node} node
+  * @returns {String}
+  */
+-export const getInnerHtml = node => node.childNodes.join('');
++export const getInnerHtml = node => node.childNodes.map(markup).join('');
+ 
+-/**
+- * @param {Node} node
+- * @param {String} html
+- */
+-export const setInnerHtml = (node, html) => {
+-  const {ownerDocument} = node;
++/** Replaces what is in a node. name: of the element around it. */
++export const parseInto = (node, html, ownerDocument, name) => {
+   const {constructor} = ownerDocument;
+   const document = new constructor;
+   document[CUSTOM_ELEMENTS] = ownerDocument[CUSTOM_ELEMENTS];
+-  const {childNodes} = parseFromString(document, ignoreCase(node), html);
+-
+-  node.replaceChildren(...childNodes.map(setOwnerDocument, ownerDocument));
++  const nodes = [...parseFromString(document, ignoreCase({ownerDocument}), html, name).childNodes];
++  for (const child of nodes)
++    adopt(child, ownerDocument);
++  node.replaceChildren(...nodes);
+ };
+ 
+-function setOwnerDocument(node) {
+-  node.ownerDocument = this;
+-  switch (node.nodeType) {
+-    case ELEMENT_NODE:
+-    case DOCUMENT_FRAGMENT_NODE:
+-      node.childNodes.forEach(setOwnerDocument, this);
+-      break;
++/**
++ * @param {Node} node
++ * @param {String} html
++ */
++export const setInnerHtml = (node, html) => parseInto(node, html, node.ownerDocument, node.localName);
++
++const adopt = (node, ownerDocument) => {
++  node.ownerDocument = ownerDocument;
++  if (node.nodeType === ELEMENT_NODE || node.nodeType === DOCUMENT_FRAGMENT_NODE) {
++    const {[END]: end} = node;
++    for (let next = node[NEXT]; next !== end; next = next[NEXT]) {
++      if ('ownerDocument' in next)
++        next.ownerDocument = ownerDocument;
++      if (next[CONTENT])
++        adopt(next[CONTENT], ownerDocument);
++    }
++    if (node[CONTENT])
++      adopt(node[CONTENT], ownerDocument);
+   }
+-  return node;
+-}
++};
+diff --git a/esm/mixin/non-element-parent-node.js b/esm/mixin/non-element-parent-node.js
+index d5ccc31..90894b0 100644
+--- a/esm/mixin/non-element-parent-node.js
++++ b/esm/mixin/non-element-parent-node.js
+@@ -2,7 +2,7 @@
+ // Document, DocumentFragment
+ 
+ import {ELEMENT_NODE} from '../shared/constants.js';
+-import {END, NEXT} from '../shared/symbols.js';
++import {END, NEXT, markup} from '../shared/symbols.js';
+ import {nonElementAsJSON} from '../shared/jsdon.js';
+ 
+ import {ParentNode} from './parent-node.js';
+@@ -31,7 +31,7 @@ export class NonElementParentNode extends ParentNode {
+ 
+   toString() {
+     const {childNodes, localName} = this;
+-    return `<${localName}>${childNodes.join('')}</${localName}>`;
++    return `<${localName}>${childNodes.map(markup).join('')}</${localName}>`;
+   }
+ 
+   toJSON() {
+diff --git a/esm/mixin/parent-node.js b/esm/mixin/parent-node.js
+index b54c4a0..a717826 100644
+--- a/esm/mixin/parent-node.js
++++ b/esm/mixin/parent-node.js
+@@ -11,7 +11,7 @@ import {
+   COMMENT_NODE
+ } from '../shared/constants.js';
+ 
+-import {PRIVATE, END, NEXT, PREV, START, VALUE} from '../shared/symbols.js';
++import {MUTATION_OBSERVER, PRIVATE, END, NEXT, PREV, START, VALUE} from '../shared/symbols.js';
+ 
+ import {prepareMatch} from '../shared/matches.js';
+ import {previousSibling, nextSibling} from '../shared/node.js';
+@@ -19,13 +19,16 @@ import {getEnd, knownAdjacent, knownBoundaries, knownSegment, knownSiblings, loc
+ 
+ import {Node} from '../interface/node.js';
+ import {Text} from '../interface/text.js';
+-import {NodeList} from '../interface/node-list.js';
++import {NodeList, HTMLCollection} from '../interface/node-list.js';
++import {NODES, TAGS, forget} from '../interface/live-lists.js';
+ 
+ import {moCallback} from '../interface/mutation-observer.js';
+ import {connectedCallback} from '../interface/custom-element-registry.js';
+ 
+ import {nextElementSibling} from './non-document-type-child-node.js';
+ 
++const oops = (message, name) => new globalThis.DOMException(message, name);
++
+ const isNode = node => node instanceof Node;
+ 
+ const insert = (parentNode, child, nodes) => {
+@@ -50,6 +53,7 @@ export class ParentNode extends Node {
+   constructor(ownerDocument, localName, nodeType) {
+     super(ownerDocument, localName, nodeType);
+     this[PRIVATE] = null;
++    this[NODES] = this[TAGS] = null;
+     /** @type {NodeStruct} */
+     this[NEXT] = this[END] = {
+       [NEXT]: null,
+@@ -62,7 +66,9 @@ export class ParentNode extends Node {
+   }
+ 
+   get childNodes() {
+-    const childNodes = new NodeList;
++    if (this[NODES])
++      return this[NODES];
++    const childNodes = this[NODES] = new NodeList;
+     let {firstChild} = this;
+     while (firstChild) {
+       childNodes.push(firstChild);
+@@ -72,7 +78,9 @@ export class ParentNode extends Node {
+   }
+ 
+   get children() {
+-    const children = new NodeList;
++    if (this[TAGS])
++      return this[TAGS];
++    const children = this[TAGS] = new HTMLCollection;
+     let {firstElementChild} = this;
+     while (firstElementChild) {
+       children.push(firstElementChild);
+@@ -170,6 +178,7 @@ export class ParentNode extends Node {
+     let {[NEXT]: next, [END]: end} = this;
+     while (next !== end) {
+       if (next.nodeType === ELEMENT_NODE && (
++        tagName === '*' ||
+         next.localName === tagName ||
+         localCase(next) === tagName
+       ))
+@@ -216,9 +225,16 @@ export class ParentNode extends Node {
+   insertBefore(node, before = null) {
+     if (node === before)
+       return node;
+-    if (node === this)
+-      throw new Error('unable to append a node to itself');
++    if (node === this || (node[NEXT] !== node[END] && node.nodeType === ELEMENT_NODE && node.contains(this)))
++      throw oops('The new child element contains the parent.', 'HierarchyRequestError');
++    if (before && before.parentNode !== this && before !== this[END]) {
++      if (!before.parentNode)
++        throw oops('The node before which the new node is to be inserted is not a child of this node.', 'NotFoundError');
++    }
+     const next = before || this[END];
++    // Someone waits for scripts that are put into the page: they run at once, but after all of this is in place.
++    const {inserted} = this.ownerDocument?.[MUTATION_OBSERVER] || this[MUTATION_OBSERVER] || {};
++    const nodes = inserted && (node.nodeType === DOCUMENT_FRAGMENT_NODE ? [...node.childNodes] : [node]);
+     switch (node.nodeType) {
+       case ELEMENT_NODE:
+         node.remove();
+@@ -228,12 +244,11 @@ export class ParentNode extends Node {
+         connectedCallback(node);
+         break;
+       case DOCUMENT_FRAGMENT_NODE: {
+-        let {[PRIVATE]: parentNode, firstChild, lastChild} = node;
++        let {firstChild, lastChild} = node;
+         if (firstChild) {
+           knownSegment(next[PREV], firstChild, lastChild, next);
+           knownAdjacent(node, node[END]);
+-          if (parentNode)
+-            parentNode.replaceChildren();
++          forget(node);
+           do {
+             firstChild.parentNode = this;
+             moCallback(firstChild, null);
+@@ -258,6 +273,8 @@ export class ParentNode extends Node {
+         moCallback(node, null);
+         break;
+     }
++    if (nodes)
++      inserted(nodes);
+     return node;
+   }
+ 
+@@ -279,7 +296,7 @@ export class ParentNode extends Node {
+ 
+   removeChild(node) {
+     if (node.parentNode !== this)
+-      throw new Error('node is not a child');
++      throw oops('The node to be removed is not a child of this node.', 'NotFoundError');
+     node.remove();
+     return node;
+   }
+diff --git a/esm/shared/attributes.js b/esm/shared/attributes.js
+index 5fea55e..0309183 100644
+--- a/esm/shared/attributes.js
++++ b/esm/shared/attributes.js
+@@ -1,3 +1,4 @@
++import {ATTRIBUTE_NODE} from './constants.js';
+ import {CLASS_LIST, NEXT, PREV, VALUE} from './symbols.js';
+ 
+ import {knownAdjacent, knownSiblings} from './utils.js';
+@@ -42,7 +43,10 @@ export const emptyAttributes = new Set([
+ export const setAttribute = (element, attribute) => {
+   const {[VALUE]: value, name} = attribute;
+   attribute.ownerElement = element;
+-  knownSiblings(element, attribute, element[NEXT]);
++  let last = element;
++  while (last[NEXT].nodeType === ATTRIBUTE_NODE)
++    last = last[NEXT];
++  knownSiblings(last, attribute, last[NEXT]);
+   if (name === 'class')
+     element.className = value;
+   moAttributes(element, name, null);
+diff --git a/esm/shared/node.js b/esm/shared/node.js
+index 705d8aa..8c05af3 100644
+--- a/esm/shared/node.js
++++ b/esm/shared/node.js
+@@ -2,6 +2,7 @@ import {
+   CDATA_SECTION_NODE,
+   COMMENT_NODE,
+   DOCUMENT_NODE,
++  DOCUMENT_TYPE_NODE,
+   DOCUMENT_FRAGMENT_NODE,
+   TEXT_NODE,
+   NODE_END
+@@ -37,6 +38,7 @@ export const previousSibling = ({[PREV]: prev}) => {
+     case TEXT_NODE:
+     case COMMENT_NODE:
+     case CDATA_SECTION_NODE:
++    case DOCUMENT_TYPE_NODE:
+       return prev;
+   }
+   return null;
+diff --git a/esm/shared/parse-from-string.js b/esm/shared/parse-from-string.js
+index 08c6fe3..33f0a5a 100644
+--- a/esm/shared/parse-from-string.js
++++ b/esm/shared/parse-from-string.js
+@@ -1,8 +1,9 @@
+ import * as HTMLParser2 from 'htmlparser2';
+ 
+ import {ELEMENT_NODE, SVG_NAMESPACE} from './constants.js';
+-import {CUSTOM_ELEMENTS, PREV, END, VALUE} from './symbols.js';
++import {CONTENT, CUSTOM_ELEMENTS, PREV, PRIVATE, END, VALUE} from './symbols.js';
+ import {keys} from './object.js';
++import {NODES, TAGS} from '../interface/live-lists.js';
+ 
+ import {knownBoundaries, knownSiblings} from './utils.js';
+ import {attributeChangedCallback, connectedCallback} from '../interface/custom-element-registry.js';
+@@ -19,6 +20,7 @@ let notParsing = true;
+ 
+ const append = (self, node, active) => {
+   const end = self[END];
++  self[NODES] = self[TAGS] = null;
+   node.parentNode = self;
+   knownBoundaries(end[PREV], node, end);
+   if (active && node.nodeType === ELEMENT_NODE)
+@@ -38,12 +40,14 @@ const attribute = (element, end, attribute, value, active) => {
+ 
+ export const isNotParsing = () => notParsing;
+ 
+-export const parseFromString = (document, isHTML, markupLanguage) => {
++export const parseFromString = (document, isHTML, markupLanguage, around = '') => {
+   const {active, registry} = document[CUSTOM_ELEMENTS];
+ 
+   let node = document;
+   let ownerSVGElement = null;
+   let parsingCData = false;
++  let inert = 0;            // within a <template> no component starts
++  let implied = null;       // the <tbody> that a page left out
+ 
+   notParsing = false;
+ 
+@@ -52,23 +56,31 @@ export const parseFromString = (document, isHTML, markupLanguage) => {
+     onprocessinginstruction(name, data) {
+       if (name.toLowerCase() === '!doctype')
+         document.doctype = data.slice(name.length).trim();
++      else if (isHTML) // <?...> is a comment in HTML, and lit marks its places with them
++        append(node, document.createComment(data[0] === '!' ? data.slice(1) : data), active);
+     },
+ 
+     // <tagName>
+     onopentag(name, attributes) {
+       let create = true;
+       if (isHTML) {
++        if (implied && node === implied && !/^(tr|script|style|template)$/.test(name)) {
++          node = node.parentNode;
++          implied = null;
++        }
++        if (name === 'tr' && (node.localName === 'table' || (node === document && around === 'table')))
++          node = implied = append(node, document.createElement('tbody'), false);
+         if (ownerSVGElement) {
+-          node = append(node, document.createElementNS(SVG_NAMESPACE, name), active);
++          node = append(node, document.createElementNS(SVG_NAMESPACE, name), active && !inert);
+           node.ownerSVGElement = ownerSVGElement;
+           create = false;
+         }
+         else if (name === 'svg' || name === 'SVG') {
+           ownerSVGElement = document.createElementNS(SVG_NAMESPACE, name);
+-          node = append(node, ownerSVGElement, active);
++          node = append(node, ownerSVGElement, active && !inert);
+           create = false;
+         }
+-        else if (active) {
++        else if (active && !inert) {
+           const ce = name.includes('-') ? name : (attributes.is || '');
+           if (ce && registry.has(ce)) {
+             const {Class} = registry.get(ce);
+@@ -84,7 +96,12 @@ export const parseFromString = (document, isHTML, markupLanguage) => {
+ 
+       let end = node[END];
+       for (const name of keys(attributes))
+-        attribute(node, end, document.createAttribute(name), attributes[name], active);
++        attribute(node, end, document.createAttribute(isHTML && !ownerSVGElement ? name.toLowerCase() : name), attributes[name], active && !inert);
++
++      if (isHTML && node[CONTENT]) {
++        node = node[CONTENT];
++        inert++;
++      }
+     },
+ 
+     // #text, #comment
+@@ -103,6 +120,14 @@ export const parseFromString = (document, isHTML, markupLanguage) => {
+ 
+     // </tagName>
+     onclosetag() {
++      if (implied && node === implied) {
++        node = node.parentNode;
++        implied = null;
++      }
++      if (node[PRIVATE]) {
++        node = node[PRIVATE];
++        inert--;
++      }
+       if (isHTML && node === ownerSVGElement)
+         ownerSVGElement = null;
+       node = node.parentNode;
+diff --git a/esm/shared/shadow-roots.js b/esm/shared/shadow-roots.js
+index 7127c77..d63bb83 100644
+--- a/esm/shared/shadow-roots.js
++++ b/esm/shared/shadow-roots.js
+@@ -1 +1,4 @@
+ export const shadowRoots = new WeakMap;
++
++/** All there are, for components that are defined later. */
++export const roots = new Set;
+diff --git a/esm/shared/symbols.js b/esm/shared/symbols.js
+index e60c453..3aee290 100644
+--- a/esm/shared/symbols.js
++++ b/esm/shared/symbols.js
+@@ -63,3 +63,7 @@ export const UPGRADE = Symbol('upgrade');
+ 
+ // used to define generic values
+ export const VALUE = Symbol('value');
++
++// what an element writes of itself: links say their address as a string, so that is no help
++export const MARKUP = Symbol('markup');
++export const markup = node => node[MARKUP] ? node[MARKUP]() : node.toString();
+diff --git a/esm/shared/utils.js b/esm/shared/utils.js
+index 50946b2..74801c0 100644
+--- a/esm/shared/utils.js
++++ b/esm/shared/utils.js
+@@ -28,8 +28,9 @@ export const knownSiblings = (prev, current, next) => {
+   knownAdjacent(current, next);
+ };
+ 
+-export const localCase = ({localName, ownerDocument}) => {
+-  return ownerDocument[MIME].ignoreCase ? localName.toUpperCase() : localName;
++export const localCase = node => {
++  const {localName, ownerDocument} = node;
++  return ownerDocument[MIME].ignoreCase && !('ownerSVGElement' in node) ? localName.toUpperCase() : localName;
+ };
+ 
+ export const setAdjacent = (prev, next) => {
+@@ -47,7 +48,7 @@ export const setAdjacent = (prev, next) => {
+ export const htmlToFragment = (ownerDocument, html) => {
+   const fragment = ownerDocument.createDocumentFragment();
+ 
+-  const elem = ownerDocument.createElement('');
++  const elem = ownerDocument.createElement('div');
+   elem.innerHTML = html;
+   const { firstChild, lastChild } = elem;
+ 
+diff --git a/esm/svg/element.js b/esm/svg/element.js
+index 84d54a6..4991641 100644
+--- a/esm/svg/element.js
++++ b/esm/svg/element.js
+@@ -3,15 +3,13 @@ import {String} from '../shared/utils.js';
+ 
+ const classNames = new WeakMap;
+ 
+-const handler = {
+-  get(target, name) {
+-    return target[name];
+-  },
+-  set(target, name, value) {
+-    target[name] = value;
+-    return true;
+-  }
+-};
++class AnimatedString {
++  #element;
++  constructor(element) { this.#element = element; }
++  get baseVal() { return this.#element.getAttribute('class') ?? ''; }
++  set baseVal(value) { this.#element.setAttribute('class', value); }
++  get animVal() { return this.baseVal; }
++}
+ 
+ /**
+  * @implements globalThis.SVGElement
+@@ -24,7 +22,7 @@ export class SVGElement extends Element {
+ 
+   get className() {
+     if (!classNames.has(this))
+-      classNames.set(this, new Proxy({baseVal: '', animVal: ''}, handler));
++      classNames.set(this, new AnimatedString(this));
+     return classNames.get(this);
+   }
+ 
+@@ -42,17 +40,7 @@ export class SVGElement extends Element {
+ 
+   getAttribute(name) {
+     return name === 'class' ?
+-      [...this.classList].join(' ') :
++      (this.hasAttribute('class') ? this.classList.value : null) :
+       super.getAttribute(name);
+   }
+-
+-  setAttribute(name, value) {
+-    if (name === 'class')
+-      this.className = value;
+-    else if (name === 'style') {
+-      const {className} = this;
+-      className.baseVal = className.animVal = value;
+-    }
+-    super.setAttribute(name, value);
+-  }
+ }

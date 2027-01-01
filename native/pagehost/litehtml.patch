@@ -6539,6 +6539,46 @@ index f6bc45d..ce5afda 100644
          {
              return false;
          }
+diff --git a/src/gumbo/src/parser.c b/src/gumbo/src/parser.c
+index b16c951..c3d8286 100644
+--- a/src/gumbo/src/parser.c
++++ b/src/gumbo/src/parser.c
+@@ -413,6 +413,10 @@ typedef struct GumboInternalParserState {
+   // The "frameset-ok" flag from the spec.
+   bool _frameset_ok;
+ 
++  // The markup was written from a page that scripts have built (<html data-made>): every tag in it is
++  // closed where it ends, so a <div> in a <p> is really in there.
++  bool _made;
++
+   // The flag for "If the next token is a LINE FEED, ignore that token...".
+   bool _ignore_next_linefeed;
+ 
+@@ -1900,7 +1904,8 @@ static bool implicitly_close_tags(GumboParser* parser, GumboToken* token,
+ // clause appears several times in the spec.
+ static bool maybe_implicitly_close_p_tag(
+     GumboParser* parser, GumboToken* token) {
+-  if (has_an_element_in_button_scope(parser, GUMBO_TAG_P)) {
++  if (!parser->_parser_state->_made &&
++      has_an_element_in_button_scope(parser, GUMBO_TAG_P)) {
+     return implicitly_close_tags(
+         parser, token, GUMBO_NAMESPACE_HTML, GUMBO_TAG_P);
+   }
+@@ -4432,6 +4437,14 @@ GumboOutput* gumbo_parse_with_options(
+   }
+ 
+   GumboParserState* state = parser._parser_state;
++  static const char made[] = "<html data-made";
++  state->_made = false;
++  for (size_t at = 0; at + sizeof(made) < length && at < 2000; ++at) {
++    if (buffer[at] == '<' && !memcmp(buffer + at, made, sizeof(made) - 1)) {
++      state->_made = true;
++      break;
++    }
++  }
+   gumbo_debug("Parsing %.*s.\n", length, buffer);
+ 
+   // Sanity check so that infinite loops die with an assertion failure instead
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
 index 24b701e..ca06c51 100644
 --- a/src/html_tag.cpp
