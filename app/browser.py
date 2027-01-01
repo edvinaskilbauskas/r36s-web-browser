@@ -1404,12 +1404,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return changed
         self.times.setdefault("styled", time.time())
         old, was_plain = self.layout, self.plain
-        self.styled_at = time.time()
+        if new.serial != getattr(old, "serial", None):     # pictures that came do not put off the next version
+            self.styled_at = time.time()
         focus = old.targets[view.focus][0] if view.focus is not None else None
         # Keep something the reader can see where it is, while things above it grow.
         mark = None
         if not was_plain:
-            shown = [n for n in range(len(old.targets)) if self.on_screen(n)]
+            panel = self.panel()
+            shown = [n for n in range(len(old.targets)) if self.on_screen(n) and not (panel and self.inside(n, panel))]
             pick = view.focus if view.focus in shown else shown[0] if shown else None
             if pick is not None and view.scroll:
                 mark = (old.targets[pick][0], old.targets[pick][1][0].y - view.scroll)
@@ -2333,6 +2335,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.painter.ghost:
             return
         self.draw_sides()
+        self.draw_wells()
         if view.focus is not None and not self.steering():      # the pointer shows it by itself
             for b in self.layout.targets[view.focus][1]:
                 x, y = max(2, b.x - 2), b.y + off - 2 + self.shift(b)
@@ -2381,6 +2384,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def on_screen(self, n):
         top, bottom = self.view.scroll + self.covered(), self.view.scroll + self.body - self.footed()
+        panel = self.panel()
+        if panel and self.inside(n, panel):
+            return True
         return any(b.y >= top - 2 and b.y + min(b.h, 60) <= bottom + 2
                    for b in self.layout.targets[n][1])
 
@@ -2404,7 +2410,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         current = view.focus
         if current is not None and not self.on_screen(current):
             current = view.focus = None
-        shown = self.uncovered([n for n in range(len(targets)) if self.on_screen(n)])
+        panel = self.panel()
+        if panel and current is not None and not self.inside(current, panel):
+            current = None
+        shown = self.uncovered([n for n in range(len(targets)) if self.on_screen(n) and (not panel or self.inside(n, panel))])
         pick = None
         if current is None:
             if shown:
@@ -2425,8 +2434,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             pick = best[1] if best else None
         if direction in ("left", "right") and self.slide_on(step, current, pick):
             return
+        if direction in ("up", "down") and self.sink_on(step, current, pick):
+            return
         if pick is not None:
             view.focus = pick
+            return
+        if panel:
+            if direction == "up":
+                self.at_bar, view.focus = "address", None
             return
         before = view.scroll
         self.scroll_to(view.scroll + step * self.body // 3)
@@ -2501,8 +2516,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def after_slide(self):
         """Choose the next link in what came into sight."""
-        (target, step), self.slid = self.slid, None
+        (target, step, *well), self.slid = self.slid, None
         n = self.find_target(target)
+        if well:
+            self.after_sinking(n, step, *well)
+            return
         targets, side = self.layout.targets, self.side_here()
         if n is not None:
             self.view.focus = n
@@ -2518,11 +2536,84 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     slid_y = 0.0
 
+    # ------------------------------------------------------------ lists in a bar, which scroll up and down by themselves
+    def well_at(self, x, y):
+        """Number of the one at a place of the page, or None. The innermost counts."""
+        if self.plain or not self.painter:
+            return None
+        inside = [(b.w * b.h, n) for n, (b, _, _) in enumerate(self.layout.wells) if b.x <= x <= b.x + b.w and b.y <= y <= b.y + b.h]
+        return min(inside)[1] if inside else None
+
+    def well_of(self, n):
+        """Of the one that this link is in."""
+        b = self.layout.targets[n][1][0]
+        return self.well_at(b.x + b.w / 2, b.y + b.h / 2)
+
+    def sink_on(self, step, current, pick):
+        """Up or down within such a list, when no more links are in sight there. True if it moves."""
+        n = self.well_of(current) if current is not None else None
+        if n is None or pick is not None and self.well_of(pick) == n:
+            return False
+        box, moved, most = self.layout.wells[n]
+        if moved < 1 if step < 0 else moved > most - 1:
+            return False
+        if not self.painter.sliding:
+            target, boxes = self.layout.targets[current]
+            # Not all of it at once: the chosen one stays in sight, if there is room.
+            self.painter.slide(n, step * max(24, min(box.h * 0.6, box.h - boxes[0].h)), True)
+            self.slid = target, step, n, boxes[0].y
+        return True
+
+    def after_sinking(self, n, step, well, level):
+        """Choose the next link in what came into sight."""
+        targets = self.layout.targets
+        if well >= len(self.layout.wells):
+            return
+        here = [k for k in range(len(targets)) if self.well_of(k) == well and targets[k][1][0].h > 8]
+        if n is not None and n in here:
+            level = targets[n][1][0].y
+            here = [k for k in here if (targets[k][1][0].y - level) * step > 4]
+        if here:
+            self.view.focus = min(here, key=lambda k: (targets[k][1][0].y * step, targets[k][1][0].x))
+        elif n is not None:
+            self.view.focus = n
+
+    def sink_by(self, by):
+        """The stick is pushed up or down. True if what the pointer or the chosen link is in takes that."""
+        if self.plain or not self.painter or not self.layout.wells:
+            return False
+        if self.pointed:
+            x, y, _ = self.near(*self.pointer)
+            n = self.well_at(x, y)
+        else:
+            n = self.well_of(self.view.focus) if self.view.focus is not None else None
+        if n is None:
+            return False
+        _, moved, most = self.layout.wells[n]
+        if moved < 1 if by < 0 else moved > most - 1:
+            return self.painter.sliding > 0
+        self.sunk_y += by
+        if not self.painter.sliding and abs(self.sunk_y) >= 4:
+            self.painter.slide(n, self.sunk_y, True)
+            self.sunk_y = 0.0
+        return True
+
+    sunk_y = 0.0
+
+    def draw_wells(self):
+        """How far those are moved."""
+        for box, moved, most in self.layout.wells:
+            y = box.y - self.view.scroll + self.shift(box)
+            if -box.h < y < self.body and box.h > 40:
+                size = max(20, box.h * box.h / (box.h + most))
+                top = max(0, int(y + (box.h - size) * min(1.0, moved / most)))
+                self.scr.round(int(box.x + box.w - 5), TOP + top, 3, int(min(size, self.body - top)), 1, (120, 130, 148))
+
     def draw_sides(self):
         """How far the parts that scroll sideways are moved."""
         for box, moved, most in self.layout.sides:
             y = int(box.y + box.h - self.view.scroll) + 1      # below the words
-            if self.covered() < y < self.body - 4 and box.w > 60:
+            if self.covered() < y < self.body - max(4, self.footed()) and box.w > 60:
                 wide = box.w - 12
                 size = max(24, wide * box.w / (box.w + most))
                 self.scr.round(int(box.x + 6 + (wide - size) * min(1.0, moved / most)), TOP + y, int(size), 3, 1, (120, 130, 148))
@@ -2559,6 +2650,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             places = {id(t): i for i, (t, _) in enumerate(self.layout.targets)}
             self.numbers = {places[id(t)]: i for i, t in enumerate(self.layout.page.targets) if id(t) in places}
         return self.numbers.get(n)
+
+    def panel(self):
+        """A bar at the bottom so tall that the D-pad belongs to it, such as the open list of a player. Or None."""
+        return next((bar for bar, _, _, foot, side in self.stuck_bars() if foot and not side and bar.h > self.body * 0.4), None)
+
+    def inside(self, n, bar):
+        b = self.layout.targets[n][1][0]
+        return bar.y <= b.y + b.h / 2 <= bar.y + bar.h and bar.x <= b.x + b.w / 2 <= bar.x + bar.w
 
     def uncovered(self, shown):
         """Those of these targets that no menu or popup lies on."""
@@ -2654,7 +2753,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.flow = 0.0
         else:
             self.flow = goal
-        self.view_y += self.flow * seconds
+        if not (turn and self.sink_by(self.flow * seconds)):
+            self.view_y += self.flow * seconds
         if self.inp.side and abs(self.inp.side) > abs(turn) and self.painter and not self.plain:
             self.side_x += (200 * abs(self.inp.side) + 900 * self.inp.side ** 2) * seconds * (1 if self.inp.side > 0 else -1)
             n = self.side_here() if not self.painter.sliding and abs(self.side_x) >= 4 else None

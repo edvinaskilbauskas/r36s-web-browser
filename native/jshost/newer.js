@@ -3,7 +3,8 @@
  * measures, animations that end where they should, encryption, CSS.supports() with an honest answer.
  */
 import { pseudos } from 'css-pseudos';
-const { Promise, Object, Array, Map, WeakMap, Set, Math, String, Number, Uint8Array, Uint32Array, ArrayBuffer, BigInt, Symbol, TypeError, isNaN } = globalThis;
+import { NEXT } from 'linkedom-symbols';
+const { Promise, Object, Array, Map, WeakMap, Set, Math, String, Number, Uint8Array, Uint32Array, ArrayBuffer, BigInt, Symbol, TypeError, isNaN, Proxy, Reflect } = globalThis;
 
 // ------------------------------------------------------------------ encryption
 const rol = (x, n) => x << n | x >>> 32 - n;
@@ -391,6 +392,65 @@ export function addNewer(G, window, document, { later, fire, sha256, changed }) 
     mirror(E, 'aria' + n, 'aria-' + n.toLowerCase());
   if (!('enterKeyHint' in El)) Object.defineProperty(El, 'enterKeyHint', { configurable: true, get() { return this.getAttribute('enterkeyhint') || ''; }, set(v) { this.setAttribute('enterkeyhint', v); } });
   if (!('translate' in El)) Object.defineProperty(El, 'translate', { configurable: true, get() { const e = this.closest('[translate]'); return !e || e.getAttribute('translate') !== 'no'; }, set(v) { this.setAttribute('translate', v ? 'yes' : 'no'); } });
+
+  // Compiled programs do not run here. Pages that bring one along for a part of theirs look for this name first and would stop
+  // without it; those that know another way ask for instantiate(), which is missing for that reason.
+  if (!('WebAssembly' in G)) {
+    const W = {};
+    for (const n of ['CompileError', 'LinkError', 'RuntimeError']) { put(W, n, class extends Error {}); Object.defineProperty(W[n], 'name', { value: n }); put(W[n].prototype, 'name', n); }
+    for (const n of ['Module', 'Instance']) { put(W, n, class { constructor() { throw new W.CompileError('WebAssembly is not available'); } }); Object.defineProperty(W[n], 'name', { value: n }); }
+    put(W, 'validate', () => false);
+    Object.defineProperty(W, Symbol.toStringTag, { value: 'WebAssembly' });
+    put(G, 'WebAssembly', W);
+  }
+
+  // What comes after <!DOCTYPE>: React goes on from there to empty a page before it draws it anew. Without it the page was there twice.
+  const DT = window.DocumentType && window.DocumentType.prototype;
+  if (DT) {
+    const beside = (n, by) => { const all = n.ownerDocument ? [...n.ownerDocument.childNodes] : [], at = all.indexOf(n); return at < 0 ? null : all[at + by] || null; };
+    Object.defineProperty(DT, 'nextSibling', { configurable: true, get() { return beside(this, 1); } });
+    Object.defineProperty(DT, 'previousSibling', { configurable: true, get() { return beside(this, -1); } });
+    Object.defineProperty(DT, 'nodeName', { configurable: true, get() { return this.name || 'html'; } });
+  }
+
+  // el.attributes is a list that changes along with the element: React takes the first one away until there is none.
+  const ofElement = el => { const out = []; for (let a = el[NEXT]; a && a.nodeType === 2; a = a[NEXT]) out.push(a); return out; };
+  const nth = (el, n) => { let a = el[NEXT]; while (a && a.nodeType === 2 && n--) a = a[NEXT]; return a && a.nodeType === 2 ? a : undefined; };
+  const owners = new WeakMap(), maps = new WeakMap(), owner = l => owners.get(l);
+  class NamedNodeMap {
+    getNamedItem(name) { return owner(this).getAttributeNode(name) || null; }
+    setNamedItem(a) { return owner(this).setAttributeNode(a) || null; }
+    removeNamedItem(name) {
+      const el = owner(this), a = el.getAttributeNode(name);
+      if (!a) throw new G.DOMException('no such attribute', 'NotFoundError');
+      el.removeAttribute(name); return a;
+    }
+    getNamedItemNS(_, name) { return this.getNamedItem(name); }
+    setNamedItemNS(a) { return this.setNamedItem(a); }
+    removeNamedItemNS(_, name) { return this.removeNamedItem(name); }
+    item(n) { return nth(owner(this), n >>> 0) || null; }
+    get length() { return ofElement(owner(this)).length; }
+    [Symbol.iterator]() { return ofElement(owner(this))[Symbol.iterator](); }
+  }
+  Object.defineProperty(NamedNodeMap.prototype, Symbol.toStringTag, { configurable: true, value: 'NamedNodeMap' });
+  const index = k => typeof k === 'string' && /^\d+$/.test(k);
+  const live = {
+    get(t, k) { return k === 'length' ? ofElement(owner(t)).length : index(k) ? nth(owner(t), +k) : k in t || typeof k !== 'string' ? Reflect.get(t, k, t) : owner(t).getAttributeNode(k) || undefined; },
+    has(t, k) { return index(k) ? !!nth(owner(t), +k) : k in t || typeof k === 'string' && !!owner(t).getAttributeNode(k); },
+    ownKeys(t) { return [...ofElement(owner(t)).map((_, n) => String(n)), ...Reflect.ownKeys(t)]; },
+    getOwnPropertyDescriptor(t, k) { const a = index(k) && nth(owner(t), +k); return a ? { value: a, enumerable: true, configurable: true, writable: false } : Reflect.getOwnPropertyDescriptor(t, k); },
+  };
+  put(G, 'NamedNodeMap', NamedNodeMap);
+  Object.defineProperty(E, 'attributes', { configurable: true, enumerable: true, get() {
+    let l = maps.get(this);
+    if (!l) { const t = new NamedNodeMap(); owners.set(t, this); l = new Proxy(t, live); owners.set(l, this); maps.set(this, l); }
+    return l;
+  } });
+  put(E, 'getAttributeNames', function () { return ofElement(this).map(a => a.name); });
+  for (const p of [E, window.ShadowRoot && window.ShadowRoot.prototype]) {     // null empties it, anything else becomes words
+    let at = p, d; while (at && !(d = Object.getOwnPropertyDescriptor(at, 'innerHTML'))) at = Object.getPrototypeOf(at);
+    if (d && d.set) Object.defineProperty(at, 'innerHTML', { ...d, configurable: true, set(v) { d.set.call(this, v === null ? '' : String(v)); } });
+  }
 
   // ---- <template>: a copy has a copy of the content as well, also of what a script put there
   const T = window.HTMLTemplateElement && window.HTMLTemplateElement.prototype, own = T && Object.getOwnPropertyDescriptor(T, 'content');

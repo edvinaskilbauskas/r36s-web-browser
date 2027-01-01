@@ -405,6 +405,27 @@ static void ask_font(WebFont& w)
     put<uint32_t>(m, w.id);
     say('w', m + w.from);
 }
+static std::unique_ptr<Face> icons;     // the browser's own, see ICONS in sdl.py
+/** Emoji that buttons are often made of, for which no font here has a letter. */
+static uint32_t icon_for(uint32_t cp)
+{
+    switch(cp)
+    {
+    case 0x1f50d: case 0x1f50e: return 0xe00d;      // magnifying glass
+    case 0x1f504: case 0x1f503: return 0xe002;      // again
+    case 0x1f3e0: case 0x1f3e1: return 0xe004;      // house
+    case 0x2b50: case 0x1f31f: return 0xe005;       // star
+    case 0x1f4dd: case 0x1f58a: case 0x1f58b: return 0xe008;    // pen
+    case 0x1f4cc: case 0x1f4cd: return 0xe009;      // pin
+    case 0x1f4cb: return 0xe00c;                    // clipboard
+    case 0x1f4c4: case 0x1f4c3: case 0x1f4d1: return 0xe00e;    // page
+    case 0x1f4d6: case 0x1f4da: return 0xe00f;      // book
+    case 0x1f4f1: case 0x1f4f2: return 0xe010;      // phone
+    case 0x1f4e5: return 0xe012;                    // download
+    case 0x1f3ae: case 0x1f579: return 0xe013;      // gamepad
+    }
+    return 0;
+}
 static Face* pick_face(const Font& f, uint32_t cp, uint32_t& g)
 {
     for(size_t i = cp < 128 ? f.start[cp] : 0; i < f.web.size(); i++)
@@ -423,6 +444,7 @@ static Face* pick_face(const Font& f, uint32_t cp, uint32_t& g)
     for(size_t i = SPARE; i < faces.size(); i++)
         if((g = faces[i]->glyph(cp)) && (faces[i]->bold == f.bold || i + 1 >= faces.size() || faces[i]->bold == false))
             return faces[i].get();
+    if(const uint32_t own = icons && icons->ft ? icon_for(cp) : 0) if((g = icons->glyph(own))) return icons.get();
     g = 0;
     return first->ft && cp < 0x2000 ? first : nullptr;      // no empty boxes where pictures were meant
 }
@@ -1655,6 +1677,7 @@ static uint32_t load_serial;
 static std::unordered_map<int, lh::element::ptr> fields;
 static std::set<int> flows;             // pictures whose own size decides where things go
 static std::unordered_map<int, std::vector<lh::position>> spots;       // where pictures are seen
+static std::unordered_map<int, float> first_at;  // and the first place of each, seen or not
 struct Bar                              // a part that stays when the page scrolls
 {
     std::weak_ptr<lh::render_item> item;
@@ -1671,7 +1694,8 @@ struct Side                             // a part of the page that scrolls sidew
     std::string name;                   // finds it again when the page is built anew
 };
 static std::vector<Side> sides;
-static std::map<std::string, float> slid;       // how far the reader moved them
+static std::vector<Side> wells;         // and the few that scroll up and down by themselves: lists in a bar at the bottom of the screen
+static std::map<std::string, float> slid, sunk_to;      // how far the reader moved them
 static double layout_ms;                // how long the last layout took
 
 static double now_ms()
@@ -1810,7 +1834,7 @@ struct Rects
 {
     std::string out;
     std::string marks;
-    std::string places;                 // where pictures are: number, y, and how large they are shown
+    std::string places;                 // where pictures are: number, y, and how large they are shown; some are in several
     uint32_t count = 0, marked = 0;
     std::set<int> placed;
     void rect(std::string& s, const lh::position& p) const
@@ -1865,6 +1889,11 @@ struct Rects
             for(auto& weak : el->renders())
             {
                 auto r = weak.lock();
+                if(r && r->can_scroll_vertically() && wells.size() < 20 && r->get_max_v_scroll().value() > 6)
+                {
+                    Side s{r, r->get_placement(), {}};
+                    if(cut(s.box, clip) && s.box.width.value() > 50 && s.box.height.value() > 30) wells.push_back(s);
+                }
                 if(!r || !r->can_scroll_horizontally() || sides.size() >= 60) continue;
                 Side s{r, r->get_placement(), {}};
                 if((r->get_max_h_scroll() - r->get_min_h_scroll()).value() > 6 && cut(s.box, clip) && s.box.width.value() > 50 && s.box.height.value() > 14) sides.push_back(s);
@@ -1874,8 +1903,12 @@ struct Rects
                 const char* src = el->get_attr("src");
                 auto it = box.image_ids.find(box.base + '\0' + (src ? src : ""));
                 lh::position seen = el->get_placement();
-                if(it != box.image_ids.end() && cut(seen, clip) && spots[it->second].size() < 20) spots[it->second].push_back(seen);
-                if(it != box.image_ids.end() && placed.insert(it->second).second)
+                const bool spot = it != box.image_ids.end() && cut(seen, clip) && spots[it->second].size() < 20;
+                if(spot) spots[it->second].push_back(seen);
+                // The first place counts even if it is out of sight: a picture that slides in is there by then.
+                const bool first = it != box.image_ids.end() && placed.insert(it->second).second;
+                if(first) first_at[it->second] = el->get_placement().y.value();
+                if(first || spot)
                 {
                     const lh::position p = el->get_placement();
                     put<uint32_t>(places, uint32_t(it->second)); put<float>(places, p.y.value() * box.zoom);
@@ -2067,6 +2100,37 @@ static bool goes_under(const lh::element::ptr& el, const lh::position& at)
     }
     return false;
 }
+static bool scrolls_inside(const lh::element::ptr& el, int depth = 0)
+{
+    if(depth > 200 || el->is_text() || el->css().get_display() == lh::display_none) return false;
+    for(auto& weak : el->renders())
+        if(auto r = weak.lock(); r && r->can_scroll_vertically() && r->get_max_v_scroll().value() > 6) return true;
+    for(auto& c : el->children()) if(scrolls_inside(c, depth + 1)) return true;
+    return false;
+}
+/** How much of the screen a bar at its bottom may take. One with a list to scroll was opened by the reader, such as the songs of a player. */
+static float most_of_screen(const lh::element::ptr& el)
+{
+    return box.view_h * (!scripts_ask ? .15f : el->css().was_fixed() && scrolls_inside(el) ? 1.f : .35f);
+}
+/** Is there nothing to see or press in it? A place for an advertisement that did not come, for example. */
+static bool hollow(const lh::element::ptr& el, int depth = 0)
+{
+    if(depth > 200) return false;
+    if(el->is_text())
+    {
+        std::string words;
+        el->get_text(words);
+        return words.find_first_not_of(" \t\r\n") == std::string::npos;
+    }
+    const auto& css = el->css();
+    if(css.get_display() == lh::display_none) return true;
+    if(el->get_attr("data-t") || lh::is_one_of(el->tag(), lh::_img_, lh::_input_) || !strcmp(el->get_tagName(), "svg") || !strcmp(el->get_tagName(), "canvas") ||
+       !strcmp(el->get_tagName(), "iframe") || !strcmp(el->get_tagName(), "progress") || !strcmp(el->get_tagName(), "video")) return false;
+    for(auto& b : css.get_bg().m_image) if(b.type == lh::image::type_url) return false;
+    for(auto& c : el->children()) if(!hollow(c, depth + 1)) return false;
+    return true;
+}
 /** Finds the parts that stay in sight: headers, bars at the bottom, menus at the side, and larger parts with room for them. */
 static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
 {
@@ -2123,9 +2187,10 @@ static void find_bars(const lh::element::ptr& el, bool inside, int depth = 0)
                         }
                 }
                 // Without scripts a notice can not be closed, so then only what is really small stays.
-                else if(below) stays = same < 1 && b.foot > -1 && b.foot + h <= box.view_h * (scripts_ask ? 0.35f : 0.15f) && page_h > box.view_h;
+                else if(below) stays = same < 1 && b.foot > -1 && b.foot + h <= most_of_screen(el) && page_h > box.view_h;
                 else stays = same < 3 && b.top + h >= 8 && b.top + h <= box.view_h * 0.3f;
                 if(b.foot < 0 && below) b.foot = 0;
+                if(stays && below && fixed && hollow(el)) stays = false;
                 if(stays)
                 {
                     bars.push_back(b);
@@ -2189,7 +2254,7 @@ static void find_feet(const lh::element::ptr& el, std::vector<std::shared_ptr<lh
         {
             lh::position p = r->get_placement();
             const float up = box.view_h - p.y.value();
-            if(p.width.value() >= page_w * 0.5f && up > 0 && up <= box.view_h * 0.35f)
+            if(p.width.value() >= page_w * 0.5f && up > 0 && (up <= box.view_h * 0.35f || up <= most_of_screen(el)))
             {
                 feet.push_back(r);
                 tall = max(tall, up);
@@ -2258,22 +2323,25 @@ static void look_over(Rects& r)
 {
     fields.clear();
     spots.clear();
+    first_at.clear();
     movers.clear();
     sides.clear();
+    wells.clear();
     lh::position all;
     all.x = all.y = 0;
     all.width = page_w;
     all.height = page_h;
     if(doc->root()) r.walk(doc->root(), all, 0);
     std::map<std::string, int> seen;
-    for(auto& s : sides)
-        if(auto item = s.item.lock())
-        {
-            auto el = item->src_el();
-            const char *id = el->get_attr("id"), *cls = el->get_attr("class");
-            s.name = std::string(el->get_tagName()) + '#' + (id ? id : "") + '.' + (cls ? cls : "");
-            s.name += ' ' + std::to_string(seen[s.name]++);
-        }
+    for(auto* list : {&sides, &wells})
+        for(auto& s : *list)
+            if(auto item = s.item.lock())
+            {
+                auto el = item->src_el();
+                const char *id = el->get_attr("id"), *cls = el->get_attr("class");
+                s.name = std::string(el->get_tagName()) + '#' + (id ? id : "") + '.' + (cls ? cls : "");
+                s.name += ' ' + std::to_string(seen[s.name]++);
+            }
 }
 /** Parts the reader moved are moved again after a script changed the page. True if any was. */
 static bool slide_again()
@@ -2287,6 +2355,15 @@ static bool slide_again()
             if(it == slid.end() || !item) continue;
             float by = it->second - item->get_scroll_left().value();
             if(fabsf(by) > 0.5f && item->h_scroll(by).value() != 0) any = true;
+        }
+    if(!sunk_to.empty())
+        for(auto& s : wells)
+        {
+            auto it = sunk_to.find(s.name);
+            auto item = s.item.lock();
+            if(it == sunk_to.end() || !item) continue;
+            const float by = it->second - item->get_scroll_top().value();
+            if(fabsf(by) > 0.5f && item->v_scroll(by).value() != 0) any = true;
         }
     if(any) doc->root_render()->calc_bounds();
     return any;
@@ -2329,6 +2406,15 @@ static void report()
             put<float>(m, (item->get_max_h_scroll() - item->get_min_h_scroll()).value() * box.zoom);
         }
     say('o', m);
+    m.clear();
+    for(auto& s : wells)
+        if(auto item = s.item.lock())
+        {
+            r.rect(m, s.box);
+            put<float>(m, item->get_scroll_top().value() * box.zoom);
+            put<float>(m, item->get_max_v_scroll().value() * box.zoom);
+        }
+    say('u', m);
     m.clear();
     put<uint32_t>(m, load_serial);
     put<uint32_t>(m, uint32_t(min(ceilf(page_h * box.zoom), 400000.f)));
@@ -2520,7 +2606,10 @@ static void spare_pictures(int y)
         auto it = spots.find(int(p->id));
         if(p->gif || !p->svg.empty() || !p->bytes() || it == spots.end() || it->second.empty()) continue;
         float away = 1e9f;
+        // By the same places the app decides what to send: otherwise it came right back, again and again.
+        if(auto f = first_at.find(int(p->id)); f != first_at.end()) away = fabsf(f->second - at);
         for(auto& s : it->second) away = min(away, max(max(s.y.value() - at, at - s.bottom().value()), 0.f));
+        for(auto& b : bars) if(b.foot >= 0) for(auto& s : it->second) if(s.bottom().value() > b.box.y.value() && s.y.value() < b.box.bottom().value()) away = 0;
         if(away > box.view_h * 4) far.emplace_back(away, p.get());
     }
     std::sort(far.begin(), far.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -2682,7 +2771,8 @@ static void play_coming()
     const double took = now_ms() - began;
     coming_due = now_ms() + max(50., took * 1.5);
 }
-/** Move a part of the page sideways. */
+/** Move a part of the page sideways, or one of the wells down: those have numbers from DOWN on. */
+constexpr uint32_t DOWN = 1u << 16;
 static void slide(const std::string& body)
 {
     Reader r{body};
@@ -2693,6 +2783,13 @@ static void slide(const std::string& body)
         {
             item->h_scroll(by / box.zoom);
             slid[sides[n].name] = item->get_scroll_left().value();
+            doc->root_render()->calc_bounds();
+        }
+    if(doc && n >= DOWN && n - DOWN < wells.size() && by > -1e5f && by < 1e5f)
+        if(auto item = wells[n - DOWN].item.lock())
+        {
+            item->v_scroll(by / box.zoom);
+            sunk_to[wells[n - DOWN].name] = item->get_scroll_top().value();
             doc->root_render()->calc_bounds();
         }
     if(doc) report();
@@ -2863,6 +2960,9 @@ int main(int argc, char** argv)
     for(int i = 0; i < 8; i++) open_face(dir + own[i] + ".ttf", i % 2, i == 2 || i == 3);
     open_face(dir + "DejaVuSans-Bold.ttf", true);
     open_face(dir + "DejaVuSans.ttf");
+    const size_t spares = faces.size();
+    open_face(dir + "Icons.ttf");
+    if(faces.size() > spares) icons = std::move(faces.back()), faces.pop_back();
     size_t before = faces.size();
     for(const char* cjk : {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"})
         if(faces.size() == before) open_face(cjk);

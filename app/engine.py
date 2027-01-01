@@ -385,6 +385,8 @@ class Engine:
         url = self.check(m["url"])
         body = self.source(url)
         answer = {"status": 200, "url": url, "headers": {}, "size": len(body)}
+        if "usingWebAudio" in body:             # Howler, see quiet.js
+            answer["howler"] = True
         if len(body) >= WORTH_KEEPING and cache.FOLDER:
             what = "\n".join((self.build, "module" if m.get("module") else "", url, body))
             key = hashlib.sha256(what.encode("utf-8", "replace")).hexdigest()

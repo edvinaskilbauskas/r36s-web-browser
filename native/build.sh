@@ -54,6 +54,10 @@ if [ ! -d quickjs ]; then
   fetch "https://github.com/quickjs-ng/quickjs/releases/download/$QUICKJS/quickjs-amalgam.zip" "$QUICKJS_SHA" quickjs.zip
   python3 -m zipfile -e quickjs.zip quickjs
 fi
+# With the flag v, "&&" and a lone "-" or "/" are only forbidden within [ ]. This version refuses them everywhere.
+sed -i -e 's/if (s->unicode_sets && p\[1\] == c) {/if (s->unicode_sets \&\& inclass \&\& p[1] == c) {/' \
+  -e '/^ *if (s->unicode_sets) {$/{N;s/if (s->unicode_sets) {\(\n *\/\* invalid characters in unicode sets\)/if (s->unicode_sets \&\& inclass) {\1/}' quickjs/quickjs-amalgam.c
+[ "$(grep -c 'if (s->unicode_sets && inclass\( && p\[1\] == c\)\?) {' quickjs/quickjs-amalgam.c)" = 2 ]
 if [ ! -d "freetype-$FREETYPE" ]; then
   fetch "https://github.com/freetype/freetype/archive/refs/tags/$FREETYPE.tar.gz" "$FREETYPE_SHA" freetype.tar.gz
   tar xzf freetype.tar.gz

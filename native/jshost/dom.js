@@ -20,6 +20,7 @@ import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } fr
 import { EVENTS, addMedia } from './media.js';
 import { addNewer, knownProperty, nameThings } from './newer.js';
 import { addFrames } from './frames.js';
+import { addQuietAudio } from './quiet.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -435,8 +436,10 @@ let budget = 8e6;               // characters of script per page
 const isScript = n => n && n.nodeType === 1 && n.localName === 'script';
 const runnable = s => { const t = (s.getAttribute('type') || '').trim().toLowerCase(); return t === '' || t === 'module' || /^(text|application)\/(x-)?(java|ecma)script$/.test(t); };
 
+const HOWLER = 'usingWebAudio';         // a name that stays when it is made small; engine.py looks for it in files
 /** What to run for the browser's answer: '' if it came compiled, or else the source, to be kept compiled. */
 function sourceOf(a, message) {
+  if (a.howler) quiet.avoid();
   if (a.code) {
     if (unpack(a.code)) return '';
     a = askSync({ ...message, plain: true });
@@ -457,7 +460,7 @@ function execute(node, code, name, module, length = code.length, top = true) {
   if (top) jobs();
   document_current = top ? null : before;
 }
-let document_current = null;
+let document_current = null, quiet = null;
 
 function runScript(node, sync) {
   if (done.has(node) || !runnable(node)) return;
@@ -465,7 +468,7 @@ function runScript(node, sync) {
   if (!src && !node.textContent) return;
   done.add(node);
   if (node.hasAttribute('nomodule')) return;
-  if (!src) return execute(node, node.textContent, base, module, undefined, sync);
+  if (!src) { if (node.textContent.includes(HOWLER)) quiet.avoid(); return execute(node, node.textContent, base, module, undefined, sync); }
   const url = absolute(src);
   const finish = a => {
     if (a.error || a.status >= 400) { log('script failed', url, a.error || a.status); fire(node, 'error', { bubbles: false }); return; }
@@ -1252,7 +1255,8 @@ function install(o) {
   const observer = () => class { observe() {} disconnect() {} takeRecords() { return []; } };
   G.PerformanceObserver = observer(null); G.PerformanceObserver.supportedEntryTypes = [];
   // Present, so that feature checks and top-level references do not blow up, but unusable.
-  for (const n of ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'Worker', 'SharedWorker', 'RTCPeerConnection', 'MediaRecorder', 'SpeechSynthesisUtterance', 'Notification', 'MediaSource'])
+  quiet = addQuietAudio(G, { later: G_setTimeout, clock });
+  for (const n of ['OfflineAudioContext', 'Worker', 'SharedWorker', 'RTCPeerConnection', 'MediaRecorder', 'SpeechSynthesisUtterance', 'Notification', 'MediaSource'])
     if (!(n in G)) { G[n] = class { constructor() { const e = new Error(n + ' is not available'); e.name = 'NotSupportedError'; throw e; } }; Object.defineProperty(G[n], 'name', { value: n }); }
   G.NodeFilter = G.NodeFilter || { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
   G.HTMLDocument = G.HTMLDocument || G.Document;

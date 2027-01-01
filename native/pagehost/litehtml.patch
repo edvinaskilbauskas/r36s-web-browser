@@ -1299,7 +1299,7 @@ index 4ce8d26..5c1fc4c 100644
          bool       m_quotes_resolved = false;
          int        m_resolved_depth  = 0;
 diff --git a/include/litehtml/el_input.h b/include/litehtml/el_input.h
-index bd78750..7c1836b 100644
+index bd78750..5245f79 100644
 --- a/include/litehtml/el_input.h
 +++ b/include/litehtml/el_input.h
 @@ -64,6 +64,7 @@ namespace litehtml
@@ -1310,6 +1310,15 @@ index bd78750..7c1836b 100644
          std::optional<bool>     m_checked;
          std::string             m_name;
          std::string             m_value;
+@@ -85,7 +86,7 @@ namespace litehtml
+         void        notify_change();
+         void        apply_placeholder_style(const style& style) override;
+         void        compute_placeholder_style();
+-        void        draw_text_control(uint_ptr hdc, const position& pos, const clipping* clip_chain);
++        void        draw_text_control(uint_ptr hdc, const position& pos, const position& shown, const clipping* clip_chain);
+         void        draw_button_label(uint_ptr hdc, const position& pos, const clipping* label_clipping);
+         void        draw_image(uint_ptr hdc, const position& pos, const std::shared_ptr<render_item>& ri,
+                                const clipping* clip_chain);
 diff --git a/include/litehtml/el_style.h b/include/litehtml/el_style.h
 index f57f122..08567f0 100644
 --- a/include/litehtml/el_style.h
@@ -2844,7 +2853,7 @@ index befe651..507e0f0 100644
          std::string res  = std::to_string(m_value) + "{";
          res             += css_values(css_units_strings).value_by_index(m_units);
 diff --git a/src/css_properties.cpp b/src/css_properties.cpp
-index f0cf112..0785d76 100644
+index f0cf112..b7307e8 100644
 --- a/src/css_properties.cpp
 +++ b/src/css_properties.cpp
 @@ -9,6 +9,9 @@
@@ -2907,7 +2916,7 @@ index f0cf112..0785d76 100644
 +    }
 +    if(hanging)
 +    {
-+        m_overflow_x = m_overflow_y = overflow_hidden;
++        m_overflow_x = overflow_hidden; // it scrolls by itself, downwards
 +    }
 +    const bool unrolled = (is_one_of(overflow_y, overflow_auto, overflow_scroll) && !hanging) ||
 +                          (overflow_y == overflow_hidden && is_one_of(el->tag(), _html_, _body_));
@@ -4010,7 +4019,7 @@ index f0cf112..0785d76 100644
          if(s.color.alpha == 0)
          {
 diff --git a/src/css_selector.cpp b/src/css_selector.cpp
-index 7d2e3d2..d9e804f 100644
+index 7d2e3d2..433ca46 100644
 --- a/src/css_selector.cpp
 +++ b/src/css_selector.cpp
 @@ -473,6 +473,12 @@ namespace litehtml
@@ -4038,6 +4047,35 @@ index 7d2e3d2..d9e804f 100644
          };
          return supported_simple_pseudo_classes.count(lowcase(name)) == 1;
      }
+@@ -667,13 +678,25 @@ namespace litehtml
+ 
+         if(c.type == IDENT) // normal syntax with '::'
+         {
+-            if(!is_supported_simple_pseudo_element(c.ident()))
++            // dArkOS browser: like every browser, accept -webkit- names; the ones with a standard name mean the same.
++            std::string name = lowcase(c.ident());
++            if(name == "-webkit-input-placeholder")
+             {
+-                return {};
++                name = "placeholder";
++            } else if(name == "-webkit-file-upload-button")
++            {
++                name = "file-selector-button";
++            } else if(name.compare(0, 8, "-webkit-") != 0)
++            {
++                name = c.ident();
++                if(!is_supported_simple_pseudo_element(name))
++                {
++                    return {};
++                }
+             }
+ 
+             index += 3;
+-            return {select_pseudo_element, c.ident()};
++            return {select_pseudo_element, name};
+         }
+ 
+         return {};
 diff --git a/src/document.cpp b/src/document.cpp
 index 3e60d40..518fe0f 100644
 --- a/src/document.cpp
@@ -6008,7 +6046,7 @@ index f47d779..f913c0e 100644
      // A ::before/::after pseudo-element generates a box only when its `content` is not `normal`. The element
      // is kept in the tree so declarations from all matching pseudo rules combine, but it must not take part
 diff --git a/src/el_input.cpp b/src/el_input.cpp
-index 00ece47..c9dcae9 100644
+index 00ece47..d9ed069 100644
 --- a/src/el_input.cpp
 +++ b/src/el_input.cpp
 @@ -89,6 +89,18 @@ namespace litehtml
@@ -6040,7 +6078,27 @@ index 00ece47..c9dcae9 100644
              m_text.caret    = m_text.text.size();
              if(m_type != input_type::number)
              {
-@@ -668,9 +681,9 @@ namespace litehtml
+@@ -618,7 +631,7 @@ namespace litehtml
+         get_document()->container()->draw_solid_fill(hdc, layer, color, clip_chain);
+     }
+ 
+-    void el_input::draw_text_control(uint_ptr hdc, const position& pos, const clipping* clip_chain)
++    void el_input::draw_text_control(uint_ptr hdc, const position& pos, const position& shown, const clipping* clip_chain)
+     {
+         if(pos.width <= 0_px || pos.height <= 0_px)
+         {
+@@ -636,7 +649,9 @@ namespace litehtml
+         auto container = get_document()->container();
+         auto font      = css().get_font();
+         auto color     = css().get_color();
+-        auto line_h    = text_line_height(*this);
++        // dArkOS browser: of the letters, not of the line. draw_text puts them at the bottom of their box.
++        const auto font_h = css().get_font_metrics().height;
++        auto line_h    = font_h > 0_px ? font_h : text_line_height(*this);
+ 
+         const bool    show_placeholder = data.text.empty() && !m_placeholder.empty();
+         const pixel_t input_indent     = css().get_text_indent().calc_percent(pos.width);
+@@ -668,9 +683,9 @@ namespace litehtml
  
          const auto caret_x  = control_text::measure(*get_document(), font, text, 0, caret);
          const auto caret_px = std::max(0_px, pos.width - 1_px);
@@ -6052,7 +6110,21 @@ index 00ece47..c9dcae9 100644
          } else
          {
              const auto caret_content_x = text_indent + caret_x;
-@@ -801,6 +814,22 @@ namespace litehtml
+@@ -684,9 +699,11 @@ namespace litehtml
+             m_text_scroll = std::max(0_px, m_text_scroll);
+         }
+ 
+-        clipping text_clipping(pos, border_radiuses{}, clip_chain, true, true,
++        clipping text_clipping(shown, border_radiuses{}, clip_chain, true, true,
+                                get_document()->paint_transform_depth());
+-        const pixel_t text_y = pos.y + std::max(0_px, (pos.height - line_h) / 2_px);
++        // dArkOS browser: in the middle also if the line is higher than the field. Many fields have a
++        // line-height as tall as the whole box, with paddings on top of that.
++        const pixel_t text_y = pos.y + (pos.height - line_h) / 2_px;
+ 
+         size_t selection_start = std::min(data.selection_start, data.selection_end);
+         size_t selection_end   = std::max(data.selection_start, data.selection_end);
+@@ -801,6 +818,22 @@ namespace litehtml
              return;
          }
  
@@ -6075,6 +6147,20 @@ index 00ece47..c9dcae9 100644
          switch(m_type)
          {
          case input_type::hidden:
+@@ -854,7 +887,12 @@ namespace litehtml
+             }
+             break;
+         default:
+-            draw_text_control(hdc, pos, clip_chain);
++            {
++                position shown = pos;
++                shown.y      -= ri->padding_top();
++                shown.height += ri->padding_top() + ri->padding_bottom();
++                draw_text_control(hdc, pos, shown, clip_chain);
++            }
+             break;
+         }
+     }
 diff --git a/src/el_link.cpp b/src/el_link.cpp
 index f210e5c..0afc489 100644
 --- a/src/el_link.cpp
@@ -7644,6 +7730,37 @@ index e4615ee..4d43152 100644
          {
              const auto known_limit = [&](const css_length& value) -> std::optional<pixel_t> {
                  if(value.is_intrinsic_sizing())
+diff --git a/src/render_image.cpp b/src/render_image.cpp
+index b4ea597..c03b22c 100644
+--- a/src/render_image.cpp
++++ b/src/render_image.cpp
+@@ -365,7 +365,7 @@ void litehtml::render_item_image::calc_intrinsic_size()
+             }
+             return std::max(0_px, value / ratio.ratio);
+         }
+-        return sz.width != 0_px ? value * sz.height / sz.width : sz.height;
++        return keep_ratio && sz.width != 0_px ? value * sz.height / sz.width : sz.height;
+     };
+     const auto width_from_height = [&](pixel_t value) -> pixel_t {
+         if(ratio.preferred)
+@@ -376,7 +376,7 @@ void litehtml::render_item_image::calc_intrinsic_size()
+             }
+             return std::max(0_px, value * ratio.ratio);
+         }
+-        return sz.height != 0_px ? value * sz.width / sz.height : sz.width;
++        return keep_ratio && sz.height != 0_px ? value * sz.width / sz.height : sz.width;
+     };
+ 
+     const auto bound = [&](const css_length& value, pixel_t box) -> std::optional<pixel_t> {
+@@ -473,7 +473,7 @@ void litehtml::render_item_image::calc_intrinsic_size()
+         }
+         // The aspect ratio couples the width with the cross-axis constraints even when a width is
+         // specified; flex items use this as their transferred minimum size (CSS Flexbox 1 4.5).
+-        intrinsic_width = sz.height != 0_px ? content_height * sz.width / sz.height : sz.width;
++        intrinsic_width = keep_ratio && sz.height != 0_px ? content_height * sz.width / sz.height : sz.width;
+ 
+         // The intrinsic size is a content size, while the min/max sizes are box sizes: for a border-box
+         // element the paddings and the borders have to be removed from them. The generic clamp in
 diff --git a/src/render_inline_context.cpp b/src/render_inline_context.cpp
 index dc79d14..fa33a6c 100644
 --- a/src/render_inline_context.cpp
@@ -8190,7 +8307,7 @@ index ded6d69..ef61af2 100644
              {
                  table_cell* cell = m_grid->cell(col, row);
 diff --git a/src/style.cpp b/src/style.cpp
-index 165b2ff..135b0df 100644
+index 165b2ff..1e83495 100644
 --- a/src/style.cpp
 +++ b/src/style.cpp
 @@ -295,7 +295,7 @@ namespace litehtml
@@ -8300,7 +8417,36 @@ index 165b2ff..135b0df 100644
      }
  
      bool has_var(const css_token_vector& tokens)
-@@ -709,6 +784,14 @@ namespace litehtml
+@@ -577,6 +652,28 @@ namespace litehtml
+         if(value.size() == 1 && value[0].type == IDENT && _s(name).substr(0, 2) != "--")
+         {
+             const std::string ident = value[0].ident();
++            if(_s(name) == "all")
++            {
++                // dArkOS browser: what `all: unset` on a button is for, and the rest that matters.
++                if(ident != "initial" && ident != "unset")
++                {
++                    return;
++                }
++                for(const auto each :
++                    {_display_, _position_, _float_, _clear_, _top_, _right_, _bottom_, _left_, _z_index_, _width_,
++                     _height_, _min_width_, _min_height_, _max_width_, _max_height_, _box_sizing_, _overflow_, _margin_,
++                     _padding_, _border_, _border_radius_, _outline_, _box_shadow_, _background_, _opacity_, _transform_,
++                     _color_, _font_family_, _font_style_, _font_weight_, _font_size_, _line_height_, _letter_spacing_,
++                     _word_spacing_, _text_align_, _text_indent_, _text_transform_, _text_decoration_, _white_space_,
++                     _vertical_align_, _visibility_, _cursor_, _list_style_, _flex_, _flex_flow_, _justify_content_,
++                     _align_items_, _align_content_, _align_self_, _order_, _gap_})
++                {
++                    add_property(each, value, baseurl, important, container);
++                }
++                // What it looks like without the system's own drawing.
++                add_parsed_property(_appearance_, property_value(static_cast<int>(appearance_none), important));
++                return;
++            }
+             if(ident == "initial" || ident == "unset")
+             {
+                 const auto alias = logical_property_alias(name);
+@@ -709,6 +806,14 @@ namespace litehtml
  
          // valid only if value contains a single token
          css_token val = value.size() == 1 ? value[0] : css_token();
@@ -8315,7 +8461,7 @@ index 165b2ff..135b0df 100644
          // nonempty if value is a single identifier
          std::string ident = val.ident();
  
-@@ -974,6 +1057,57 @@ namespace litehtml
+@@ -974,6 +1079,57 @@ namespace litehtml
                  add_parsed_property(name, property_value(ops, important));
                  return;
              }
@@ -8373,7 +8519,7 @@ index 165b2ff..135b0df 100644
          case _transform_origin_:
              parse_transform_origin(value, important);
              return;
-@@ -1111,6 +1245,69 @@ namespace litehtml
+@@ -1111,6 +1267,69 @@ namespace litehtml
              }
              break;
  
@@ -8443,7 +8589,7 @@ index 165b2ff..135b0df 100644
          // auto || <ratio>
          // https://drafts.csswg.org/css-sizing-4/#aspect-ratio
          case _aspect_ratio_:
-@@ -1289,6 +1486,7 @@ namespace litehtml
+@@ -1289,6 +1508,7 @@ namespace litehtml
                  return inherit_property(name, important);
              }
              // fallthrough
@@ -8451,7 +8597,7 @@ index 165b2ff..135b0df 100644
          case _background_color_:
          case _border_top_color_:
          case _border_bottom_color_:
-@@ -2743,7 +2941,7 @@ namespace litehtml
+@@ -2743,7 +2963,7 @@ namespace litehtml
              else if(!origin_found && parse_keyword(tokens[i], bg.m_origin[0], background_box_strings))
              {
                  origin_found = true, bg.m_clip[0] = bg.m_origin[0];
@@ -8460,7 +8606,7 @@ index 165b2ff..135b0df 100644
              {
                  clip_found = true;
              } else
-@@ -2935,6 +3133,44 @@ namespace litehtml
+@@ -2935,6 +3155,44 @@ namespace litehtml
              return true;
          }
  
@@ -8505,7 +8651,7 @@ index 165b2ff..135b0df 100644
          if(parse_gradient(tok, bg_image.m_gradient, container))
          {
              bg_image.type = image::type_gradient;
-@@ -3972,25 +4208,28 @@ namespace litehtml
+@@ -3972,25 +4230,28 @@ namespace litehtml
  
      void style::add_parsed_property(string_id name, const property_value& propval)
      {

@@ -66,6 +66,14 @@ def top_of(source):
         at = end.end()
 
 
+def started(source):
+    """The page as its first script leaves it: many say "no-js" on <html> until then, and look different for so long."""
+    tag = re.search(r"<html\b[^>]*>", source[:5000], re.I)
+    if not tag or "documentElement" not in source[:30000]:
+        return source
+    return source[:tag.start()] + re.sub(r"(?<![\w-])(client-)?no-?js(?![\w-])", r"\1js", tag.group()) + source[tag.end():]
+
+
 class Cache:
     """Recently fetched files, by address; shared by all pages."""
 
@@ -113,6 +121,7 @@ class StyledLayout:
     serial = 0                          # of the page in pagehost that it is about
     whole = True                        # False: only the top of a long page so far
     sides = ()                          # [(Rect, how far it is moved, how far it can be)]: parts that scroll sideways
+    wells = ()                          # the same of those that scroll up and down by themselves: lists in a bar at the bottom
     bars = ()                           # [(Rect, top, end)]: headers that stay in sight, see Painter.stuck
     measured = None                     # (zoom, width, height, page height, [[number, x, y, w, h]]), for scripts
 
@@ -148,7 +157,7 @@ class Painter:
         self.sources = {}                   # the same, for all there are
         self.held = {}                      # number -> bytes that pagehost has of it
         self.full = set()                   # numbers of those shown in several sizes
-        self.where = None                   # number -> y, once there is a layout
+        self.where = None                   # number -> places and size, once there is a layout
         self.scroll = self.fetched = 0
         self.upwards = False        # the way it scrolled last
         self.told = None
@@ -158,6 +167,7 @@ class Painter:
         self.out = queue.Queue()            # bytes for pagehost
         self.sheets = {}                    # url -> [event, text]
         self.sheet_lock = threading.Lock()
+        self.early, self.brought = set(), set()     # pictures of a page being laid out: how large they are shown is not known yet; those that are here
         self.pages = {}                     # serial -> (Page, zoom)
         self.ghost = None                   # strips from before a zoom, until there are new ones
         self.ghost_epoch = 0
@@ -166,7 +176,7 @@ class Painter:
         self.rest = None                    # (serial, message) of a page whose top is being laid out
         self.sent = self.took = 0.0         # time of the last load, and how long it took
         self.epoch = 0                      # goes up with every new layout
-        self.page_bars = self.page_sides = ()       # from the last layout, see StyledLayout
+        self.page_bars = self.page_sides = self.page_wells = ()       # from the last layout, see StyledLayout
         self.sliding = 0.0                  # since when a part is being moved sideways
         self.bars = {}                      # number -> (texture, w, h, epoch)
         self.fresh_bars = queue.Queue()
@@ -188,6 +198,8 @@ class Painter:
         self.pages[self.serial] = (page, zoom)
         self.sent = time.time()
         source = page.styled_html()
+        if scripts and not page.js:
+            source = started(source)
         for tag in re.findall(r"<link\b[^>]{0,1000}>", source[:300000], re.I)[:20]:
             href = re.search(r"\bhref\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", tag, re.I)
             if href and re.search(r"\brel\s*=\s*[\"']?stylesheet", tag, re.I) and "print" not in tag:
@@ -243,10 +255,10 @@ class Painter:
             self.hovering = False
             self.send(b"H", struct.pack("<Iff", 0, -1, -1))
 
-    def slide(self, n, by):
-        """Move layout.sides[n] sideways. Another layout tells what came of it."""
+    def slide(self, n, by, down=False):
+        """Move layout.sides[n] sideways, or layout.wells[n] down. Another layout tells what came of it."""
         self.sliding = time.time()
-        self.send(b"S", struct.pack("<If", n, by))
+        self.send(b"S", struct.pack("<If", n + (down << 16), by))
 
     def find(self, words):
         """Look for words on the page; self.found gets [[Rect]], one list for every time they are there."""
@@ -533,6 +545,8 @@ class Painter:
                     self.page_bars = [(Rect(*b[:4]),) + b[4:] for b in struct.iter_unpack("<9f", body)]
                 elif kind == b"o":
                     self.page_sides = [(Rect(*s[:4]), s[4], s[5]) for s in struct.iter_unpack("<ffffff", body)]
+                elif kind == b"u":
+                    self.page_wells = [(Rect(*s[:4]), s[4], s[5]) for s in struct.iter_unpack("<ffffff", body)]
                 elif kind == b"p":
                     n, w, h = struct.unpack_from("<Iii", body)
                     if 0 < w <= 4096 and 0 < h <= 1024 and len(body) == 12 + w * h * 4:
@@ -610,13 +624,21 @@ class Painter:
             name = body[at:end].decode("utf-8", "replace").replace("\1", "\0")
             anchors.setdefault(name, int(struct.unpack_from("<f", body, end + 1)[0]))
             at = end + 5
-        where = {n: (y, w, h) for n, y, w, h in struct.iter_unpack("<Ifff", body[at:])}
+        where = {}                              # number -> (places, largest width and height)
+        feet = [bar[0] for bar in self.page_bars if bar[3] >= 0]
+        for n, y, w, h in struct.iter_unpack("<Ifff", body[at:]):
+            places, *most = where.get(n, ((), 0, 0))
+            if any(f.y - h < y < f.y + f.h for f in feet):
+                y = None                        # in a bar at the bottom of the screen: always near
+            where[n] = (*places, y), max(w, most[0]), max(h, most[1])
         with self.turn:
             self.where = where
+            self.early.clear()
+            self.brought.clear()
             self.turn.notify_all()
         self.epoch += 1
         layout = StyledLayout(page, height, targets, anchors, zoom=zoom)
-        layout.bars, layout.sides, layout.serial = self.page_bars, self.page_sides, serial
+        layout.bars, layout.sides, layout.wells, layout.serial = self.page_bars, self.page_sides, self.page_wells, serial
         self.sliding = 0.0
         if early:
             print("top: %.1f s" % (time.time() - self.sent))
@@ -736,6 +758,8 @@ class Painter:
         base, _, src = body[4:].decode("utf-8", "replace").partition("\0")
         with self.turn:
             self.wanted[number] = self.sources[number] = (base, src)
+            if self.sent:
+                self.early.add(number)
             self.turn.notify()
 
     def want_again(self, body):
@@ -756,14 +780,14 @@ class Painter:
         if self.fetched >= MAX_PICTURES or not self.wanted:
             return None
         if self.where is None:                  # no layout yet: the first few are likely at the top
-            return min(self.wanted) if self.fetched < 6 else None
+            return min(self.wanted.keys() - self.brought, default=None) if self.fetched < 6 else None
         best = None
-        for n in self.wanted:
-            y = self.where.get(n, (None,))[0]
-            if y is None:                       # backgrounds: no place known, so after the screen
+        for n in self.wanted.keys() - self.brought:
+            places = self.where.get(n, (None,))[0]
+            if places is None:                  # backgrounds: no place known, so after the screen
                 distance = self.body
             else:
-                distance = max(self.scroll - y, y - self.scroll - self.body, 0)
+                distance = min(0 if y is None else max(self.scroll - y, y - self.scroll - self.body, 0) for y in places)
                 if distance > 2 * self.body:    # far away: when the reader gets closer
                     continue
             if best is None or (distance, n) < best:
@@ -782,7 +806,6 @@ class Painter:
                 base, src = self.wanted.pop(number)
                 self.fetched += number not in self.held
                 self.held.setdefault(number, 0)
-                shown = None if self.where is None or number in self.full else self.where.get(number, (0, 0, 0))[1:]
             try:
                 if src.startswith("data:"):
                     raw = data_url(src)
@@ -797,6 +820,12 @@ class Painter:
                         PICTURES.put(url, raw)
                 if not raw:
                     continue
+                with self.turn:
+                    if number in self.early:        # decoded once it is known how large, which saves much memory
+                        self.brought.add(number)
+                        self.wanted[number] = base, src
+                        continue
+                    shown = None if self.where is None or number in self.full else self.where.get(number, (0, 0, 0))[1:]
                 head = raw[:2000].lstrip()
                 if head.startswith((b"<svg", b"<?xml", b"<!--", b"<!DOCTYPE svg", b"\xef\xbb\xbf<")) and b"<svg" in raw:
                     if len(raw) < 1500000:
