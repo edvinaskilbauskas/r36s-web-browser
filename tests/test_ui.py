@@ -821,8 +821,8 @@ def main(styled):
     phone.own_address = lambda: "127.0.0.1"
     real_box, boxes, really = phone.Mailbox, [], app.open_text
 
-    def mailbox(address):
-        box = real_box(address)
+    def mailbox(address, *more):
+        box = real_box(address, *more)
         boxes.append(box)
 
         def ask(path="", data=None, **headers):

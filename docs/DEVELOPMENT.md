@@ -51,6 +51,8 @@ flowchart LR
     B --> T["tube.py<br>YouTube, through yt-dlp"]
     E --> X["live.py<br>embedded pages and workers,<br>each with a jshost"]
     E --> W["sockets.py<br>WebSocket, EventSource"]
+    B --> Y["phone.py<br>the page for the phone"]
+    Y --> Z["saves.py<br>finds saved games, puts them back"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
     E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.bin"]
     S <-->|pipe| R["pagehost (sandboxed)<br>litehtml + FreeType"]
@@ -91,6 +93,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_homebrew.py` | the page "Free games": its list, installing with one press, files that are not what was promised |
 | `test_background.py` | downloads that go on while the browser is closed: handed over, slowed down by a made-up game, taken back |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
+| `test_phone.py` | the page for the phone: files in pieces over a bad connection, which saves are found and where they go back to, and what it must refuse |
 | `test_follow.py` | the list of links and fields after a script's change: reading on from the middle must give what reading everything gives |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
 | `test_install.sh` | the installers, against a made-up card |

@@ -51,6 +51,7 @@ import net
 import phone
 import ports
 import reader
+import saves
 import sdl
 import splash
 import styled
@@ -906,7 +907,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
         elif not self.data["pinned"] and not visits:
             out.append("<p><small>Open a website and press Start to bookmark it or to pin it here.</small></p>")
-        out.append('<div class="more"><a href="about:phone">Send from phone</a> <a href="about:history">History</a> <a href="about:downloads">Downloads</a>%s</div>' % (
+        out.append('<div class="more"><a href="about:phone">Phone</a> <a href="about:history">History</a> <a href="about:downloads">Downloads</a>%s</div>' % (
             ' <a href="about:kept">Kept pages</a>' if self.shelf.all() else ""))
         return "".join(out)
 
@@ -3011,32 +3012,184 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.open_text(self.keyboard("Search or type an address", here, suggest=self.suggest, whole=True))
 
     def from_phone(self):
-        """A code to scan with a phone, which then can send an address or words."""
+        """A code to scan with a phone, which then can send files and addresses, and fetch saved games."""
         address = phone.own_address()
         if not address:
-            self.message("Send from phone", "The console is not connected. Turn on wifi first: Options > Wifi in the games menu.")
+            self.message(self.PHONE, "The console is not connected. Turn on wifi first: Options > Wifi in the games menu.")
             return
-        box = phone.Mailbox(address)
+        box = phone.Mailbox(address, self.inbox(), self.roots, self.downloads.writing,
+                            lambda: sum(job.missing() for job in self.downloads.active()))
+        code = phone.code(box.url)
+        self.opens()
         try:
-            rows = phone.code(box.url)
-            while box.text is None:
-                x, y, w, h = self.panel("Send from phone", 400, "B cancel")
-                each = (h - 4) // (len(rows) + 8)
-                side, s = each * (len(rows) + 8), self.scr
-                s.fill(x, y, side, side, (255, 255, 255))
-                for r, row in enumerate(rows):
-                    for c, dark in enumerate(row):
-                        if dark:
-                            s.fill(x + (c + 4) * each, y + (r + 4) * each, each, each, (0, 0, 0))
-                for n, line in enumerate(self.wrap("Scan this with the camera of your phone. It has to be in the same wifi. "
-                                                   "Then paste an address there, or type what to search for.", 16, w - side - 20)):
-                    s.text(x + side + 20, y + 4 + n * 22, line, 16, BAR_FG)
-                s.show()
-                if "b" in self.events(100):
-                    return
+            while box.text is None or box.coming():
+                self.draw_phone(box, code)
+                if "b" in self.events(60 if box.coming() else 100):
+                    if not box.coming() or self.menu("Still sending", ["Go on", "Stop it"], "What has not arrived yet is not kept.") == 1:
+                        break
+                self.sort_arrivals(box)
+                self.collect_downloads()
+                self.ask_unpack()
         finally:
             box.close()
-        self.open_text(box.text)
+        if box.text is not None:
+            self.open_text(box.text)
+        elif self.view.url == "about:downloads":
+            self.list_downloads()
+
+    PHONE = "Phone: files and saves"
+
+    def draw_phone(self, box, code):
+        s, rows = self.scr, list(box.rows)
+        x, y, w, h = self.panel(self.PHONE, 400, "B " + ("done" if rows else "cancel" if not box.seen else "close"))
+        if not rows:
+            each = (h - 4) // (len(code) + 8)
+            side = each * (len(code) + 8)
+            s.fill(x, y, side, side, (255, 255, 255))
+            for r, line in enumerate(code):
+                for c, dark in enumerate(line):
+                    if dark:
+                        s.fill(x + (c + 4) * each, y + (r + 4) * each, each, each, (0, 0, 0))
+            words = ("Your phone is connected. Choose there what to do.\n\nKeep this open until you are done." if box.seen else
+                     "Scan this with the camera of your phone. It has to be in the same wifi.\n\nThere you can send games and other files, "
+                     "copy saved games and screenshots to the phone, or paste an address.")
+            for n, line in enumerate(self.wrap(words, 16, w - side - 20)):
+                s.text(x + side + 20, y + 4 + n * 22, line, 16, BAR_FG)
+            s.show()
+            return
+        fits = h // 46
+        # What is under way first, then what came last.
+        rows = sorted(reversed(rows), key=lambda row: row.state != "coming")
+        for n, row in enumerate(rows[:fits]):
+            top = y + n * 46
+            if row.state == "coming":
+                speed = row.got / max(0.5, time.time() - row.began)
+                words, ink = "%s of %s   %s/s" % (net.human(row.got), net.human(row.size), net.human(speed)), BAR_DIM
+                s.round(x, top + 40, w, 3, 1, KEY)
+                s.round(x, top + 40, max(3, w * row.got // max(1, row.size)), 3, 1, PANEL_HI)
+            else:
+                words, ink = row.words, {"good": (127, 214, 160), "bad": (255, 157, 143)}.get(row.state, (255, 201, 107))
+            s.text(x, top, self.fit(row.name, 16, w), 16, BAR_FG)
+            s.text(x, top + 20, self.fit(words, 14, w), 14, ink)
+        if len(rows) > fits:
+            more = "and %d more" % (len(rows) - fits)
+            s.text(x + w - s.measure(more, 13)[0], y + h + 6, more, 13, BAR_DIM)
+        s.show()
+
+    def sort_arrivals(self, box):
+        """Bring what came from the phone to its place. What is not certain is asked about once everything is here."""
+        for row in box.rows:
+            if row.job and not row.job.active:
+                error, row.job = row.job.error, None
+                if isinstance(error, archive.Clash):
+                    row.over(True, "It is there already. Look at the console")
+                else:
+                    row.over(not error, net.explain(error) if error else "Unpacked in " + row.words.split(" in ")[-1])
+        here = [row for row in box.rows if row.state == "here"]
+        # A playlist or .cue takes its discs along, and a save needs to find its game.
+        rank = {".m3u": 1, ".cue": 2, ".ccd": 2, ".gdi": 2, ".mds": 2}
+        here.sort(key=lambda row: 5 if saves.SAVE.search(row.name) else rank.get(games.ext(row.name), 3 if games.ext(row.name) in games.DISCS else 0))
+        for row in here:
+            self.data["downloads"] = ([p for p in self.data["downloads"] if p != row.path] + [row.path])[-50:]
+            together = saves.SAVE.search(row.name) or games.ext(row.name) in games.DISCS
+            if row.words == "Sent" and not (together and (not box.calm() or any(r.job for r in box.rows))):
+                row.words = "Next..."
+                self.bring_arrival(row, False)
+                return                          # show it before the next one
+        here = [row for row in here if row.words != "Sent"]
+        if here and box.calm():
+            here[0].words = "Answer on the console"
+            self.bring_arrival(here[0], True)
+
+    def bring_arrival(self, row, ask):
+        """Returns nothing; row says how it went. If it is still "here" afterwards, it has to be asked about."""
+        path = row.path
+        if not os.path.exists(path):
+            row.over(True, "Went along with its game")
+            return
+        try:
+            items = saves.look(path, self.roots, row.name)
+            if items is not None:
+                self.bring_saves(row, items, ask)
+                return
+            if not self.unplaced(path):
+                self.save_data()
+                row.over(True, "In " + os.path.basename(os.path.dirname(path)))
+                return
+            self.extras, new = "", path
+            if ask:
+                self.quiet = True
+                try:
+                    new = self.settle(path)
+                finally:
+                    self.quiet = False
+            elif self.data["placing"]:
+                try:
+                    new = self.place(path, ask=False)
+                    if new != path:
+                        self.moved(path, new)
+                except Later:
+                    pass
+        except Quit:
+            raise
+        except net.Cancelled:
+            new = path
+        except Exception as exc:                # damaged, card full, read-only card...
+            print("from the phone:", type(exc).__name__, exc)
+            row.over(False, "It is in downloads. " + net.explain(exc))
+            return
+        job = next((job for job in self.unpackings if job.path == path), None)
+        if job:
+            row.state, row.job, row.words = "waiting", job, "Being unpacked in " + os.path.basename(job.folder)
+        elif new != path:
+            row.over(True, "In " + os.path.basename(os.path.dirname(new)))
+        elif ask:
+            row.over(True, "Stays in downloads")
+        else:
+            row.words = "Waits for an answer on the console"
+
+    def bring_saves(self, row, items, ask):
+        """Saved games that came back from the phone."""
+        several = [item for item in items if len(item.targets) > 1 and not os.path.exists(item.target)]
+        old = [item for item in items if item.replaces()]
+        if not any(item.target for item in items):
+            row.over(False, "There is no game with this name on the card. It is in downloads")
+            return
+        if (several or old) and not ask:
+            row.words = "Waits for an answer on the console"
+            return
+        for item in several[:20]:
+            name = os.path.basename(item.target)
+            pick = self.menu("Which game is it for?", ["In " + os.path.dirname(t) for t in item.targets] + ["Leave it out"], name)
+            item.targets = [item.targets[pick]] if pick is not None and pick < len(item.targets) else []
+        old = [item for item in items if item.replaces()]
+        if old:
+            names = ", ".join(os.path.basename(item.target) for item in old[:3]) + (" and %d more" % (len(old) - 3) if len(old) > 3 else "")
+            fresh = len([item for item in items if item.target and not item.same()]) - len(old)
+            options = ["Replace"] + ["Only add the %d new" % fresh] * bool(fresh) + ["Cancel"]
+            pick = self.menu("Put saved games back", options, "%s %s on the card already, with other contents.\n"
+                             "What is replaced is kept in %s." % (names, "is" if len(old) == 1 else "are", saves.old_folder(self.roots)))
+            if pick is None or pick == len(options) - 1:
+                self.forget_arrival(row)
+                row.over(True, "Nothing was changed")
+                return
+            if pick == 1:
+                items = [item for item in items if item not in old]
+        lost = len([item for item in items if not item.target])
+        count, _ = self.busy("Putting saved games back", lambda cancelled: saves.put_back(row.path, items, self.roots), lambda: (None, row.name))
+        if not lost:
+            self.forget_arrival(row)
+        words = "These saves are on the card already" if not count else "%d saves put back" % count
+        if count == 1:
+            done = next(item.target for item in items if item.target)
+            words = "Put back as %s in %s" % (os.path.basename(done), os.path.basename(os.path.dirname(done))) if len(items) == 1 else "1 save put back"
+        row.over(True, words + (". %d without a game here: the file is in downloads" % lost if lost else ""))
+
+    def forget_arrival(self, row):
+        """The phone has it, and it is not needed here any more."""
+        games.remove([row.path])
+        self.data["downloads"] = [p for p in self.data["downloads"] if p != row.path]
+        self.save_data()
 
     def suggest(self, typed):
         return self.past.suggest(typed, self.data["bookmarks"])
@@ -3081,7 +3234,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
              ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
-             ("Reading", "book-open"), ("Send", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"),
+             ("Reading", "book-open"), ("Phone", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"),
              ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
              ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Rename", "pen"), ("Move", "arrow-left"))
 
@@ -3181,7 +3334,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             options.append(("Back to the full page", self.back) if getattr(view, "reading", False) else ("Reading view", self.read))
         if self.shelf.all():
             options.append(("Kept pages", lambda: self.go("about:kept")))
-        options += [("Send from phone", self.from_phone),
+        options += [(self.PHONE, self.from_phone),
                     ("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
                      lambda: self.go("about:downloads")),

@@ -57,6 +57,16 @@ and it is built for 1 GB of memory.
 - **Ports install too,** into the `ports` folder with everything they bring. The browser says when one needs PortMaster or files
   of the original game
 
+**Your phone as a helper**
+
+Choose **Start > Phone: files and saves** and scan the code. Nothing to install, and nothing goes over the internet.
+
+- **Send files** of any size from the phone. Games find their folder, zips are unpacked, and if the Wi-Fi drops it goes on where it stopped
+- **Back up saved games:** copy all of them to the phone as one zip, or those of a single game
+- **Put them back** by sending the zip to the console, also to another one. It asks before it replaces a save, and keeps the older one
+- **Bring saves from other emulators:** `Game.sav` of a phone emulator gets the name that RetroArch expects, for Game Boy, GBA, NES and SNES
+- **Copy screenshots** from the console to the phone
+
 **YouTube and video**
 
 - **Music:** songs that websites play, while you go on reading there
@@ -67,7 +77,7 @@ and it is built for 1 GB of memory.
 
 - **A mouse on your stick:** point with the left stick, scroll with the right one, zoom with L2 and R2. Or jump between links
   with the D-pad
-- **Less typing:** scan a code with your phone and paste the address there. The on-screen keyboard has suggestions, letters such
+- **Less typing:** scan a code with your phone and paste the address there (see below). The on-screen keyboard has suggestions, letters such
   as ą, é and ü, and one key for `.com` and other endings
 - **Reading view:** just the article, in large letters. You can also search for words on a page
 - **Offline pages:** keep a page on the card, with its pictures, and read it on the train without Wi-Fi
@@ -158,7 +168,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, send from phone, history, downloads, free games, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, free games, games on this card, zoom, settings, updates, ... |
 | Start + Select | exit |
 
 ## Works on
