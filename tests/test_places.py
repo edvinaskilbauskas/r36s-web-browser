@@ -85,6 +85,16 @@ PAGES["/stay"] = """<html><head><style>body{margin:0;background:#fff}#h{position
      "".join('<a href="/t%d">t%d</a><br>' % (n, n) for n in range(40)))
 
 
+# A player at the bottom of the screen, with a list that scrolls by itself. The songs have a mark for their place.
+PAGES["/player"] = """<html style="overflow:hidden"><head><style>body{margin:0;background:#fff;font:16px/20px sans-serif}#p{position:fixed;bottom:10px;left:0;width:100%%;background:#0000c0}#q{height:260px;overflow:hidden}
+ #l{height:100%%;overflow-y:auto}#l a{display:block;height:40px;background:#eee}#l a:nth-child(20){background:#00c000}.n{display:inline-block}.n input{height:60px;border:0}</style></head><body><p><a href=/page>page</a></p>
+ <span class=n id=n><input type=submit value=Go id=go></span><div style="height:3000px"></div><div id=p><div id=q><div id=l>%s</div></div><a href=/play>play</a></div><script>
+ setTimeout(() => { document.title = JSON.stringify([document.getElementById('n').offsetWidth, document.getElementById('go').offsetWidth]); }, 300);</script></body></html>""" % (
+     "".join('<a href="/s%d">song %d</a>' % (n, n) for n in range(1, 31)))
+PAGES["/empty"] = """<html><head><style>body{margin:0;background:#fff}#ad{position:fixed;bottom:0;left:0;right:0;height:60px;background:#000}</style></head><body>
+ <div style="height:3000px">words</div><div id=ad><div><ins></ins></div></div><script>1</script></body></html>"""
+
+
 PAGES["/side"] = """<html><head><style>body{margin:0;font:16px/20px sans-serif}.row{display:flex;overflow-x:auto;width:600px;height:60px}.row a{flex:0 0 200px;height:40px}
  pre{overflow:auto;margin:10px;width:500px;white-space:pre;background:#eee}.tall{height:30px;overflow:auto}#in{overflow-x:scroll;width:300px}#in div{width:2000px;height:50px;background:linear-gradient(90deg,#f00 50%%,#00f 50%%)}</style></head>
  <body><p><a href=/first>first</a></p><div class=row>%s</div><p><a href=/after>after</a> <b id=n>0</b> <i id=m></i></p><pre>%s</pre><div class=tall><p>a<p>b<p>c <a href=/deep>deep</a></div><div id=in><div></div></div>
@@ -388,6 +398,39 @@ def main():
     check("the directions choose nothing below them", len(way) > 20 and all(way), way)
     app.scroll_to(10 ** 6)
     check("the bar has its place at the end", spin(lambda: pixel(600, app.body - 10) == green, 5) and app.footed() == 0, app.footed())
+
+    # ---- a list in such a bar
+    app.go(here + "/player")
+    wells = lambda: app.layout.wells
+    spin(lambda: still() and wells() and app.view.page.title != "-" and app.view.page.title)
+    app.view.focus, app.pointed = None, 0
+    app.scroll_to(300)
+    check("a list in a bar at the bottom scrolls by itself", len(wells()) == 1 and wells()[0][1] == 0 and app.tall_foot() is not None, (wells(), app.view.scroll, app.layout.height, [(b[0].y, b[0].h) + b[1:] for b in app.layout.bars]))
+    check("a button is as wide as the box around it", json.loads(app.view.page.title or "[0,1]")[0] == json.loads(app.view.page.title or "[0,1]")[1], app.view.page.title)
+    way = []
+    for _ in range(60):
+        app.move("down")
+        spin(lambda: still() and not app.painter.sliding and app.slid is None, 4)
+        if link() != (way or [0])[-1]:          # the last one stays chosen while the rest of it comes into sight
+            way.append(link())
+        if link() == "play":
+            break
+    songs = [w for w in way if w != "play"]
+    check("down goes through all of it, then on to what is below", songs == ["s%d" % n for n in range(1, 31)] and way[-1] == "play" and app.view.scroll == 300, (way, app.view.scroll))
+    moved = wells()[0][1]
+    app.move("up")
+    check("and up again", spin(lambda: link() == "s30", 4) and moved > 100, (link(), moved))
+    app.view.focus, app.pointer, app.pointed = None, [300, browser.TOP + app.body - 200], time.time()
+    app.inp.turn = 0
+    end = time.time() + 5 * SLOW
+    while time.time() < end and wells()[0][1] > 0:
+        app.sink_by(-60)
+        spin(lambda: False, 0.05)
+    check("the right stick moves it too", wells()[0][1] == 0 and app.view.scroll == 300, (wells(), app.view.scroll))
+    app.pointed = 0
+    app.go(here + "/empty")
+    spin(lambda: still() and app.view.url.endswith("/empty"))
+    check("an empty bar does not stay", app.footed() == 0 and pixel(300, app.body - 20) == white, (app.footed(), pixel(300, app.body - 20)))
 
     app.data["styled"] = False
     app.go(here + "/feed")

@@ -2470,6 +2470,8 @@ static bool change_page(const std::string& as, const std::string& source, float 
     auto up = on;
     while(up && up != doc->root()) up = up->parent();
     if(up) other = doc->point_at(on, true, nothing) == lh::document::pointing_lays_out || other;    // it is still there
+    const bool asks = source.find(" data-jsn=\"") != std::string::npos;
+    if(asks != scripts_ask) scripts_ask = asks, other = true;       // it decides which bars may stay
     if(done == lh::document::update_same && other) lay_out();
     if(done == lh::document::update_changed)
     {
@@ -2482,7 +2484,6 @@ static bool change_page(const std::string& as, const std::string& source, float 
         lay_out();
     }
     if(tell) say('d', "changed");
-    scripts_ask = source.find(" data-jsn=\"") != std::string::npos;
     report();
     return true;
 }

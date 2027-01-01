@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.35.0
+
+- Lists in a bar at the bottom of the screen scroll by themselves, with the D-pad and the right stick. For example the "Up next" list of a music
+  player: before, only its first songs could be reached. Such a bar may now fill most of the screen
+- Fixed: pages with many pictures could fetch and draw the same ones without end, which used the battery and kept changes from showing. Large pictures
+  take less memory
+- Fixed: on some websites made with React a page was there twice, one below the other, and its buttons did nothing. Others froze for many seconds
+- Fixed: pages that ended in an error message or stayed empty, because they expect sound effects or WebAssembly to be known
+- Fixed: words in search fields were out of sight or too high on some websites, and hints had the wrong color
+- Fixed: buttons had frames that do not belong there, and some had too wide a box around them, as on google.com
+- Fixed: an empty place for an advertisement stayed on the screen as a black bar. Small symbols such as the magnifying glass are drawn
+- Websites look right sooner, when they show something else to browsers without scripts
+
 ## 0.34.0
 
 - "Send from phone" is now "Phone: files and saves": scan the code and send files of any size from your phone, several at once. Games go into their folder by themselves, zips are unpacked, and if the Wi-Fi drops it goes on where it stopped

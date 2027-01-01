@@ -107,6 +107,19 @@ const x=cv.getContext('2d');x.fillStyle='red';t('color',x.fillStyle==='#ff0000')
 document.getElementById('o').textContent='failed: ['+r.join(' | ')+']'})().catch(e=>{document.getElementById('o').textContent='threw '+e+e.stack})</script>"""
 
 
+# And what websites stumbled over before 0.35.0.
+LATER = r"""<p id=o></p><p id=at class=x title=y data-k=1></p><p id=h></p><audio id=au></audio><script>
+(async()=>{const r=[];const t=(n,v)=>{if(!v)r.push(n)};
+const el=at,a=el.attributes;t('live',a.length===4&&a.title.value==='y'&&a[0]===a.item(0)&&a instanceof NamedNodeMap);let k=0;for(;a.length&&k<9;k++)el.removeAttributeNode(a[0]);t('emptied '+k,k===4&&!a.length);
+el.setAttribute('b',1);t('grows',a.length===1&&[...a].map(v=>v.name).join()==='b');const names=el.getAttributeNames();t('names',Array.isArray(names)&&names.join()==='b');
+h.innerHTML=undefined;t('undefined',h.textContent==='undefined');h.innerHTML=null;t('null',h.textContent==='');h.innerHTML=5;t('number',h.textContent==='5');
+t('doctype',document.firstChild.nodeType===10&&document.firstChild.nextSibling===document.documentElement&&document.firstChild.nodeName==='html');
+t('v flag',new RegExp('^[\\p{L}--[a-z]]$','v').test('A')&&/^\d+-x&&[a-c]$/v.test('12-x&&b'));
+const c=new AudioContext(),g=c.createGain();g.connect(c.destination);g.gain.setValueAtTime(0.5,0);t('sound',c.state==='running'||c.state==='suspended');await c.resume();
+let e;try{new WebAssembly.Module(new Uint8Array(8))}catch(x){e=x}t('no wasm',e instanceof Error&&WebAssembly.validate(new Uint8Array(8))===false);
+document.getElementById('o').textContent='failed: ['+r.join(' | ')+']'})().catch(e=>{document.getElementById('o').textContent='threw '+e+e.stack})</script>"""
+
+
 class Tab:
     """The part of browser.py that talks to an Engine, without a screen."""
 
@@ -307,6 +320,15 @@ def main():
     check("nodes placed as Svelte does, and the address of a frame", "got true,true,true,true" in one.text() and not any(k == "nav" for k, m in one.other), (one.text(), one.other))
     one.eng.stop()
 
+    more = Tab(here + "/", "<!DOCTYPE html>" + LATER)
+    more.wait(lambda: "failed" in more.text() or "threw" in more.text())
+    check("what current websites stumbled over", "failed: []" in more.text(), more.text()[:1500])
+    more.eng.stop()
+    bare = Tab(here + "/", "<!DOCTYPE html><p>old</p><script>setTimeout(()=>{let n=document.firstChild;while(n){const m=n.nextSibling;if(n.nodeType!==10)document.removeChild(n);n=m}"
+                            "const h=document.createElement('html');h.innerHTML='<body><p>new</p></body>';document.appendChild(h)},50)</script>")
+    bare.wait(lambda: "new" in bare.text(), 4)
+    check("a page emptied by its script is not there twice", bare.text().split() == ["new"], bare.text())
+    bare.eng.stop()
     more = Tab(here + "/", NEWER)
     more.wait(lambda: "failed" in more.text() or "threw" in more.text())
     check("newer JavaScript", "failed: []" in more.text(), more.text()[:1500])

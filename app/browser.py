@@ -1411,7 +1411,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         # Keep something the reader can see where it is, while things above it grow.
         mark = None
         if not was_plain:
-            panel = self.panel()
+            panel = self.tall_foot()
             shown = [n for n in range(len(old.targets)) if self.on_screen(n) and not (panel and self.inside(n, panel))]
             pick = view.focus if view.focus in shown else shown[0] if shown else None
             if pick is not None and view.scroll:
@@ -2385,7 +2385,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def on_screen(self, n):
         top, bottom = self.view.scroll + self.covered(), self.view.scroll + self.body - self.footed()
-        panel = self.panel()
+        panel = self.tall_foot()
         if panel and self.inside(n, panel):
             return True
         return any(b.y >= top - 2 and b.y + min(b.h, 60) <= bottom + 2
@@ -2411,7 +2411,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         current = view.focus
         if current is not None and not self.on_screen(current):
             current = view.focus = None
-        panel = self.panel()
+        panel = self.tall_foot()
         if panel and current is not None and not self.inside(current, panel):
             current = None
         shown = self.uncovered([n for n in range(len(targets)) if self.on_screen(n) and (not panel or self.inside(n, panel))])
@@ -2652,7 +2652,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.numbers = {places[id(t)]: i for i, t in enumerate(self.layout.page.targets) if id(t) in places}
         return self.numbers.get(n)
 
-    def panel(self):
+    def tall_foot(self):
         """A bar at the bottom so tall that the D-pad belongs to it, such as the open list of a player. Or None."""
         return next((bar for bar, _, _, foot, side in self.stuck_bars() if foot and not side and bar.h > self.body * 0.4), None)
 

@@ -107,6 +107,9 @@ class Scr:
 
 # Each rule should turn a box green. Current sites are built from these.
 MODERN = {
+    'all': '#t{background:red;border:9px solid red}#t{all:unset;display:block;height:30px;background:green}',
+    'placeholder of old': '#t::-webkit-input-placeholder,#t{background:green}',
+    'unknown webkit part': '#t{background:green}#t::-webkit-inner-spin-button{background:red}',
     'container': 'body{width:300px;container-type:inline-size}#t{background:red}@container (min-width:250px) and (max-width:350px){#t{background:green}}',
     'container no': 'body{width:300px;container-type:inline-size}#t{background:green}@container (width > 400px){#t{background:red}}',
     'container inline': 'body{width:300px;container:side / inline-size}@container side (200px < inline-size <= 300px){#t{background:green}}',
@@ -436,6 +439,19 @@ def many_pictures(here):
         one.p.newest()
         time.sleep(0.05)
     check("a picture shown small and large is sharp where it is large", {0, 255} <= stripes, stripes)
+    one.p.stop()
+
+    # Each is at the top too, but not to be seen there: such ones went out and came back without end.
+    one = Shown(here, "<style>body{margin:0}img{display:block;width:600px;height:500px}</style><div style='width:0;height:0;overflow:hidden'>%s</div><div style='height:9000px'></div>%s" % (
+        2 * ("".join("<img src=many%d.png>" % n for n in range(30)),)))
+    sent, send = [], one.p.send
+    one.p.send = lambda kind, body: (kind == b"I" and sent.append(time.time()), send(kind, body))
+    end = time.time() + 3 * SLOW
+    while time.time() < end:
+        send(b"T", struct.pack("<iii", 0, 640, 40))
+        one.p.newest()
+        time.sleep(0.05)
+    check("no picture is sent again and again", len(sent) <= 40 and not [t for t in sent if t > end - 1], len(sent))
     one.p.stop()
 
 
