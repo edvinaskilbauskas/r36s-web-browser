@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.34.0
+
+- "Send from phone" is now "Phone: files and saves": scan the code and send files of any size from your phone, several at once. Games go into their folder by themselves, zips are unpacked, and if the Wi-Fi drops it goes on where it stopped
+- Copy your saved games to the phone, all at once or game by game, and put them back later or on another console. It asks before it
+  replaces a save, and the older one is kept
+- Saves of emulators on the phone (.sav) work for Game Boy, GBA, NES and SNES: they get the name that is expected here
+- Copy screenshots from the console to the phone. Pasting an address works as before
+
 ## 0.33.0
 
 - "Are you human" checks of Cloudflare, hCaptcha and reCAPTCHA show up in the page, and you can complete them: press the box, choose the pictures.

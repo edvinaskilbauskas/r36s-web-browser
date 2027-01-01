@@ -17,7 +17,10 @@
 | **"Are you human" check** | Press it and follow what it says; pictures to choose may be further down the page. It needs **JavaScript** and **Page style** on. Some sites still do not accept this browser: open those on a phone or computer. |
 | **"Google asks for a check"** | Google asks for a robot check after many searches in a short time. Complete the check, or search with another engine for now. |
 | **"The file was kept"** | It could not be unpacked, and the message says why. Files with a password, or in several parts (`.part1.rar`, `.7z.001`), have to be unpacked on a computer. |
-| **The phone cannot open the code's page** | Phone and console have to be in the same Wi-Fi, not a guest network, and the code has to stay on the screen. Mobile data on the phone can get in the way: turn it off for a moment. |
+| **The phone cannot open the code's page** | Phone and console have to be in the same Wi-Fi, not a guest network, and **Phone: files and saves** has to stay open on the console. Mobile data on the phone can get in the way: turn it off for a moment. |
+| **Sending from the phone stops** | Phones stop pages when their screen goes off. Keep the page open and the phone awake; it goes on by itself where it was. |
+| **A save from the phone finds no game** | It has to be called like the game: `Tetris.sav` for `Tetris.gb`. Rename the one or the other (**Start > Games on this card**) and send it again. |
+| **I replaced the wrong save** | The older one is in a zip in `backup/saves` on the card, and on the phone's page under **Saves that were replaced**. Copy it to the phone and send it back. |
 | **The games menu lists the browser twice** | It has a new name since version 0.13.0. Open **EddieKBrowser**, and the old entry is gone after the next restart of the console. |
 | **A download in the background does not move on** | It needs Wi-Fi, and pauses while the console sleeps. Open the browser to see it under **Start > Downloads**. `log-downloads.txt`, next to `log.txt`, has the details. Websites that cannot send the rest of a file start it over when the browser closes or opens. |
 | **A downloaded game is not listed** | Let the browser restart the game list when you leave, or restart the console. |

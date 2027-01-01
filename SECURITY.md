@@ -43,9 +43,15 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
 - The exception are "are you human" checks of Cloudflare, hCaptcha and Google: their scripts run, each in a sandboxed process of its own, apart
   from the page around it. They get no cookies, and what they store is kept apart for each site and gone on exit. Nothing answers a check but you. Background scripts of
   pages (workers) run in such processes too. At most eight per page, which end with it.
-- **Send from phone** opens a small web page on the console, in your home network only, while the code is on the screen.
-  Its address holds a random word that only the code shows. It accepts one text of up to 4000 letters, which is then treated as if you
-  had typed it. The connection is not encrypted, so others in the same network could read the address you send.
+- **Phone: files and saves** opens a small web page on the console, in your home network only, while it is open on the screen.
+  Its address holds a random word that only the code shows. Whoever has that address can, during this time:
+  - send files. They go into `downloads`, and from there games go where downloaded games go. Nothing that is there is replaced without a
+    question on the console, and ports are only installed after one. Scripts and programs are never started
+  - put saved games back. Only files that are saved games are written, and only into folders of games
+  - copy saved games, and the 30 newest pictures next to games, and the saves that were replaced earlier. No other files of the card can be read
+  - send one text of up to 4000 letters, which is then treated as if you had typed it
+
+  The connection is not encrypted, so others in the same network could read along, and with that learn the address. Use it in a network that you trust.
 
 This is a hobby project that has not been audited. Do not use it for banking or for
 accounts that matter to you.
