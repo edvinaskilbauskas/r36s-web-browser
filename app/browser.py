@@ -34,6 +34,7 @@ import traceback
 import types
 import urllib.parse
 
+import apps
 import archive
 import background
 import cache
@@ -853,7 +854,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return Page(url, listen.page(self, url, self.tuned.get(url, (0, None))[1]))
         if url.startswith("about:report?"):
             return Page(url, self.report_html(url.partition("?")[2]))
-        make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html, "about:homebrew": self.homebrew_html}.get(url, self.home_html)
+        make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html, "about:homebrew": self.homebrew_html, "about:apps": self.apps_html}.get(url, self.home_html)
         return Page(url, make())
 
     @staticmethod
@@ -946,6 +947,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             out.append('<h4>Recently visited</h4><div class="row">%s</div>' % "".join(self.tile(v["title"], v["url"]) for v in recent))
         out.append('<a class="card" style="margin-top:14px" href="about:homebrew"><div class="icon" style="background:#2f8f5b">%d</div><div class="words"><b>Free games</b><br>'
                    "<small>Homebrew for Game Boy, GBA and NES, on the card with one press</small></div></a>" % len(homebrew.GAMES))
+        out.append('<a class="card" style="margin-top:8px" href="about:apps"><div class="icon" style="background:#c06a1f">%d</div><div class="words"><b>Apps and ports</b><br>'
+                   "<small>Readers, music players, games and more for the Ports menu</small></div></a>" % len(apps.APPS))
         out.append('<a class="card" style="margin-top:8px" href="about:listen"><div class="icon" style="background:#8a55d7">\u266a</div><div class="words"><b>Radio and podcasts</b><br>'
                    "<small>They go on playing while you browse</small></div></a>")
         if self.data["bookmarks"]:
@@ -1038,6 +1041,78 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                          signs=("gamepad" if there else "download", "arrow-up-right-from-square"))
         if pick is not None:
             options[pick][1]()
+
+    # ------------------------------------------------------------ apps and ports
+    def apps_html(self):
+        out = ["<title>Apps and ports</title>", self.OWN_CSS, "<h1>Apps and ports</h1><p style=\"margin:0 0 12px\"><small>Programs that start from the Ports menu of the console. "
+               'Press A on one to read more and to install it. They come from <a href="https://portmaster.games/"><u>PortMaster</u></a>.</small></p><div class="more" style="margin:0">',
+               " ".join('<a href="#%s">%s</a>' % k for k in apps.KINDS + (("places", "More places"),)), "</div>"]
+        there = self.ports_folder()
+        for kind, name in apps.KINDS:
+            out.append('<h4 id="%s">%s</h4>' % (kind, name))
+            for a in apps.APPS:
+                if a.kind == kind:
+                    state = '<b class="there">On this card</b>' if self.app_there(a, there) else "On its way" if self.app_job(a) else net.human(a.size)
+                    out.append('<a class="card game" href="about:apps?%s"><div class="words"><b>%s</b> <small>\u00b7 %s</small><p>%s</p></div></a>' % (
+                        a.name, html.escape(a.title), state, html.escape(a.words)))
+        out.append('<h4 id="places">More places</h4><p style="margin:0 0 10px"><small>Websites of others. A port that you download there is installed for you too.</small></p>')
+        for title, url, words in apps.PLACES:
+            out.append('<a class="card game" href="%s">%s<div class="words"><b>%s</b><br><small>%s</small><p>%s</p></div></a>' % (
+                html.escape(url), self.icon(url), html.escape(title), html.escape(history.host(url)), html.escape(words)))
+        return "".join(out)
+
+    @staticmethod
+    def app_there(app, folder):
+        return bool(folder) and os.path.exists(os.path.join(folder, app.script))
+
+    def app_job(self, app):
+        """Its download or unpacking, if it is under way."""
+        return next((d for d in self.downloads.active() if d.res.source == app.url), None) or next(
+            (j for j in self.unpackings if j.active and j.name == app.file), None)
+
+    def about_app(self, name):
+        """What one of the apps is, and installing it."""
+        app = apps.find(name)
+        if not app:
+            return
+        there, job = self.ports_folder(), self.app_job(app)
+        have = self.app_there(app, there)
+        note = app.words + "\n" + ("It is on its way." if job else "It is on this card. Start it from the Ports menu of the console." if have else
+                                   "%s. A port is a program that can do anything on this console. This one comes from PortMaster." % net.human(app.size))
+        if not job and not have and not ports.master(there or os.path.join(self.roots[0], "ports")):
+            note += "\nIt needs PortMaster, which is not on this console."
+        options = [("Read more about it", lambda: self.go(app.website))]
+        if have and not job:
+            options = [("Ports on this card...", lambda: self.browse_ports(there))] + options + [("Install it again", lambda: self.install_app(app))]
+        elif not job:
+            options.insert(0, ("Install", lambda: self.install_app(app)))
+        pick = self.menu(app.title, [o[0] for o in options], note)
+        if pick is not None:
+            options[pick][1]()
+            if self.view.url == "about:apps":
+                self.list_downloads()
+
+    def install_app(self, app):
+        """Download it, and unpack it into the ports folder. If the reader goes on browsing, so does that."""
+        folder = self.inbox()
+        path = os.path.join(folder, app.file)
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if os.path.exists(path) and apps.ours(path):        # came before, but was not unpacked
+                new = self.settle(path)
+                if new != path:
+                    self.saved(new)
+                return
+            path = self.free_path(folder, app.file)
+            if not path:
+                return
+            job = self.downloads.add(net.Result("file", app.url, source=app.url, data=None, referer="", name=app.file, size=app.size, sum=app.sum), path)
+        except OSError as exc:                  # card full, read-only card...
+            print("cannot save:", exc)
+            self.message("Download failed", net.explain(exc))
+            return
+        if self.watch_download(job):
+            self.finish_download(job)
 
     def homebrew_job(self, game):
         """Its download, if it is under way."""
@@ -1170,6 +1245,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return
         if url.startswith("about:homebrew?"):
             self.install(url.partition("?")[2])
+            return
+        if url.startswith("about:apps?"):
+            self.about_app(url.partition("?")[2])
             return
         if url.startswith("about:listen?"):
             url = self.tune(url)
@@ -3780,7 +3858,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
              ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back 30", "arrow-left"), ("Back", "file-lines"),
-             ("Reading", "book-open"), ("Phone", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"),
+             ("Reading", "book-open"), ("Phone", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"), ("Apps", "download"),
              ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Report", "pen"), ("Update", "circle-arrow-up"),
              ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Playing", "music"), ("Paused", "music"), ("Play", "music"), ("Pause", "pause"), ("Stop", "xmark"), ("Add", "o:star"),
              ("Radio", "tower-broadcast"), ("Next", "arrow-right"), ("Previous", "arrow-left"), ("Forward", "arrow-right"), ("From", "clock-rotate-left"), ("More of", "file-lines"), ("Download it", "download"), ("Rename", "pen"), ("Move", "arrow-left"))
@@ -3809,6 +3887,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             game = (getattr(chosen, "url", "") or "").partition("about:homebrew?")[2]
             if game:
                 self.about_game(game)
+                return
+            app = (getattr(chosen, "url", "") or "").partition("about:apps?")[2]
+            if app:
+                self.about_app(app)
                 return
             if self.sound_menu(getattr(chosen, "url", "") or ""):
                 return
@@ -3893,6 +3975,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                      lambda: self.go("about:downloads")),
                     ("Radio and podcasts", lambda: self.go("about:listen")),
                     ("Free games", lambda: self.go("about:homebrew")),
+                    ("Apps and ports", lambda: self.go("about:apps")),
                     ("Games on this card", self.browse_games),
                     ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
         if web and self.data["javascript"] and engine.available():
@@ -4493,7 +4576,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         now, corner = self.downloads.summary(), self.meanwhile()[:2]
         changed = bool(ended) or now != self.shown_downloads or corner != self.corner
         self.shown_downloads, self.corner = now, corner
-        if ended and self.view.url in ("about:home", "about:homebrew"):
+        if ended and self.view.url in ("about:home", "about:homebrew", "about:apps"):
             self.list_downloads()
         if changed and self.view.url == "about:downloads" and (ended or time.time() - self.listed > 2):
             self.list_downloads()
@@ -4757,7 +4840,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if found and (sure or not certain):
             if not ask:
                 return path
-            pick = self.menu(name, ["Install as a port", "Something else...", "Decide later"], "%s\n%s in %d files. %s" % (
+            # One from the page "Apps and ports" was agreed to there.
+            pick = 0 if apps.ours(path) else self.menu(name, ["Install as a port", "Something else...", "Decide later"], "%s\n%s in %d files. %s" % (
                 "This is a port: " + ", ".join(s[:-3] for s in found[1][:3]) if sure else "This may be a port, or a program for another computer.",
                 net.human(sum(s for _, s in inside)), len(inside), "A port is a program that can do anything on this console, so install only what you trust."))
             if pick == 0:

@@ -49,6 +49,8 @@ and it is built for 1 GB of memory.
 
 - **Free games built in:** a page with 52 homebrew games for Game Boy, Game Boy Advance and NES, each on the card with one
   press. Their makers allow everybody to pass them on
+- **Apps and ports:** a page with 21 programs for the Ports menu, for example book readers, music players, a paint program and games
+  like OpenTTD and SuperTux. They are installed after one question. Links to PortMaster, themes, free books and more are there too
 - **The right folder for each game:** a `.gbc` file offers `/roms/gbc`, and disc images are looked into to find their console
 - **Zip, 7z, rar and tar files are unpacked** in the background while you go on browsing. Games on several discs get a playlist
 - **Downloads go on while you play:** close the browser and start a game. They slow down for it, and unpacking waits until it ends
@@ -174,7 +176,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website; for a video keep it for later or follow its channel; for a podcast episode download it |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, radio and podcasts, free games, games on this card, zoom, settings, updates, report a problem, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, radio and podcasts, free games, apps and ports, games on this card, zoom, settings, updates, report a problem, ... |
 | Start + Select | exit |
 
 While a video plays: A pauses, left and right jump 10 seconds, down and up a minute, Y goes back to the start, L1 and R1 go to the
@@ -238,7 +240,10 @@ Yes, up to 360p and without signing in. It needs two free programs, yt-dlp and f
 first time, and a system with Python 3.11 or newer. If yours is older, the browser says so.
 
 **Do I need PortMaster?**
-Not for the browser. Some ports that you download with it do, and the browser says so.
+Not for the browser. Most ports that you download with it do, and the browser says so.
+
+**Where do I get apps for the R36S?**
+On the page **Apps and ports** in the browser. It installs 21 of them directly, and links to places with more.
 
 **Is it free?**
 Yes. It is open source under the MIT license, without ads of its own.

@@ -2,6 +2,13 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.40.0
+
+- New: **Apps and ports**, on the start page and in the menu. 21 free programs for the console's Ports menu: readers for books and for Wikipedia
+  without internet, music players, playing the games of your PC over Wi-Fi, a paint program, and games like OpenTTD and SuperTux. One
+  question, then the browser downloads and installs them. They need PortMaster, and the browser says so if that is missing
+- The same page links to places with more: PortMaster with its 1,600 ports, a small app store made for the R36S, themes, free books, and Wikipedia files
+
 ## 0.39.0
 
 - YouTube is quicker: the helper that asks it stays ready for a few minutes instead of starting anew for every search and every video

@@ -43,6 +43,7 @@ flowchart LR
     B --> AE["history.py, icons.py<br>visited pages, their icons and pictures"]
     B --> AF["kept.py<br>pages to read offline"]
     B --> G["homebrew.py<br>free games"]
+    B --> AG["apps.py<br>apps and ports"]
     B --> E["engine.py<br>rules for scripts"]
     B --> S["styled.py<br>CSS pages"]
     B --> P["page.py<br>simple text pages"]
@@ -103,6 +104,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_listen.py` | music that goes on after its page was left, radio stations and podcasts, against a stand-in for both directories; only if ffmpeg is there |
 | `test_games.py` | unpacking, finding the console a game is for, playlists, moving and renaming with the saves |
 | `test_homebrew.py` | the page "Free games": its list, installing with one press, files that are not what was promised |
+| `test_apps.py` | the page "Apps and ports": its list, installing after one question, also in the background, files that are not what was promised |
 | `test_background.py` | downloads that go on while the browser is closed: handed over, slowed down by a made-up game, taken back |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
 | `test_phone.py` | the page for the phone: files in pieces over a bad connection, which saves are found and where they go back to, and what it must refuse |

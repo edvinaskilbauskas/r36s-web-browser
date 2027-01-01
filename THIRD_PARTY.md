@@ -22,6 +22,9 @@ The page "Free games" lists games that others made. The games are not included: 
 databases of [Homebrew Hub](https://hh.gbdev.io). Included are small pictures of them, in `app/covers.zip`, each under the license of
 its game. [app/homebrew.py](app/homebrew.py) names the maker, the license and the website of every game.
 
+The programs on the page "Apps and ports" are not included either. The browser downloads one when you ask for it, from the releases of
+[PortMaster](https://portmaster.games), each with its own license inside. [app/apps.py](app/apps.py) has the list.
+
 Full license texts: [app/js/LICENSES.txt](app/js/LICENSES.txt),
 [app/render/LICENSES.txt](app/render/LICENSES.txt), [app/unpack/LICENSES.txt](app/unpack/LICENSES.txt) and [app/fonts](app/fonts). They
 are part of every release.
