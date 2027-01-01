@@ -1654,7 +1654,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             return None
         except Exception as exc:                # the network, or what came back
             print("radio and podcasts:", type(exc).__name__, exc)
-            self.message("Radio and podcasts", net.explain(exc))
+            self.message("Radio and podcasts", net.explain(exc) + ("\nYou can also type the address of a podcast's feed there." if "shows" in listen.asked(url) else ""))
             return None
         if found is None:
             return "about:listen"

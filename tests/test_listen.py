@@ -286,6 +286,7 @@ def main():
     listen._servers[:], listen.SHOWS = ["http://127.0.0.1:1", base], base + "/search"      # the first one is down
     private, engine.private = engine.private, lambda url: "127.0.0.1" not in url and private(url)
     check("times", [listen.seconds(t) for t in ("90", "1:30", "1:02:03", "", "x", "1:2:3:4", "12.7")] == [90, 90, 3723, 0, 0, 0, 12])
+    check("countries", [listen.country(w) for w in ("lithuania", "lt", "UK")] == [{"country": "Lithuania"}, {"countrycode": "LT"}, {"countrycode": "GB"}])
     check("addresses", listen.allowed("file:///etc/passwd") is None and listen.allowed("http://192.168.0.1/") is None and listen.allowed("https://example.com/a b") == "https://example.com/a%20b")
     with open(TMP + "/broken.json", "w") as fh:
         fh.write('{"stations": [{"kind": "station", "url": "file:///x"}, 5], "podcasts": [], "heard": {}}')

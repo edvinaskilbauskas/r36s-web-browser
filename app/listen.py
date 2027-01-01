@@ -106,10 +106,16 @@ def station(s):
             "url": url, "site": allowed(s.get("homepage")) or ""}
 
 
+def country(words):
+    """The directory knows countries by their name, with capital letters, or by two letters."""
+    short = {"usa": "US", "america": "US", "uk": "GB", "england": "GB"}.get(words.lower(), words.upper() if len(words) == 2 else "")
+    return {"countrycode": short} if short else {"country": words.title()}
+
+
 def stations(what, words, cancelled=lambda: False):
     """what: "find" looks at names, countries and kinds of music; "tag" only at the last; "top" are those most listened to."""
     base = {"hidebroken": "true", "order": "clickcount", "reverse": "true", "limit": STATIONS}
-    asked = {"top": [{}], "tag": [{"tag": words.lower()}], "find": [{"name": words}, {"country": words}, {"tag": words.lower()}]}[what]
+    asked = {"top": [{}], "tag": [{"tag": words.lower()}], "find": [{"name": words}, country(words), {"tag": words.lower()}]}[what]
     with concurrent.futures.ThreadPoolExecutor(len(asked)) as pool:
         answers = list(pool.map(lambda more: _directory(dict(base, **more), cancelled), asked))
     out, seen = [], set()
