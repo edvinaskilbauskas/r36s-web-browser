@@ -33,11 +33,20 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   bookmarks; nothing is sent while you type. The icons of visited sites are kept next to it, in `icons`; each was
   fetched from its own site. Small pictures of the last 60 pages are in `shots`, also of pages you were signed in to; letters
   are hardly readable on them. The addresses of the pages that are open are in `open.json`, to open them again after a restart. **Start > Settings > History** deletes all of these or turns them off.
+- A page whose music goes on after you left it keeps its scripts running, in the same sandbox, until you stop the music, other music starts or it
+  has been silent for 20 seconds (15 minutes after you paused it). **Start > Settings > Music of a website** turns this off.
+- **Radio and podcasts** asks radio-browser.info for stations and Apple's podcast search for podcasts, with the words you typed and without cookies.
+  Stations, feeds and episodes come from their own servers. Your stations and podcasts are in `ports/webbrowser/listen.json`, and with the history
+  turned on also what you heard last and how far; deleting the history deletes that part.
 - Unfinished downloads are listed in `ports/webbrowser/downloads.json`, with their addresses and, if a form started them, what
   was sent with it, so that they can go on after a restart. An entry goes when its download is finished or deleted.
 - Downloads that go on after the browser closed run in a program of their own (`background.py`), only until they are done. It gets the
   cookies of the open websites, since some downloads need them. They stay in memory, also when the browser opens again, and are then
   used for these downloads only. Only programs of the same user can talk to it.
+- Problem reports (`ports/webbrowser/reports`, the newest 10) are only written when you choose **Start > Report a problem**, and never sent. They hold
+  the console's model and system, free memory and space, the settings, and the logs. Addresses, names of websites, files and networks, and what websites
+  write into the log are taken out first. That is done by rules, which can miss something, so read a report before you pass it on. The logs themselves
+  (`log.txt`, `log-before.txt`, `log-downloads.txt`) stay on the card and do contain addresses.
 - Embedded pages that show in place are fetched when the page opens, up to three. They get no cookies of other sites, their
   scripts never run, and those that forbid it or ask for a password are not shown in place.
 - The exception are "are you human" checks of Cloudflare, hCaptcha and Google: their scripts run, each in a sandboxed process of its own, apart
@@ -48,7 +57,7 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   - send files. They go into `downloads`, and from there games go where downloaded games go. Nothing that is there is replaced without a
     question on the console, and ports are only installed after one. Scripts and programs are never started
   - put saved games back. Only files that are saved games are written, and only into folders of games
-  - copy saved games, and the 30 newest pictures next to games, and the saves that were replaced earlier. No other files of the card can be read
+  - copy saved games, and the 30 newest pictures next to games, the saves that were replaced earlier, and problem reports. No other files of the card can be read
   - send one text of up to 4000 letters, which is then treated as if you had typed it
 
   The connection is not encrypted, so others in the same network could read along, and with that learn the address. Use it in a network that you trust.

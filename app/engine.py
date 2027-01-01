@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 
 import cache
+import memory
 import net
 import sockets
 import sound
@@ -126,6 +127,7 @@ class Engine:
         self.build = build()
         self.lines = {}                 # number -> open WebSocket or EventSource
         self.sounds = sound.Sounds(self)
+        self.playing = {}               # what the page says about its music: title, by, next, previous
         self.keys = set()               # names of scripts it may send back compiled
         self.jobs = queue.Queue()       # requests of the page
         self.letters = queue.Queue()    # messages to it; on their own, so a click never waits for a download
@@ -135,6 +137,7 @@ class Engine:
         self.proc = subprocess.Popen(
             command() + [environment()], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=None, close_fds=True, cwd="/")
+        memory.first(self.proc, 900 if frame else 700)
         # The picture stays smooth. Not with preexec_fn: that copies this whole process first,
         # which is slow on the console, and refused when memory is short.
         try:
@@ -268,7 +271,7 @@ class Engine:
         if not wanted:                          # crashed, out of memory, or locked out
             print("js: engine stopped by itself, exit status", code)
         self.alive = False
-        self.events.put(("dead", {}))
+        self.events.put(("dead", {"killed": not wanted and code == -9}))
 
     def receive(self, kind, m):
         if kind in ("fetch", "script"):
@@ -340,6 +343,8 @@ class Engine:
         elif kind == "sound":
             data = m.get("data")
             self.sounds.receive(m, self.playable, None if data is None else base64.b64decode(str(data)))
+        elif kind == "media":
+            self.playing = {"title": str(m.get("title") or ""), "by": str(m.get("by") or ""), "next": bool(m.get("next")), "previous": bool(m.get("previous"))}
         elif kind == "scroll":
             self.events.put((kind, float(m["y"])))
         elif kind in ("nav", "back"):

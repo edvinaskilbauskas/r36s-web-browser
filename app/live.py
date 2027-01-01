@@ -10,6 +10,7 @@ import urllib.error
 
 import engine
 import frames
+import memory
 import net
 from page import CHECKS
 
@@ -216,6 +217,8 @@ class Family:
         if not top:
             return
         try:
+            if memory.short():
+                raise net.FetchError("There is not enough memory for it.")
             if f.worker:
                 self.start_worker(f, turn, url)
                 return
@@ -290,6 +293,14 @@ class Family:
         if f and f.turn < 20:
             post = m.get("post")
             self.load(f, url, kid.url, None if post is None else kid.body(post))
+
+    def lighten(self):
+        """Memory is nearly used up: the scripts in frames end. True if there were any."""
+        with self.lock:
+            kids = [f.kid for f in self.frames if f.kid and f.kid.alive]
+        for kid in kids:
+            kid.proc.kill()                     # its reader says that it is gone
+        return bool(kids)
 
     def gone(self, kid):
         f = self.member(kid)

@@ -10,6 +10,9 @@
 /app/data.json
 /app/data.json.tmp
 /app/log.txt
+/app/reports/
+/app/data.json.bak
+/app/.running
 /app/log-before.txt
 /app/log-downloads.txt
 /app/compiled.bin
@@ -22,6 +25,8 @@
 /app/downloads.json
 /app/downloads.json.tmp
 /app/open.json
+/app/listen.json
+/app/listen.json.tmp
 /app/open.json.tmp
 /app/logins.json
 /app/logins.json.tmp

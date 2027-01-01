@@ -1,4 +1,4 @@
-"""Sound of a page: what <audio> and new Audio() play while the page stays on the screen.
+"""Sound of a page: what <audio> and new Audio() play, also after the reader went on to another page (see listen.py).
 
 ffmpeg decodes, SDL plays. The page's scripts say what to do (native/jshost/media.js), engine.py has
 checked the address. Each sound has a thread of its own, which also tells the page how far it is.
@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 
+import memory
 import sdl
 import video
 
@@ -22,6 +23,7 @@ ENOUGH = 8                      # pieces to begin with
 MOST = 3                        # sounds that are looked at before anybody plays them
 TELL = 0.5                      # seconds between two messages about the time
 FORGET = 20                     # seconds of pause after which the server is let go
+MUSIC = 30                      # seconds; what is shorter is only an effect
 # Only files that are the sound themselves. A playlist could name addresses that nobody checked.
 KINDS = "mp3,aac,mov,mp4,m4a,ogg,wav,flac,matroska,webm,aiff,amr,ac3,eac3,caf,w64,au"
 
@@ -42,7 +44,7 @@ class Flow:
         self.pieces, self.alive, self.said = queue.Queue(AHEAD), True, ""
         self.known = self.length = None         # known: ffmpeg has seen what it is
         self.over = False                       # all there is has been taken
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/")
+        self.proc = memory.first(subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/"), 600)
         for job in (self.read, self.listen):
             threading.Thread(target=job, daemon=True).start()
 
@@ -156,6 +158,10 @@ class Sound:
                 except OSError:
                     pass
 
+    def music(self, sure=False):
+        """Does it play something longer? sure: only if its length is known."""
+        return self.wanted and self.volume > 0 and (not sure if self.length is None else not self.length or self.length >= MUSIC)
+
     def known(self):
         return self.length is not None
 
@@ -202,7 +208,7 @@ class Sound:
                 self.owner.need_player()
             return
         if not self.flow:
-            self.flow = Flow(self.where, self.referer, self.place, self.rate)
+            self.flow = Flow(self.where, self.referer, 0 if self.length == 0 else self.place, self.rate)     # 0: a live station, which has no places
         if not self.known() and self.flow.known:
             self.length = self.flow.length
             self.tell("meta", length=self.length or None)
@@ -343,6 +349,9 @@ class Sounds:
             self.all[n] = Sound(self, m, where, self.engine.url, own)
         elif n in self.all:
             self.all[n].order(m)
+
+    def music(self, sure=False):
+        return any(s.music(sure) for s in list(self.all.values()))
 
     def hush(self):
         """Something else needs the speaker. The page is told that its sounds were paused."""

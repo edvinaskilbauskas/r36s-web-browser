@@ -67,9 +67,12 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
 - **Bring saves from other emulators:** `Game.sav` of a phone emulator gets the name that RetroArch expects, for Game Boy, GBA, NES and SNES
 - **Copy screenshots** from the console to the phone
 
-**YouTube and video**
+**Music, radio, YouTube and video**
 
-- **Music:** songs that websites play, while you go on reading there
+- **Music goes on while you browse:** start a song on a website and open other pages. The note in the bar at the top pauses it, and where
+  the website allows it goes to the next song
+- **Radio:** find stations from all over the world by name, country or kind of music, and keep your favorites
+- **Podcasts:** search for them or type the address of a feed. Each episode goes on where you stopped
 - **YouTube:** search, channels, playlists, films and live broadcasts, full screen with sound
 - **MP4, WebM and HLS** videos and live streams on other websites
 
@@ -88,6 +91,8 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
 
 - **No accounts and no telemetry.** Known ad and tracking scripts are skipped
 - **Sandboxed:** page scripts and layout run in separate processes that can open no files and no connections
+- **Problem reports stay with you:** **Start > Report a problem** writes a text file without addresses, names or logins. You read it and decide
+  whether to pass it on
 - **Certificates are always checked,** and cookies are forgotten on exit unless you choose to stay signed in. Only your answer to
   Google's cookie question is kept
 - **Updates itself** over Wi-Fi, and goes back to the previous version if a new one does not start
@@ -168,7 +173,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, free games, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, free games, games on this card, zoom, settings, updates, report a problem, ... |
 | Start + Select | exit |
 
 ## Works on
@@ -186,7 +191,8 @@ It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built
 Good for reading, searching, wikis, forums, project pages and downloads. This is a small
 browser on a small console, so some things are out of reach:
 
-- Music from websites stops when you leave the site
+- Music, radio and podcasts end when you close the browser, so not while you play a game. One thing plays at a time
+- Radio stations that only stream in pieces (HLS) are not listed
 - Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first video or song installs
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space
 - YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download, with films up to
@@ -205,7 +211,7 @@ The settings can allow them, but ads themselves are never shown, so a site that 
 them [may still complain](docs/TROUBLESHOOTING.md).
 
 If a site is slow or looks wrong, switch **Page style** to simple text or turn **JavaScript**
-off under **Start > Settings**. More in [troubleshooting](docs/TROUBLESHOOTING.md).
+off under **Start > Settings**. If something goes wrong, **Start > Report a problem** writes down what is needed to fix it. More in [troubleshooting](docs/TROUBLESHOOTING.md).
 
 > [!NOTE]
 > Only download games you own or that are free to share. Ports are programs,

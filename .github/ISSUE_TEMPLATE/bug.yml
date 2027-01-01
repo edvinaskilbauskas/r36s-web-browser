@@ -26,6 +26,8 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: log.txt
-      description: From ports/webbrowser on the card. It can contain addresses you visited, so check it first.
-      render: text
+      label: Problem report
+      description: >-
+        In the browser, choose Start > Report a problem, then Copy to the phone. Attach the file here, or paste its text. It is also on the card,
+        in ports/webbrowser/reports. Read it first: everybody can see it here. If the browser does not start, use ports/webbrowser/log.txt instead,
+        which can contain addresses you visited.

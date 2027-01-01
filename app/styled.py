@@ -21,6 +21,7 @@ from collections import OrderedDict
 
 import cache
 import engine
+import memory
 import net
 import sdl
 from page import resolve
@@ -198,6 +199,7 @@ class Painter:
         self.pixels = 0
         self.proc = subprocess.Popen(command() + [os.path.join(HERE, "fonts")] + ["dark"] * dark + ["still"] * (not motion), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, close_fds=True, cwd="/")
+        memory.first(self.proc, 500)
         threading.Thread(target=self.writer, daemon=True).start()
         threading.Thread(target=self.reader, daemon=True).start()
         for _ in range(4):

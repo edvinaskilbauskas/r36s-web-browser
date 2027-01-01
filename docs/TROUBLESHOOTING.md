@@ -1,6 +1,11 @@
 # Troubleshooting
 
-`ports/webbrowser/log.txt` on the card has the details of the last run, and `log-before.txt` those of the one before.
+**Something went wrong?** Choose **Start > Report a problem** in the browser, best right after it happened. It writes a text file with what is needed
+to find the mistake, without addresses or names, and shows it to you. Nothing is sent. To pass it on, press **Copy to the phone** there, scan the code,
+and attach the file to a [new issue](https://github.com/edvinaskilbauskas/r36s-web-browser/issues/new?template=bug.yml). The file is also on the card,
+in `ports/webbrowser/reports`.
+
+If the browser does not start at all: `ports/webbrowser/log.txt` on the card has the details of the last run, and `log-before.txt` those of the one before.
 
 | Problem | What to do |
 | --- | --- |
@@ -8,6 +13,9 @@
 | **The card cannot be written to** | Check the lock switch on the adapter. Otherwise the file system is probably damaged: copy your saves to the computer first, then repair it (Windows: drive Properties > Tools > Check; macOS: Disk Utility > First Aid; Linux: `fsck.exfat` on the unmounted partition). |
 | **Not in the Ports menu** | Check that `ports/EddieKBrowser.sh` (or `ports/Web Browser.sh`, its old name) is directly in `ports`, on the card your games are on. Then restart the console. It is not listed inside PortMaster, which is a separate shop. |
 | **It starts and closes again** | Look at `log.txt`, and open an issue with it. |
+| **It closes by itself** | It says so at the next start. Then choose **Start > Report a problem**: the report has the log of the run before. |
+| **"Too little memory"** | The page needs more than the console has. Reload it, close other pages under **Start > Open pages**, or turn its scripts off. |
+| **A picture is missing** | Pictures of more than about 30 megapixels are left out, as they would use up the memory. |
 | **Every secure site fails** | The console has no clock battery, so the date may be wrong right after a start. Wait a minute with Wi-Fi connected, or set the time in Options. |
 | **An update fails** | Check Wi-Fi and try again; nothing changes until a download is complete and checked. Running the [installer](INSTALL.md) again always works too. |
 | **"Update undone"** | The new version did not start, so the previous one was put back. Please open an issue with `log.txt`. |
