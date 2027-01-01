@@ -1169,8 +1169,9 @@ function serialize() {
   return ['<!DOCTYPE html>' + out.join(''), seen];
 }
 let lastHtml = null, lastTitle = null, cost = 0, reading = 0;     // ms it takes to write a page, and browser.py to read it
+let away = false;               // another page is on the screen, and this one only goes on playing music
 function push(force) {
-  if (working) { dirty = false; return; }
+  if (working || away) { dirty = false; return; }
   if (embeds) embeds.look();
   if (grown) nameForms();
   dirty = grown = false;
@@ -1305,7 +1306,7 @@ function install(o) {
   addModern(G, window, document, { files: { isFile, filesOf, choose, activate }, parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight, windowOf: el => embeds && embeds.windowOf(el) });
   G.CSSStyleSheet = Sheet;
   addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
-  addExtras(G, window, document, { later: G_setTimeout, absolute });
+  addExtras(G, window, document, { session: media.session, later: G_setTimeout, absolute });
   newer = addNewer(G, window, document, { later: G_setTimeout, fire, sha256, changed: () => { dirty = true; } });
   embeds = addFrames(G, document, { send, askSync, wanted: o.live ? new RegExp(o.live) : null, frame: o.frame || null, absolute, fire, dispatch: e => listeners.dispatch(e.type, e), later: G_setTimeout, guard, place, touch, log,
     origin: docURL.origin, message: messageEvent, local, processes: !!o.live, worker: !!o.worker });
@@ -1574,6 +1575,8 @@ function handle(m) {
   if (m.t === 'load') begin(m);
   else if (m.t === 'line') { const line = lines.get(m.n); if (line) line._hear(m); }
   else if (m.t === 'sound') media.hear(m);
+  else if (m.t === 'media') guard(media.control, null, m.do);
+  else if (m.t === 'away') { away = m.on; if (!away) { push(true); } }
   else if (m.t === 'frame') embeds.hear(m);
   else if (m.t === 'took') reading = m.ms;
   else if (m.t === 'boxes') measured(m);

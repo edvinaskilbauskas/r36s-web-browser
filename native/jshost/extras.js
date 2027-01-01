@@ -270,7 +270,7 @@ function mul(m, n) { return [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1
 function turned(m, a) { a *= Math.PI / 180; return mul(m, [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0]); }
 
 // ------------------------------------------------------------------ putting it in place
-export function addExtras(G, window, document, { later, absolute }) {
+export function addExtras(G, window, document, { session, later, absolute }) {
   turn = f => later(f, 0);
   const add = (name, value) => { if (G[name] === undefined) Object.defineProperty(G, name, { configurable: true, writable: true, value }); };
   const method = (o, name, value) => { if (o && !(name in o)) try { Object.defineProperty(o, name, { configurable: true, writable: true, value }); } catch {} };
@@ -316,7 +316,7 @@ export function addExtras(G, window, document, { later, absolute }) {
   for (const n in names) if (G[n] && G[n].prototype) for (const k in names[n]) method(G[n].prototype, k, names[n][k]);
 
   const nav = G.navigator;
-  if (nav && !('mediaSession' in nav)) nav.mediaSession = { metadata: null, playbackState: 'none', setActionHandler() {}, setPositionState() {} };
+  if (nav && !('mediaSession' in nav)) nav.mediaSession = session;
   add('MediaMetadata', class MediaMetadata { constructor(o) { Object.assign(this, { title: '', artist: '', album: '', artwork: [] }, o); } });
   add('URLPattern', class URLPattern {        // paths with :names, * and (...)
     #parts; constructor(p, base) {

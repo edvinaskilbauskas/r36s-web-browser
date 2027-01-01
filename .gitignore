@@ -22,6 +22,8 @@
 /app/downloads.json
 /app/downloads.json.tmp
 /app/open.json
+/app/listen.json
+/app/listen.json.tmp
 /app/open.json.tmp
 /app/logins.json
 /app/logins.json.tmp

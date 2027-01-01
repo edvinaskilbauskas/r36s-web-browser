@@ -134,7 +134,7 @@ FALLBACK_PAD = ("%s,%s,x:b2,a:b1,b:b0,y:b3,back:b12,start:b13,dpleft:b10,dpdown:
 ICONS = {n: chr(0xe000 + i) for i, n in enumerate("""
     arrow-left arrow-right rotate-right xmark house star o:star bars pen thumbtack thumbtack-slash arrow-up-right-from-square o:clone
     magnifying-glass file-lines book-open mobile-screen clock-rotate-left download gamepad magnifying-glass-plus code gear circle-question
-    circle-arrow-up right-from-bracket chevron-left chevron-right""".split())}
+    circle-arrow-up right-from-bracket chevron-left chevron-right music pause tower-broadcast""".split())}
 CJK = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
 

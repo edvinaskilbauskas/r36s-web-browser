@@ -33,6 +33,11 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   bookmarks; nothing is sent while you type. The icons of visited sites are kept next to it, in `icons`; each was
   fetched from its own site. Small pictures of the last 60 pages are in `shots`, also of pages you were signed in to; letters
   are hardly readable on them. The addresses of the pages that are open are in `open.json`, to open them again after a restart. **Start > Settings > History** deletes all of these or turns them off.
+- A page whose music goes on after you left it keeps its scripts running, in the same sandbox, until you stop the music, other music starts or it
+  has been silent for 20 seconds (15 minutes after you paused it). **Start > Settings > Music of a website** turns this off.
+- **Radio and podcasts** asks radio-browser.info for stations and Apple's podcast search for podcasts, with the words you typed and without cookies.
+  Stations, feeds and episodes come from their own servers. Your stations and podcasts are in `ports/webbrowser/listen.json`, and with the history
+  turned on also what you heard last and how far; deleting the history deletes that part.
 - Unfinished downloads are listed in `ports/webbrowser/downloads.json`, with their addresses and, if a form started them, what
   was sent with it, so that they can go on after a restart. An entry goes when its download is finished or deleted.
 - Downloads that go on after the browser closed run in a program of their own (`background.py`), only until they are done. It gets the

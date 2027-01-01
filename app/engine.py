@@ -126,6 +126,7 @@ class Engine:
         self.build = build()
         self.lines = {}                 # number -> open WebSocket or EventSource
         self.sounds = sound.Sounds(self)
+        self.playing = {}               # what the page says about its music: title, by, next, previous
         self.keys = set()               # names of scripts it may send back compiled
         self.jobs = queue.Queue()       # requests of the page
         self.letters = queue.Queue()    # messages to it; on their own, so a click never waits for a download
@@ -340,6 +341,8 @@ class Engine:
         elif kind == "sound":
             data = m.get("data")
             self.sounds.receive(m, self.playable, None if data is None else base64.b64decode(str(data)))
+        elif kind == "media":
+            self.playing = {"title": str(m.get("title") or ""), "by": str(m.get("by") or ""), "next": bool(m.get("next")), "previous": bool(m.get("previous"))}
         elif kind == "scroll":
             self.events.put((kind, float(m["y"])))
         elif kind in ("nav", "back"):

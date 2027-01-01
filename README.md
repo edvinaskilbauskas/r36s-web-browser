@@ -67,9 +67,12 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
 - **Bring saves from other emulators:** `Game.sav` of a phone emulator gets the name that RetroArch expects, for Game Boy, GBA, NES and SNES
 - **Copy screenshots** from the console to the phone
 
-**YouTube and video**
+**Music, radio, YouTube and video**
 
-- **Music:** songs that websites play, while you go on reading there
+- **Music goes on while you browse:** start a song on a website and open other pages. The note in the bar at the top pauses it, and where
+  the website allows it goes to the next song
+- **Radio:** find stations from all over the world by name, country or kind of music, and keep your favorites
+- **Podcasts:** search for them or type the address of a feed. Each episode goes on where you stopped
 - **YouTube:** search, channels, playlists, films and live broadcasts, full screen with sound
 - **MP4, WebM and HLS** videos and live streams on other websites
 
@@ -186,7 +189,8 @@ It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built
 Good for reading, searching, wikis, forums, project pages and downloads. This is a small
 browser on a small console, so some things are out of reach:
 
-- Music from websites stops when you leave the site
+- Music, radio and podcasts end when you close the browser, so not while you play a game. One thing plays at a time
+- Radio stations that only stream in pieces (HLS) are not listed
 - Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first video or song installs
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space
 - YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download, with films up to

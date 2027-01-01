@@ -45,6 +45,7 @@ import history
 import homebrew
 import icons
 import kept
+import listen
 import live
 import logins
 import net
@@ -83,6 +84,7 @@ DEFAULTS = {
     "pointer": True,            # the left stick moves a mouse pointer
     "images": True,
     "motion": True,             # GIF pictures move
+    "onward": True,             # music of a website goes on after the reader left it
     "lively": True,             # the browser's own menus and pages glide
     "fonts": True,              # letters and icons that a website brings along
     "javascript": True,
@@ -171,6 +173,10 @@ class Browser:
         self.icons.on = self.shots.on = self.data["history"]
         self.past.on, self.noted = self.data["history"], time.time()
         self.shelf = kept.Shelf(os.path.join(os.path.dirname(DATA_FILE), "kept"))
+        self.tuner = listen.Shelf(os.path.join(os.path.dirname(DATA_FILE), "listen.json"))
+        self.tuner.on = self.data["history"]
+        self.tuned = {}             # address of a list of stations or podcasts -> (when it came, what is in it)
+        self.music = None           # what plays besides the page on the screen: listen.Own or listen.Away
         self.session = history.Session(os.path.join(os.path.dirname(DATA_FILE), "open.json"))
         self.session.on = self.data["history"]
         root = os.path.expanduser(os.environ.get("BROWSER_ROMS", "/roms"))
@@ -809,6 +815,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
 
     def own_page(self, url):
+        if url.partition("?")[0] == "about:listen":
+            return Page(url, listen.page(self, url, self.tuned.get(url, (0, None))[1]))
         make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html, "about:homebrew": self.homebrew_html}.get(url, self.home_html)
         return Page(url, make())
 
@@ -902,6 +910,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             out.append('<h4>Recently visited</h4><div class="row">%s</div>' % "".join(self.tile(v["title"], v["url"]) for v in recent))
         out.append('<a class="card" style="margin-top:14px" href="about:homebrew"><div class="icon" style="background:#2f8f5b">%d</div><div class="words"><b>Free games</b><br>'
                    "<small>Homebrew for Game Boy, GBA and NES, on the card with one press</small></div></a>" % len(homebrew.GAMES))
+        out.append('<a class="card" style="margin-top:8px" href="about:listen"><div class="icon" style="background:#8a55d7">\u266a</div><div class="words"><b>Radio and podcasts</b><br>'
+                   "<small>They go on playing while you browse</small></div></a>")
         if self.data["bookmarks"]:
             out.append('<h4>Bookmarks</h4><div class="tiles">%s</div>' % "".join(
                 '<a href="%s">%s%s</a>' % (html.escape(u), self.icon(u), self.short(t, 26)) for t, u in self.data["bookmarks"]))
@@ -1122,6 +1132,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if url.startswith("about:homebrew?"):
             self.install(url.partition("?")[2])
             return
+        if url.startswith("about:listen?"):
+            url = self.tune(url)
+            if not url:
+                return
         if url in ("about:sort", "about:games"):
             self.sort_downloads() if url == "about:sort" else self.browse_games()
             return
@@ -1331,7 +1345,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.finding = None
         self.turning = (0, 0)
         self.times.setdefault("page", time.time())
-        self.stop_engine()
+        self.leave_engine(visit)
         self.stop_painter()
         self.told = [0, 0, 0.0]
         for item in self.images.values():
@@ -1358,7 +1372,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.painter = None
         if not self.painter:
             self.show_plain()
-        if visit.source and self.scripts_on(visit.url) and engine.available():
+        if self.comes_back(visit):
+            self.engine, self.music = self.music.eng, None
+            self.engine.embedded = visit.embedded
+            visit.url = self.engine.url
+        elif visit.source and self.scripts_on(visit.url) and engine.available():
             try:
                 k = 16.0 / self.size()
                 self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
@@ -1526,6 +1544,203 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if self.engine:
             self.engine.stop()
             self.engine = None
+
+    # ------------------------------------------------------------ music, radio and podcasts
+    def leave_engine(self, visit):
+        """Another page comes, or the same one anew. Scripts end with their page, unless they play music."""
+        eng, left = self.engine, self.view
+        if eng and eng.alive and self.data["onward"] and eng.sounds.music() and (visit is left or visit.url.partition("#")[0] != eng.url.partition("#")[0]):
+            self.engine = None
+            self.change_music(listen.Away(eng, left))
+            self.music.leave()
+            if visit is not left:
+                self.toast = ("The music goes on. The note at the top pauses it.", time.time() + 3)
+            return
+        self.stop_engine()
+
+    def comes_back(self, visit):
+        """Is this the page whose music plays? Then it goes on with the scripts it has."""
+        music = self.music
+        if not isinstance(music, listen.Away) or not music.eng.alive or visit.data is not None or visit.kept is not None or getattr(visit, "reading", False) \
+                or not self.scripts_on(visit.url) or visit is not music.visit and visit.url.partition("#")[0] != music.eng.url.partition("#")[0]:
+            return False
+        music.come_back()
+        return True
+
+    def change_music(self, music):
+        """One thing plays at a time."""
+        old, self.music = self.music, music
+        if old:
+            old.stop()
+
+    def heard(self):
+        """What the bar shows: the music of the page on the screen, or what plays besides; or None."""
+        if self.engine and self.engine.sounds.music():
+            return listen.Away(self.engine, self.view)
+        return self.music
+
+    def collect_music(self):
+        music, eng = self.music, self.engine
+        if music and music.playing and eng and eng.sounds.music(sure=True):     # the page on the screen begins to play
+            if isinstance(music, listen.Own):
+                music.pause()
+            else:
+                self.change_music(None)
+        if self.music and not self.music.tick():
+            self.change_music(None)
+        now = self.heard()
+        shown, self.sounding = self.sounding, now and (now.title, now.playing)
+        return shown != self.sounding
+
+    sounding = None             # what the bar says about it
+
+    def hush(self):
+        """A video needs the speaker."""
+        if self.engine:
+            self.engine.sounds.hush()
+        if self.music and self.music.playing:
+            self.music.pause()
+
+    def tune(self, url):
+        """An address below about:listen. Returns the one of the page to show, or None if there is none."""
+        what = listen.asked(url)
+        if "play" in what:
+            self.listen_to(self.sound_of(what["play"]))
+            return None
+        if "follow" in what:
+            self.follow(next((found for _, found in self.tuned.values() if isinstance(found, dict) and found["feed"] == what["follow"]), None))
+            return None
+        words = what.get("shows", "")
+        if re.match(r"(https?://)?[\w-]+(\.[\w-]+)+(:\d+)?/\S*$", words) or words.startswith(("http://", "https://")):      # the address of a feed
+            url = listen.link(feed=words if "://" in words else "https://" + words)
+        if time.time() - self.tuned.get(url, (0, None))[0] < listen.FRESH:
+            return url
+        try:
+            found = self.busy("Asking for podcasts" if "feed" in listen.asked(url) or words else "Looking for stations", lambda cancelled: listen.fetch(url, cancelled))
+        except net.Cancelled:
+            return None
+        except Exception as exc:                # the network, or what came back
+            print("radio and podcasts:", type(exc).__name__, exc)
+            self.message("Radio and podcasts", net.explain(exc))
+            return None
+        if found is None:
+            return "about:listen"
+        self.tuned.pop(url, None)
+        self.tuned[url] = (time.time(), found)
+        for old in list(self.tuned)[:-12]:
+            del self.tuned[old]
+        return url
+
+    def sound_of(self, number):
+        """The station or episode with this id, from what was shown."""
+        lists = [found["episodes"] if isinstance(found, dict) else found for _, found in reversed(list(self.tuned.values()))]
+        return next((s for sounds in lists + [self.tuner.stations, [self.tuner.last] if self.tuner.last else []] for s in sounds if s.get("id") == number), None)
+
+    def listen_to(self, item, anew=False):
+        """Play a station or an episode."""
+        now = self.music
+        if not item:
+            return
+        if isinstance(now, listen.Own) and now.item["id"] == item["id"] and not now.over and not anew:
+            self.music_menu()
+            return
+        try:
+            self.get_ffmpeg("Needed once, to play music")
+        except net.Cancelled:
+            return
+        except Exception as exc:
+            print("no player:", type(exc).__name__, exc)
+            self.message("Music needs ffmpeg", str(exc) if isinstance(exc, video.CannotInstall) else net.explain(exc))
+            return
+        if self.engine:
+            self.engine.sounds.hush()
+        self.change_music(None)                 # first: it gives the speaker back, and notes how far it was
+        if anew:
+            self.tuner.heard.pop(item["id"], None)
+        self.music = listen.Own(item, self.tuner)
+        self.music.remember()
+        self.toast = (self.fit(item["title"], 15, self.scr.w - 120), time.time() + 2.5)
+
+    def follow(self, found, what="podcasts"):
+        """Keep a podcast or a station, or not any more."""
+        if found:
+            kept = self.tuner.toggle(what, found)
+            self.toast = (("Added to my " if kept else "Removed from my ") + what, time.time() + 2)
+            self.list_sounds()
+
+    def list_sounds(self):
+        """Show the list again that is on the screen; something in it changed."""
+        if self.view.url.partition("?")[0] == "about:listen":
+            place = self.view.scroll
+            self.view.page = None
+            self.view.goal, self.view.page = place, self.own_page(self.view.url)
+            self.open_visit(self.view)
+
+    def music_menu(self):
+        """The buttons of what plays. Stays open, so that they can be used several times."""
+        now, at = self.heard(), 0
+        while now:
+            mine = isinstance(now, listen.Own)
+            options = ["Pause" if now.playing else "Play"] + now.buttons()
+            if mine and now.live:
+                options.append("Remove from my stations" if self.tuner.has("stations", now.item["id"]) else "Add to my stations")
+            if not mine and now.eng is not self.engine:
+                options.append("Open its page")
+            if now is self.music:
+                options.append("Stop")
+            pick = self.menu(self.fit(now.title, 18, min(self.scr.w - 24, 600) - 60), options, "\n".join(t for t in (now.by, now.state()) if t), start=min(at, len(options) - 1),
+                             signs=[self.sign(o) for o in options])
+            if pick is None or now is self.music and isinstance(now, listen.Own) and now.over:
+                return
+            at, name = pick, options[pick]
+            if name == "Pause":
+                now.pause()
+            elif name == "Play":
+                if self.engine and now is self.music:
+                    self.engine.sounds.hush()
+                now.play()
+            elif name == "Stop":
+                if now is self.music:
+                    self.change_music(None)
+                return
+            elif name == "Open its page":
+                self.go(now.eng.url)
+                return
+            elif name.endswith("my stations"):
+                self.follow(now.item, "stations")
+            else:
+                now.press(name)
+
+    def sound_menu(self, url):
+        """What X offers for a station, an episode or a podcast. False if it is none of these."""
+        what = listen.asked(url) if url.startswith("about:listen?") else {}
+        item, feed = self.sound_of(what.get("play")), what.get("feed")
+        if item:
+            live, share = item["kind"] == "station", self.tuner.place(item)[1]
+            options = [("Play" if live or not share else "Play on", lambda: self.listen_to(item))]
+            if share:
+                options.append(("From the beginning", lambda: self.listen_to(item, anew=True)))
+            if live:
+                options.append(("Remove from my stations" if self.tuner.has("stations", item["id"]) else "Add to my stations", lambda: self.follow(item, "stations")))
+                if item["site"]:
+                    options.append(("Open its website", lambda: self.go(item["site"])))
+            else:
+                options.append(("Download it", lambda: self.go(item["url"], hint=net.safe_name(item["title"].replace("/", "-") + (os.path.splitext(urllib.parse.urlsplit(item["url"]).path)[1] or ".mp3")))))
+                if item["feed"] and listen.asked(self.view.url).get("feed") != item["feed"]:
+                    options.append(("More of this podcast", lambda: self.go(listen.link(feed=item["feed"]))))
+            title, note = item["title"], item["by"] if live else item["about"]
+        elif feed:
+            known = [p for p in self.tuner.podcasts if p["feed"] == feed] + [p for _, found in self.tuned.values() if isinstance(found, list) for p in found if p.get("feed") == feed and "url" not in p]
+            if not known:
+                return False
+            options = [("Open", lambda: self.go(url)), ("Remove from my podcasts" if self.tuner.has("podcasts", feed) else "Add to my podcasts", lambda: self.follow(known[0]))]
+            title, note = known[0]["title"], known[0]["by"]
+        else:
+            return False
+        pick = self.menu(self.fit(title, 18, min(self.scr.w - 24, 600) - 60), [o[0] for o in options], note, signs=[self.sign(o[0]) for o in options])
+        if pick is not None:
+            options[pick][1]()
+        return True
 
     def collect_engine(self):
         """Apply what the page's scripts did. True if the screen changed."""
@@ -1721,7 +1936,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     def reopen(self, visit):
         """Show a page again that was left."""
-        if visit.url.startswith("about:"):
+        if visit.url.startswith("about:listen?") and visit.url not in self.tuned:
+            visit.page = None                       # asked for again
+        elif visit.url.startswith("about:"):
             visit.page = self.own_page(visit.url)   # what it lists may have changed
         if visit.page is None:
             scroll = visit.scroll
@@ -2133,12 +2350,14 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         w, h, out = 32, TOP - 6, []
         for n, name in enumerate(("back", "forward", "reload", "home")):
             out.append((4 + n * (w + 1), 3, w, h, name))
-        left, right = 4 + 4 * (w + 1) + 3, self.scr.w - 2 * (w + 1) - 6
+        left, right = 4 + 4 * (w + 1) + 3, self.scr.w - (3 if self.sounding else 2) * (w + 1) - 6
         if self.view.url.startswith("http"):
             out.append((right - w, 3, w, h, "mark"))        # inside the field, at its end
         out.append((left, 3, right - left, h, "address"))
-        out.append((right + 3, 3, w, h, "pages"))
-        out.append((right + 4 + w, 3, w, h, "menu"))
+        if self.sounding:
+            out.append((right + 3, 3, w, h, "music"))
+        out.append((self.scr.w - 2 * (w + 1) - 3, 3, w, h, "pages"))
+        out.append((self.scr.w - w - 4, 3, w, h, "menu"))
         return out
 
     @property
@@ -2163,6 +2382,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         marked = any(b[1] == view.url for b in self.data["bookmarks"])
         return {"back": "Back" if self.can("back") else "Back: nothing before this page", "forward": "Forward" if self.can("forward") else "Forward: nothing after this page",
                 "reload": "Stop: keep the page as it is now" if self.stoppable() else "Load this page again", "home": "Start page", "mark": "Remove bookmark" if marked else "Bookmark this page",
+                "music": ("Playing: %s" if self.sounding and self.sounding[1] else "Paused: %s") % (self.sounding or [""])[0],
                 "address": title or "Search or type an address", "pages": "Open pages: %d" % (len(self.others) + 1), "menu": "Menu"}[tool]
 
     def draw_bar(self, note, over):
@@ -2171,7 +2391,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         turning = bool(note or self.loading()) and not (over == "reload" and self.stoppable())
         still = all(self.glows.get(t[4], 0.0) == (1.0 if t[4] == over and self.can(t[4]) else 0.0) for t in self.tools())
         key = (over, view.url, view.page.title if view.page and not web else "", len(self.others), self.can("back"), self.can("forward"), turning,
-               over == "reload" and self.stoppable(), bool(self.at_bar and not self.pointed), any(b[1] == view.url for b in self.data["bookmarks"])) if still else None
+               over == "reload" and self.stoppable(), self.sounding, bool(self.at_bar and not self.pointed), any(b[1] == view.url for b in self.data["bookmarks"])) if still else None
         s.kept("bar", key, (0, 0, s.w, TOP), lambda: self.paint_bar(turning, over))
         if turning:
             x, y = next(t[:2] for t in self.tools() if t[4] == "reload")
@@ -2230,6 +2450,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 s.text(x + 16 - s.measure(text, 12, True)[0] / 2.0, y + 8, text, 12, color, True)
             elif name == "menu":
                 s.icon(x + w / 2, y + h / 2, "bars", 17, color)
+            elif name == "music":
+                s.icon(x + w / 2, y + h / 2, "music", 16, PANEL_HI if self.sounding[1] else BAR_DIM)
             else:
                 marked = name == "mark" and any(b[1] == view.url for b in self.data["bookmarks"])
                 sign = {"back": "arrow-left", "forward": "arrow-right", "reload": "rotate-right", "home": "house", "mark": "star" if marked else "o:star"}[name]
@@ -2258,6 +2480,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.toast = ("Bookmarked" if any(b[1] == view.url for b in self.data["bookmarks"]) else "Bookmark removed", time.time() + 2)
         elif tool == "pages":
             self.open_pages()
+        elif tool == "music":
+            self.music_menu()
         elif tool == "menu":
             self.main_menu()
 
@@ -2927,8 +3151,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.message("Could not play the video", "A website may not reach into your home network.")
             return
         try:
-            if self.engine:
-                self.engine.sounds.hush()
+            self.hush()
             self.get_ffmpeg("Needed once, to play videos")
             video.Player(self, url, referer, film).run()
         except net.Cancelled:
@@ -3333,10 +3556,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.go(view.url, view.data, view.referer, replace=True)
 
     SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
-             ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
+             ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back 30", "arrow-left"), ("Back", "file-lines"),
              ("Reading", "book-open"), ("Phone", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"),
              ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
-             ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Rename", "pen"), ("Move", "arrow-left"))
+             ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Playing", "music"), ("Paused", "music"), ("Play", "music"), ("Pause", "pause"), ("Stop", "xmark"), ("Add", "o:star"),
+             ("Radio", "tower-broadcast"), ("Next", "arrow-right"), ("Previous", "arrow-left"), ("Forward", "arrow-right"), ("From", "clock-rotate-left"), ("More of", "file-lines"), ("Download it", "download"), ("Rename", "pen"), ("Move", "arrow-left"))
 
     def sign(self, words):
         return next((sign for start, sign in self.SIGNS if words.startswith(start)), "")
@@ -3362,6 +3586,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             game = (getattr(chosen, "url", "") or "").partition("about:homebrew?")[2]
             if game:
                 self.about_game(game)
+                return
+            if self.sound_menu(getattr(chosen, "url", "") or ""):
                 return
             number = (getattr(chosen, "url", "") or "").partition("about:kept?")[2]
             if number.isdigit():
@@ -3420,6 +3646,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             options.append(("Remove bookmark" if marked else "Bookmark this page", self.toggle_bookmark))
             options.append(("Unpin from the start page" if any(p[1] == view.url for p in self.data["pinned"])
                             else "Pin to the start page", self.toggle_pin))
+        if self.sounding:
+            options.insert(0, (self.explain("music"), self.music_menu))
         link = self.chosen_link()
         if link and not link.video:
             options.append(("Open the link in a new page", lambda: self.open_link_beside(link)))
@@ -3438,6 +3666,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     ("History", lambda: self.go("about:history")),
                     ("Downloads" + (": " + self.downloads.summary() if self.downloads.active() else ""),
                      lambda: self.go("about:downloads")),
+                    ("Radio and podcasts", lambda: self.go("about:listen")),
                     ("Free games", lambda: self.go("about:homebrew")),
                     ("Games on this card", self.browse_games),
                     ("Zoom: %d%%" % self.percent(), self.pick_zoom)]
@@ -3480,6 +3709,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                      lambda n: d.update(engine=names[n])),
                     switch("If Google refuses", "elsewhere", "ask", "use %s" % (d["engine"] if d["engine"] != "Google" else names[0])),
                     switch("Downloaded games", "placing", "ask where", "to their folder by themselves"),
+                    switch("Music of a website", "onward", "ends with its page", "goes on afterwards"),
                     ("Website logins", "kept on the card" if d["stay"] else "until you close the browser", None, self.login_settings),
                     ("History", "on" if d["history"] else "off", None, self.history_settings),
                     ("Saved website files", "on" if d["cache"] else "off", None, self.saved_files),
@@ -3497,7 +3727,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         elif changed & {"images", "motion", "fonts", "styled", "dark"}:
             view.goal = view.scroll
             self.open_visit(view)
-        elif view.url in ("about:home", "about:history") and changed & {"engine", "history"}:
+        elif view.url in ("about:home", "about:history", "about:listen") and changed & {"engine", "history"}:
             self.go(view.url, replace=True)
 
     def leave(self):
@@ -3565,6 +3795,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if pick is None:
             return
         self.past.clear()
+        self.tuner.forget()
         self.session.clear()
         for visits, view in self.others + [[self.history, self.view]]:
             for visit in visits + [view]:
@@ -3575,7 +3806,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         net.set_page_cookie(GOOGLE, "SOCS=; Domain=.google.com; Path=/; Max-Age=0")
         self.save_data()
         if pick == 1:
-            self.data["history"] = self.past.on = self.session.on = self.icons.on = self.shots.on = not self.data["history"]
+            self.data["history"] = self.tuner.on = self.past.on = self.session.on = self.icons.on = self.shots.on = not self.data["history"]
             self.save_data()
         self.message("History", "A history is kept from now on." if pick == 1 and self.past.on else "It is deleted.")
 
@@ -4503,7 +4734,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             tool = self.over
             if self.pointed:
                 self.pointed = time.time()
-            elif tool in ("home", "address", "pages", "menu"):
+            elif tool in ("home", "address", "music", "pages", "menu"):
                 self.at_bar = None                  # these lead elsewhere; the others may be wanted again
             self.use(tool)
             return
@@ -4591,6 +4822,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.note_open()
         self.logins.save()
         self.stop_engine()
+        self.change_music(None)
         self.goodbye()
         self.stop_painter()
 
@@ -4708,7 +4940,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.tell_place()
         self.take_shot()
         self.connect_ahead()
-        return self.collect_engine() | self.collect_images() | self.collect_painter() | self.collect_aim() | self.collect_frames() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
+        return self.collect_engine() | self.collect_music() | self.collect_images() | self.collect_painter() | self.collect_aim() | self.collect_frames() | self.collect_update() | self.collect_zoom() | self.collect_downloads()
 
     def goodbye(self):
         """New games only show up once EmulationStation has re-read the folders."""

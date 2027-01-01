@@ -60,7 +60,7 @@ def _place(name):
     """Where a file of the release belongs, or None if it is not wanted here."""
     if name.startswith("ports/webbrowser/"):
         parts = name.split("/")[2:]
-        if parts and all(re.match(r"[\w-][\w. -]*$", p) for p in parts) and parts[0] not in ("data.json", "history.json", "open.json", "downloads.json", "logins.json", "log.txt", "log-before.txt", "log-downloads.txt"):
+        if parts and all(re.match(r"[\w-][\w. -]*$", p) for p in parts) and parts[0] not in ("data.json", "history.json", "open.json", "listen.json", "downloads.json", "logins.json", "log.txt", "log-before.txt", "log-downloads.txt"):
             return os.path.join(APP, *parts)
     elif name in [folder + "/" + launcher for folder in ("ports", "tools") for launcher in (LAUNCHER, WAS)]:
         folder = PORTS if name.startswith("ports/") else os.path.join(os.path.dirname(PORTS), "tools")

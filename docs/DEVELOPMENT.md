@@ -47,6 +47,8 @@ flowchart LR
     B --> U["update.py<br>online updates"]
     B --> V["video.py<br>videos, through ffmpeg"]
     E --> O["sound.py<br>music in a page, through ffmpeg"]
+    B --> M["listen.py<br>music of pages that were left,<br>radio, podcasts"]
+    M --> O
     V --> H["hls.py<br>streams in pieces"]
     B --> T["tube.py<br>YouTube, through yt-dlp"]
     E --> X["live.py<br>embedded pages and workers,<br>each with a jshost"]
@@ -90,6 +92,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_pages.py` | finding words, the reading view, several open pages, opening them again after a restart, embedded pages, kept logins, scripts that never stop, the top of a long page first |
 | `test_kept.py` | pages kept on the card and opened without a network, connections made before a link is pressed |
 | `test_ports.py` | ports recognised in archives and as single files, installed, replaced, listed and deleted |
+| `test_listen.py` | music that goes on after its page was left, radio stations and podcasts, against a stand-in for both directories; only if ffmpeg is there |
 | `test_homebrew.py` | the page "Free games": its list, installing with one press, files that are not what was promised |
 | `test_background.py` | downloads that go on while the browser is closed: handed over, slowed down by a made-up game, taken back |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |

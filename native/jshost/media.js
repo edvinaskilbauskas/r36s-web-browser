@@ -7,6 +7,7 @@ export const EVENTS = 'abort canplay canplaythrough durationchange emptied ended
 
 export function addMedia(G, { only, define, method, send, later, fire, absolute, clock, bytesOf, used, changed }) {
   const states = new WeakMap(), playing = new Map();
+  let last = null;              // what played last, for the buttons of the browser's own bar
   let count = 0;
   const audio = only('audio');
   const state = e => { let s = states.get(e); if (!s) states.set(e, s = { n: ++count, load: 0, src: null, paused: true, run: false, at: 0, since: 0, duration: NaN, ready: 0, net: 0, ended: false, volume: 1, muted: null, rate: 1, seeking: false, error: null, waits: [] }); return s; };
@@ -90,7 +91,7 @@ export function addMedia(G, { only, define, method, send, later, fire, absolute,
     const done = new Promise((yes, no) => s.waits.push([yes, no]));
     if (s.paused) {
       if (s.ended) { s.ended = false; s.at = 0; }
-      s.paused = false; held.add(this); changed(this);
+      s.paused = false; held.add(this); changed(this); last = this;
       order(s, 'play');
       later(() => tell(this, 'play'), 0);
     }
@@ -106,8 +107,35 @@ export function addMedia(G, { only, define, method, send, later, fire, absolute,
   });
   method(audio, 'fastSeek', function (t) { this.currentTime = t; });
 
+  // navigator.mediaSession: what the page says is playing, and its own buttons for the next and the previous one.
+  const acts = new Map(), plain = v => String(v ?? '').slice(0, 300);
+  let about = null, told = '', soon = false;
+  const report = () => {
+    if (soon) return;
+    soon = true;
+    later(() => {
+      soon = false;
+      const m = { t: 'media', title: plain(about && about.title), by: plain(about && about.artist), next: acts.has('nexttrack'), previous: acts.has('previoustrack') }, all = JSON.stringify(m);
+      if (all !== told) { told = all; send(m); }
+    }, 0);
+  };
+  const session = {
+    playbackState: 'none', get metadata() { return about; }, set metadata(v) { about = v; report(); },
+    setActionHandler(what, f) { if (typeof f === 'function') acts.set(String(what), f); else acts.delete(String(what)); report(); }, setPositionState() {}, setMicrophoneActive() {}, setCameraActive() {},
+  };
+  const act = (what, more) => { const f = acts.get(what); if (!f) return false; try { f({ action: what, ...more }); } catch {} return true; };
+
   return {
-    look,
+    look, session,
+    /** The reader pressed a button of the browser's own. */
+    control(what) {
+      if (what === 'pause') { act('pause'); for (const e of [...held]) e.pause(); }
+      else if (what === 'next' || what === 'previous') act(what + 'track');
+      else if (what === 'play' && !held.size) {
+        const start = () => { if (!held.size && last) last.play().catch(() => {}); };
+        if (act('play')) later(start, 300); else start();
+      }
+    },
     press(e) { if (e.paused) e.play().catch(() => {}); else e.pause(); },
     /** What stands on the button for <audio controls>. */
     label(e) {
