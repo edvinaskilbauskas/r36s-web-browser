@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 
+import memory
 import sdl
 import video
 
@@ -43,7 +44,7 @@ class Flow:
         self.pieces, self.alive, self.said = queue.Queue(AHEAD), True, ""
         self.known = self.length = None         # known: ffmpeg has seen what it is
         self.over = False                       # all there is has been taken
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/")
+        self.proc = memory.first(subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/"), 600)
         for job in (self.read, self.listen):
             threading.Thread(target=job, daemon=True).start()
 

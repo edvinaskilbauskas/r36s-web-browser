@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 
 import cache
+import memory
 import net
 import sockets
 import sound
@@ -136,6 +137,7 @@ class Engine:
         self.proc = subprocess.Popen(
             command() + [environment()], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=None, close_fds=True, cwd="/")
+        memory.first(self.proc, 900 if frame else 700)
         # The picture stays smooth. Not with preexec_fn: that copies this whole process first,
         # which is slow on the console, and refused when memory is short.
         try:
@@ -269,7 +271,7 @@ class Engine:
         if not wanted:                          # crashed, out of memory, or locked out
             print("js: engine stopped by itself, exit status", code)
         self.alive = False
-        self.events.put(("dead", {}))
+        self.events.put(("dead", {"killed": not wanted and code == -9}))
 
     def receive(self, kind, m):
         if kind in ("fetch", "script"):

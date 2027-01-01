@@ -168,6 +168,16 @@ def leaving(app, base):
     app.go(base + "/player")
     check("the same address opens the page that plays", app.engine is eng and until(app, lambda: "songs: 4" in words(app)), words(app))
     app.go(base + "/other")
+    low, front = browser.memory.available, app.engine
+    browser.memory.available = lambda: 30 << 20
+    app.tight, app.looked, app.lightened = 1, 0.0, time.monotonic()
+    app.mind_memory()
+    check("with too little memory the page that is not shown goes first", app.music is None and not eng.alive and app.engine is front and front.alive)
+    browser.memory.available = low
+    app.go(base + "/player")
+    press(app, "go")
+    until(app, lambda: app.engine.sounds.music(sure=True))
+    eng = app.engine
     app.go(base + "/rival")
     press(app, "short")
     spend(app, 1)

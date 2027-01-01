@@ -20,9 +20,16 @@ fi
   export BROWSER_LAUNCHER="$0"
   START="$APP_DIR/start.py"
   [ -f "$START" ] || START="$APP_DIR/browser.py"
-  [ -f "$APP_DIR/log.txt" ] && mv -f "$APP_DIR/log.txt" "$APP_DIR/log-before.txt"     # in case that one ended badly
-  python3 -u -B "$START" > "$APP_DIR/log.txt" 2>&1
+  LOG="$APP_DIR/log.txt"
+  [ -f "$LOG" ] && mv -f "$LOG" "$APP_DIR/log-before.txt" 2> /dev/null     # in case that one ended badly
+  # A card that is full or cannot be written to must not keep the browser from starting.
+  { echo "started" > "$LOG"; } 2> /dev/null || LOG=/tmp/eddiekbrowser-log.txt
+  { echo "started" > "$LOG"; } 2> /dev/null || LOG=/dev/null
+  export BROWSER_LOG="$LOG"
+  python3 -u -B "$START" > "$LOG" 2>&1
   RET=$?
+  # 137: ended by the system, for example because there was no memory left. 139: a mistake in a library.
+  { echo "ended with status $RET" >> "$LOG"; } 2> /dev/null
   printf "\033c" 2>/dev/null > /dev/tty1
   exit $RET
 }

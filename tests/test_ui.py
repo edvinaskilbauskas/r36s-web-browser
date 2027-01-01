@@ -255,6 +255,8 @@ def pointer(app, base, play, check, stick, styled):
                         ('{"zoom": 500, "zoom_since": 5}', 36), ("[]", 11), ("", 11)):
         with open(browser.DATA_FILE, "w") as fh:
             fh.write(saved)
+        if os.path.exists(browser.DATA_FILE + ".bak"):      # else it goes back to that, see test_report.py
+            os.remove(browser.DATA_FILE + ".bak")
         check("zoom from %s" % (saved or "nothing"), app.load_data()["zoom"] == want, app.load_data()["zoom"])
     app.data = held
     app.save_data()

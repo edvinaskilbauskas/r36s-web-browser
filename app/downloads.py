@@ -31,10 +31,12 @@ class Download:
         self.unsorted = archive.is_one(res.name) or games.ext(res.name) in games.DISCS    # look at it before it gets a place
         self.mark = {"keep": False}     # what is safe on the card, see net.download
         self.retries = 4
+        self.due, self.tried = 0, 0     # when it is tried again by itself, and how often it was since something came
         self.pace = None                # called with (bytes, stopped) after each piece, to slow it down
         self.again()
 
     def again(self):
+        self.due = 0
         self.state = "waiting"      # then running, and at last done, failed or cancelled
         self.got, self.total, self.began, self.error = self.mark.get("got") or 0, self.mark.get("total") or self.res.size, time.time(), ""
         self.first = self.got           # before this time
@@ -178,7 +180,8 @@ def sound(note):
 
 
 class Downloads:
-    def __init__(self, path=None, alone=False):
+    def __init__(self, path=None, alone=False, again=()):
+        self.pauses = again         # seconds until one that the network interrupted is tried again: the first time, the second...
         self.file = path            # where unfinished ones are written down
         self.alone = alone          # without a browser: also write down how each one ended, for the next browser
         self.notes = []             # what else is written down, see restore_notes
@@ -300,6 +303,13 @@ class Downloads:
             job.state = "cancelled"
             job.over.set()
 
+    def plan(self, job):
+        """It ended. If that was the network, try it again after a while: a console that slept needs a moment until its wifi is back."""
+        if job.state == "failed" and job.passing:
+            job.tried = 0 if job.got > job.first else job.tried
+            if job.tried < len(self.pauses):
+                job.due, job.tried = time.monotonic() + self.pauses[job.tried], job.tried + 1
+
     def retry(self, job):
         if not job.active:
             job.again()
@@ -315,7 +325,12 @@ class Downloads:
 
     def collect(self):
         """Those that ended since the last call."""
+        now = time.monotonic()
+        for job in [d for d in self.all if d.state == "failed" and d.due and now >= d.due]:
+            self.retry(job)
         out = [d for d in self.all if not d.active and d.number not in self.told]
+        for job in out:
+            self.plan(job)
         self.told.update(d.number for d in out)
         if out:
             self.start()

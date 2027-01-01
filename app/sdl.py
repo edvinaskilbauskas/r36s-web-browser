@@ -10,6 +10,8 @@ import os
 import time
 from collections import OrderedDict
 
+import memory
+
 P, I, U32, U8 = C.c_void_p, C.c_int, C.c_uint32, C.c_uint8
 
 
@@ -64,6 +66,9 @@ def _sig(lib, name, res, *args):
 
 Init = _sig(sdl, "SDL_Init", I, U32)
 Quit = _sig(sdl, "SDL_Quit", None)
+GetVersion = _sig(sdl, "SDL_GetVersion", None, P)
+VideoDriver = _sig(sdl, "SDL_GetCurrentVideoDriver", C.c_char_p)
+AudioDriver = _sig(sdl, "SDL_GetCurrentAudioDriver", C.c_char_p)
 GetError = _sig(sdl, "SDL_GetError", C.c_char_p)
 SetHint = _sig(sdl, "SDL_SetHint", I, C.c_char_p, C.c_char_p)
 GetTicks = _sig(sdl, "SDL_GetTicks", U32)
@@ -139,6 +144,15 @@ CJK = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
 
 
+def about():
+    """Version and drivers, for a problem report."""
+    version = (U8 * 3)()
+    GetVersion(version)
+    mode = Mode()
+    shown = "%d x %d at %d Hz" % (mode.w, mode.h, mode.refresh) if DisplayMode(0, C.byref(mode)) == 0 else "no screen"
+    return "%d.%d.%d, picture %s, %s, sound %s" % (tuple(version) + ((VideoDriver() or b"none").decode(), shown, (AudioDriver() or b"not used yet").decode()))
+
+
 def quieter(data, volume):
     """16 bit sound at a volume from 0 to 1."""
     out = C.create_string_buffer(len(data))
@@ -159,6 +173,17 @@ def _load_image(raw, max_w, max_h, cover=None):
     """bytes -> (surface, natural w, natural h) or None. The caller frees the surface."""
     if not img:
         return None
+    need = memory.picture_needs(raw)
+    if not memory.fits(need):           # a photo of 100 megapixels is a small file, and would end the browser
+        print("picture left out: it needs %d MB of memory" % (need >> 20))
+        return None
+    if need <= memory.LARGE:
+        return _unpack_image(raw, max_w, max_h, cover)
+    with memory.one_large:
+        return _unpack_image(raw, max_w, max_h, cover)
+
+
+def _unpack_image(raw, max_w, max_h, cover):
     surf = LoadImage(RWFromMem(raw, len(raw)), 1)
     if not surf:
         return None

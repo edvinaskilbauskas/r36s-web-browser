@@ -14,6 +14,7 @@ import time
 import urllib.parse
 
 import hls
+import memory
 import net
 import sdl
 
@@ -146,6 +147,7 @@ class Decoder:
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.PIPE, pass_fds=[w for _, w in pipes] + [r for r, _ in feeds], cwd="/")
+            memory.first(self.proc, 600)
         except OSError:
             for end in [r for r, _ in pipes] + [w for _, w in feeds]:
                 os.close(end)
@@ -227,6 +229,7 @@ class Player:
         what = ["-protocol_whitelist", "pipe", "-i", "pipe:0"] if self.stream else source(self.url, self.referer) + ["-i", self.url]
         proc = subprocess.Popen([ffmpeg(), "-hide_banner"] + what,
                                 stdin=subprocess.PIPE if self.stream else subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd="/")
+        memory.first(proc, 600)
         out = []
         reader = threading.Thread(target=lambda: out.append(proc.stderr.read()), daemon=True)
         reader.start()

@@ -243,9 +243,8 @@ class Shelf:
             return
         self.changed = False
         try:
-            with open(self.path + ".tmp", "w", encoding="utf-8") as fh:
-                json.dump({"stations": self.stations, "podcasts": self.podcasts, "heard": self.heard, "last": self.last}, fh)
-            os.replace(self.path + ".tmp", self.path)
+            what = {"stations": self.stations, "podcasts": self.podcasts, "heard": self.heard, "last": self.last}
+            update._write(self.path, json.dumps(what).encode("utf-8", "replace"))       # whole, even if the power goes now
         except OSError as exc:
             print("cannot save stations and podcasts:", exc)
 

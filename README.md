@@ -91,6 +91,8 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
 
 - **No accounts and no telemetry.** Known ad and tracking scripts are skipped
 - **Sandboxed:** page scripts and layout run in separate processes that can open no files and no connections
+- **Problem reports stay with you:** **Start > Report a problem** writes a text file without addresses, names or logins. You read it and decide
+  whether to pass it on
 - **Certificates are always checked,** and cookies are forgotten on exit unless you choose to stay signed in. Only your answer to
   Google's cookie question is kept
 - **Updates itself** over Wi-Fi, and goes back to the previous version if a new one does not start
@@ -171,7 +173,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Y | type an address or search words |
 | X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, free games, games on this card, zoom, settings, updates, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, free games, games on this card, zoom, settings, updates, report a problem, ... |
 | Start + Select | exit |
 
 ## Works on
@@ -209,7 +211,7 @@ The settings can allow them, but ads themselves are never shown, so a site that 
 them [may still complain](docs/TROUBLESHOOTING.md).
 
 If a site is slow or looks wrong, switch **Page style** to simple text or turn **JavaScript**
-off under **Start > Settings**. More in [troubleshooting](docs/TROUBLESHOOTING.md).
+off under **Start > Settings**. If something goes wrong, **Start > Report a problem** writes down what is needed to fix it. More in [troubleshooting](docs/TROUBLESHOOTING.md).
 
 > [!NOTE]
 > Only download games you own or that are free to share. Ports are programs,

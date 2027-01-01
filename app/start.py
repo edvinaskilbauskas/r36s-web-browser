@@ -98,6 +98,11 @@ def main():
     kept = bool(parts)          # the finder hands them out, and forgets them
     if kept:
         sys.meta_path.insert(0, Finder(parts))
+    try:
+        import report
+        report.keep_log()
+    except Exception:           # without it, a full card may stop the browser. But it starts
+        traceback.print_exc()
     import browser
     if not kept:
         keep_later()

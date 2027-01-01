@@ -23,6 +23,7 @@ import time
 import urllib.parse
 import zipfile
 
+import memory
 import net
 
 API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
@@ -170,6 +171,7 @@ class Helper:
         """What yt-dlp says about an address or a search. films: how many of a list."""
         proc = subprocess.Popen([sys.executable, "-I", "-c", ASK, self.path, what, str(films)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/")
+        memory.first(proc, 800)
         out = []
         reader = threading.Thread(target=lambda: out.extend(proc.communicate()), daemon=True)
         reader.start()
