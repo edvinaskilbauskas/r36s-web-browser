@@ -53,6 +53,8 @@ flowchart LR
     E --> W["sockets.py<br>WebSocket, EventSource"]
     B --> Y["phone.py<br>the page for the phone"]
     Y --> Z["saves.py<br>finds saved games, puts them back"]
+    B --> M["report.py<br>the log, problem reports"]
+    B --> F["memory.py<br>what to do when it runs short"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
     E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.bin"]
     S <-->|pipe| R["pagehost (sandboxed)<br>litehtml + FreeType"]
@@ -94,6 +96,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_background.py` | downloads that go on while the browser is closed: handed over, slowed down by a made-up game, taken back |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
 | `test_phone.py` | the page for the phone: files in pieces over a bad connection, which saves are found and where they go back to, and what it must refuse |
+| `test_report.py` | problem reports and what may not be in them, a full card, little memory, damaged settings, wifi that comes back |
 | `test_follow.py` | the list of links and fields after a script's change: reading on from the middle must give what reading everything gives |
 | `test_changes.py` | pages that scripts change: random changes must give the same places and pixels as a new page |
 | `test_install.sh` | the installers, against a made-up card |

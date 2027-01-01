@@ -38,6 +38,10 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
 - Downloads that go on after the browser closed run in a program of their own (`background.py`), only until they are done. It gets the
   cookies of the open websites, since some downloads need them. They stay in memory, also when the browser opens again, and are then
   used for these downloads only. Only programs of the same user can talk to it.
+- Problem reports (`ports/webbrowser/reports`, the newest 10) are only written when you choose **Start > Report a problem**, and never sent. They hold
+  the console's model and system, free memory and space, the settings, and the logs. Addresses, names of websites, files and networks, and what websites
+  write into the log are taken out first. That is done by rules, which can miss something, so read a report before you pass it on. The logs themselves
+  (`log.txt`, `log-before.txt`, `log-downloads.txt`) stay on the card and do contain addresses.
 - Embedded pages that show in place are fetched when the page opens, up to three. They get no cookies of other sites, their
   scripts never run, and those that forbid it or ask for a password are not shown in place.
 - The exception are "are you human" checks of Cloudflare, hCaptcha and Google: their scripts run, each in a sandboxed process of its own, apart
@@ -48,7 +52,7 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   - send files. They go into `downloads`, and from there games go where downloaded games go. Nothing that is there is replaced without a
     question on the console, and ports are only installed after one. Scripts and programs are never started
   - put saved games back. Only files that are saved games are written, and only into folders of games
-  - copy saved games, and the 30 newest pictures next to games, and the saves that were replaced earlier. No other files of the card can be read
+  - copy saved games, and the 30 newest pictures next to games, the saves that were replaced earlier, and problem reports. No other files of the card can be read
   - send one text of up to 4000 letters, which is then treated as if you had typed it
 
   The connection is not encrypted, so others in the same network could read along, and with that learn the address. Use it in a network that you trust.

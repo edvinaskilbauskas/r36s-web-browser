@@ -2,9 +2,9 @@
 
 Bug reports, fixes and test results from other consoles are welcome.
 
-- **Something broke?** Open an issue with the console model, the system (ArkOS, dArkOS,
-  ...), the address of the page, and `ports/webbrowser/log.txt` from the card. The log
-  can contain addresses you visited, so look through it first.
+- **Something broke?** Choose **Start > Report a problem** in the browser, copy the report to
+  your phone, and attach it to an issue. It has the console, the system and the log, without
+  addresses. Add the address of the page if it is about a website.
 - **A site looks wrong?** Check [what does not work](README.md#what-works-and-what-does-not) first.
   Reduced examples get fixed fastest.
 - **Code:** see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). `make test` has to pass, and

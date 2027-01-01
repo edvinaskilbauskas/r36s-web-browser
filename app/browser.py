@@ -47,10 +47,12 @@ import icons
 import kept
 import live
 import logins
+import memory
 import net
 import phone
 import ports
 import reader
+import report
 import saves
 import sdl
 import splash
@@ -67,11 +69,12 @@ def spare_memory():
         libc = ctypes.CDLL(None)
         for what, value in ((-8, 2), (-3, 256 * 1024), (-1, 1024 * 1024)):  # arenas, when to use mmap, when to trim
             libc.mallopt(what, value)
+        return libc
     except (OSError, AttributeError):                   # another C library
-        pass
+        return None
 
 
-spare_memory()
+LIBC = spare_memory()
 APP_DIR = os.path.dirname(os.path.realpath(__file__))
 DATA_FILE = os.environ.get("BROWSER_DATA") or os.path.join(APP_DIR, "data.json")
 ENGINES = [("DuckDuckGo", "https://html.duckduckgo.com/html/?q="), ("Bing", "https://www.bing.com/search?q="),
@@ -118,6 +121,7 @@ ZOOMS = (9, 11, 13, 14, 16, 18, 21, 23, 27, 32, 36)     # text size in pixels; 1
 OWN_ZOOM, TEXT_ZOOM = 13, 16        # smallest on our own pages, and as simple text
 SNAP = 14                       # the pointer reaches links this many pixels away
 MAX_PINNED = 3                  # large on the start page
+AGAIN = (10, 20, 40, 60, 120, 300, 300, 300)        # seconds until an interrupted download is tried again
 MAX_OPEN = 6                    # pages open next to each other
 PATIENCE = 4.0                  # seconds before a page shows as plain text while its styling is worked out
 
@@ -217,12 +221,16 @@ class Browser:
         self.found = queue.Queue()  # a newer version, from look_for_update
         self.restart = False
         self.told_to_end = False    # by the system: no time for questions
+        self.running = report.Mark(os.path.dirname(os.path.abspath(DATA_FILE)))
+        self.looked = 0.0           # when it last looked how much memory is left
+        self.tight = 0              # how often in a row that was nearly nothing
+        self.lightened = -60.0      # when pages that are not shown were let go
         self.stumbled = 0           # when something last went wrong that nobody expected
         try:
             signal.signal(signal.SIGTERM, self.end_now)     # SDL would make it look like the buttons for closing
         except ValueError:          # not the main thread
             pass
-        self.downloads = downloads.Downloads(os.path.join(os.path.dirname(DATA_FILE), "downloads.json"))
+        self.downloads = downloads.Downloads(os.path.join(os.path.dirname(DATA_FILE), "downloads.json"), again=AGAIN)
         self.borrowed = http.cookiejar.CookieJar()      # cookies that only downloads from the background go on with
         self.aside = False          # downloads go on without the browser, once it is closed
         self.unpackings = []        # packed files on their way into their folders
@@ -235,11 +243,31 @@ class Browser:
             threading.Thread(target=self.image_worker, daemon=True).start()
 
     # ------------------------------------------------------------ settings
+    def read_data(self):
+        """What was saved. If the file is damaged, as it was at the last good start."""
+        for path in (DATA_FILE, DATA_FILE + ".bak"):
+            try:
+                with open(path, "rb") as fh:
+                    raw = fh.read()
+                saved = json.loads(raw.decode("utf-8"))
+                if not isinstance(saved, dict):
+                    raise ValueError("no settings")
+            except (OSError, ValueError) as exc:
+                if os.path.exists(path):
+                    print("cannot read the settings:", os.path.basename(path), type(exc).__name__)
+                continue
+            try:
+                if path == DATA_FILE and not (os.path.exists(path + ".bak") and update._read(path + ".bak") == raw):
+                    update._write(path + ".bak", raw)
+            except OSError:
+                pass
+            return saved
+        return {}
+
     def load_data(self):
         data = json.loads(json.dumps(DEFAULTS))
         try:
-            with open(DATA_FILE, encoding="utf-8") as fh:
-                saved = json.load(fh)
+            saved = self.read_data()
             data.update({k: v for k, v in saved.items()
                          if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
             data["zoom"] = min(ZOOMS[-1], max(ZOOMS[0], data["zoom"]))
@@ -253,9 +281,8 @@ class Browser:
 
     def save_data(self):
         try:
-            with open(DATA_FILE + ".tmp", "w", encoding="utf-8") as fh:
-                json.dump(self.data, fh, indent=1)
-            os.replace(DATA_FILE + ".tmp", DATA_FILE)
+            # Waits until it is on the card: after a power cut the file could be there, but empty.
+            update._write(DATA_FILE, json.dumps(self.data, indent=1).encode("utf-8", "replace"))
         except OSError as exc:
             print("cannot save settings:", exc)
 
@@ -312,6 +339,7 @@ class Browser:
         self.told_to_end = True
 
     def events(self, wait=30):
+        report.alive()
         out = self.inp.get(wait)
         if "quit" in out or self.told_to_end:
             raise Quit()
@@ -809,6 +837,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     TINTS = ("#3b6fe0", "#c2456b", "#2f8f5b", "#8a55d7", "#c06a1f", "#23889c", "#a8433a", "#5b6fa8")
 
     def own_page(self, url):
+        if url.startswith("about:report?"):
+            return Page(url, self.report_html(url.partition("?")[2]))
         make = {"about:downloads": self.downloads_html, "about:history": self.history_html, "about:kept": self.kept_html, "about:homebrew": self.homebrew_html}.get(url, self.home_html)
         return Page(url, make())
 
@@ -1070,7 +1100,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         for job in reversed(self.downloads.all):
             if job.state == "done":             # in the list below
                 continue
-            bar, words = "", {"failed": ("Interrupted, %s so far. " % net.human(job.got) if job.kept else "Failed. ") + job.error, "cancelled": "Cancelled"}.get(job.state) or job.words()
+            bar, words = "", {"failed": ("Interrupted, %s so far. " % net.human(job.got) if job.kept else "Failed. ") + job.error + (" It tries again by itself." if job.due else ""), "cancelled": "Cancelled"}.get(job.state) or job.words()
             if job.active:
                 bar = '<div class="bar"><div style="width:%d%%"></div></div>' % ((job.share() or 0) * 100)
             rows.append('<li><a class="card%s" href="about:download?%d"><div class="words"><b>%s</b><br><small>%s</small>%s</div></a></li>' % (
@@ -1108,6 +1138,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 return
         if url == "about:update":
             self.update()
+            return
+        if url.startswith("about:report-gone?"):
+            self.drop_report(url.partition("?")[2])
             return
         if url == "about:phone":
             self.from_phone()
@@ -1568,6 +1601,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.times.setdefault("scripts", time.time())
             elif kind == "dead":
                 self.engine = None
+                if m.get("killed"):
+                    self.toast = ("The scripts of this page were stopped: too little memory", time.time() + 5)
         if newest and eng is self.engine or newest and self.engine is None:
             self.replace_page(newest)
         if eng and eng is self.engine and eng.family.collect():        # a frame looks different
@@ -1768,10 +1803,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.others.append(left)
                 self.spare()
 
-    def spare(self):
-        """Pages in the background load again when they are needed; only the last one is kept ready."""
-        for n, (visits, view) in enumerate(self.others):
-            for visit in visits + ([view] if n < len(self.others) - 1 else []):
+    def spare(self, all_=False):
+        """Pages in the background load again when they are needed; only the last one is kept ready. all_: not even that, nor those to go back to."""
+        for n, (visits, view) in enumerate(self.others + [[self.history + self.ahead, None]] * all_):
+            for visit in visits + ([view] if view and (all_ or n < len(self.others) - 1) else []):
                 if visit.data is None and not getattr(visit, "raw", None) and not getattr(visit, "reading", False):
                     visit.title = visit.page.title if visit.page else getattr(visit, "title", "")
                     visit.page = visit.source = None
@@ -3117,13 +3152,22 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if not address:
             self.message(self.PHONE, "The console is not connected. Turn on wifi first: Options > Wifi in the games menu.")
             return
-        box = phone.Mailbox(address, self.inbox(), self.roots, self.downloads.writing,
-                            lambda: sum(job.missing() for job in self.downloads.active()))
-        code = phone.code(box.url)
+        def opened(at):
+            return phone.Mailbox(at, self.inbox(), self.roots, self.downloads.writing, lambda: sum(job.missing() for job in self.downloads.active()), self.reports())
+        box = opened(address)
+        code, looked, gone = phone.code(box.url), time.monotonic(), 0
         self.opens()
         try:
             while box.text is None or box.coming():
-                self.draw_phone(box, code)
+                self.draw_phone(box, code, gone > 1)
+                if time.monotonic() - looked > 2:       # the wifi came back with another address, maybe after a sleep
+                    looked, now = time.monotonic(), phone.own_address()
+                    gone = 0 if now == address else gone + 1
+                    if gone > 1 and now and not box.coming():
+                        old, box, address, gone = box, opened(now), now, 0
+                        old.close()
+                        box.go_on(old)
+                        code = phone.code(box.url)
                 if "b" in self.events(60 if box.coming() else 100):
                     if not box.coming() or self.menu("Still sending", ["Go on", "Stop it"], "What has not arrived yet is not kept.") == 1:
                         break
@@ -3139,8 +3183,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
 
     PHONE = "Phone: files and saves"
 
-    def draw_phone(self, box, code):
-        s, rows = self.scr, list(box.rows)
+    def draw_phone(self, box, code, lost=False):
+        s, rows = self.scr, list(box.rows) if box.seen or not box.moved else []
         x, y, w, h = self.panel(self.PHONE, 400, "B " + ("done" if rows else "cancel" if not box.seen else "close"))
         if not rows:
             each = (h - 4) // (len(code) + 8)
@@ -3150,7 +3194,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 for c, dark in enumerate(line):
                     if dark:
                         s.fill(x + (c + 4) * each, y + (r + 4) * each, each, each, (0, 0, 0))
-            words = ("Your phone is connected. Choose there what to do.\n\nKeep this open until you are done." if box.seen else
+            words = ("The wifi is gone. Waiting for it to come back..." if lost else
+                     "The wifi has changed, and so has the code. Please scan it again." if box.moved and not box.seen else
+                     "Your phone is connected. Choose there what to do.\n\nKeep this open until you are done." if box.seen else
                      "Scan this with the camera of your phone. It has to be in the same wifi.\n\nThere you can send games and other files, "
                      "copy saved games and screenshots to the phone, or paste an address.")
             for n, line in enumerate(self.wrap(words, 16, w - side - 20)):
@@ -3335,7 +3381,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     SIGNS = (("Type", "pen"), ("Start", "house"), ("Reload", "rotate-right"), ("Remove", "star"), ("Bookmark", "o:star"), ("Unpin", "thumbtack-slash"),
              ("Pin", "thumbtack"), ("Open the", "arrow-up-right-from-square"), ("Open pages", "o:clone"), ("Keep", "download"), ("Kept", "file-lines"), ("Delete", "xmark"), ("Find", "magnifying-glass"), ("Back", "file-lines"),
              ("Reading", "book-open"), ("Phone", "mobile-screen"), ("History", "clock-rotate-left"), ("Downloads", "download"), ("Games", "gamepad"), ("Free", "gamepad"),
-             ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Update", "circle-arrow-up"),
+             ("Zoom", "magnifying-glass-plus"), ("Scripts", "code"), ("Settings", "gear"), ("Buttons", "circle-question"), ("Report", "pen"), ("Update", "circle-arrow-up"),
              ("Exit", "right-from-bracket"), ("Open", "arrow-right"), ("Rename", "pen"), ("Move", "arrow-left"))
 
     def sign(self, words):
@@ -3447,6 +3493,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         options += [
                     ("Settings", self.settings),
                     ("Buttons", self.help),
+                    ("Report a problem", self.report_problem),
                     ("Update to %s" % self.data["latest"] if update.newer(self.data["latest"]) else "Updates",
                      self.update),
                     ("Exit browser", self.leave)]
@@ -3571,6 +3618,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 visit.private = True
         self.icons.clear()
         self.shots.clear()
+        try:
+            os.remove(DATA_FILE + ".bak")
+        except OSError:
+            pass
         self.data["google"] = ""
         net.set_page_cookie(GOOGLE, "SOCS=; Domain=.google.com; Path=/; Max-Age=0")
         self.save_data()
@@ -3605,6 +3656,92 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                      "\x01L1 \x01R1 page up / down     \x01L2 \x01R2 zoom out / in\n"
                      "Right stick click: top or end of the page\n\x01X menu of a link     \x01Y address or search\n"
                      "\x01Select skip past the site's menus     \x01Start menu\n\x01Start + \x01Select exit")
+
+    # ------------------------------------------------------------ problem reports
+    ABOUT = ("something else", "a website looks or works wrong", "the browser closed by itself", "it is slow or stands still", "sound or video",
+             "a download", "files and saves with the phone", "an \"are you human\" check", "buttons or the pointer")
+
+    def reports(self):
+        return os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "reports")
+
+    def report_problem(self):
+        """Ask what it is about, and write it down. Nothing is sent."""
+        view = self.view
+        here = net.clean_url(view.url).split("#")[0].split("?")[0] if view.url.startswith("http") else ""
+        here = re.sub(r"//[^/]*@", "//", here)
+        say = {"about": 2 if self.running.fell else 1 if here else 0, "words": "", "address": False, "make": False}
+
+        def write():
+            said = self.keyboard("What went wrong?", say["words"])
+            say["words"] = say["words"] if said is None else " ".join(said.split())[:1000]
+
+        def make():
+            say["make"] = True
+            raise StopIteration
+
+        def rows():
+            return [("About", self.ABOUT, say["about"], lambda n: say.update(about=n)),
+                    ("In your words", self.fit(say["words"] or "nothing yet", 16, 360), None, write)] + [
+                        ("Name this page", ("no", history.host(here)[:40]), int(say["address"]), lambda n: say.update(address=bool(n)))] * bool(here) + [
+                            ("Write the report", "nothing is sent", None, make)]
+        try:
+            self.switches("Report a problem", rows)
+        except StopIteration:
+            pass
+        if not say["make"]:
+            return
+        names = {os.path.basename(p) for p in self.data["downloads"]} | {job.name for job in self.downloads.all + self.unpackings}
+        names |= {os.path.splitext(name)[0] for name in names} | {history.host(v["url"]) for v in self.past.visits}
+        state = self.report_state()
+        try:
+            name = self.busy("Writing the report", lambda cancelled: report.save(self.reports(), report.make(
+                self.ABOUT[say["about"]], say["words"], here if say["address"] else "", self.roots, state, os.path.dirname(os.path.abspath(DATA_FILE)), names)),
+                lambda: (None, "Looking at the console..."))
+        except net.Cancelled:
+            return
+        except OSError as exc:
+            self.message("Report a problem", "The card does not take it. " + net.explain(exc))
+            return
+        self.go("about:report?" + name)
+
+    def report_state(self):
+        """How the browser is, without where it is."""
+        d, eng, p = self.data, self.engine, self.painter
+        loads = ["%s%s of %s%s" % (job.state, " " + net.human(job.got), net.human(job.total) if job.total else "?", ", " + job.error if job.error else "") for job in self.downloads.all[-6:]]
+        lay = self.layout
+        return [("Settings", ", ".join("%s %s" % (k, d[k] if type(d[k]) is not bool else "on" if d[k] else "off") for k in (
+                    "zoom", "pointer", "images", "motion", "lively", "fonts", "javascript", "styled", "dark", "ads", "cache", "history", "stay", "placing", "engine"))),
+                ("Pages open", str(len(self.others) + 1)),
+                ("This page", "%s, %s, %d KB, scripts %s, %d frames with scripts" % (
+                    "a website" if self.view.url.startswith("http") else "one of our own", "simple text" if self.plain else "full style, %d high, laid out in %.1f s" % (lay.height, p.took if p else 0),
+                    len(self.view.page.html or "") >> 10, "off" if not eng else "still loading" if eng.loading else "ready", len(eng.family.frames) if eng and eng.family else 0)),
+                ("Downloads", "; ".join(report.clean(one, names={job.name for job in self.downloads.all}) for one in loads) or "none"),
+                ("Unpacking", str(len([job for job in self.unpackings if job.active])))]
+
+    def report_html(self, name):
+        text = report.read(self.reports(), name)
+        others = [n for n in report.shelf(self.reports()) if n != name]
+        out = ["<title>Problem report</title>", self.OWN_CSS, "<style>pre{margin:16px 0 0;padding:12px;background:#151b28;border-radius:12px;font-size:12px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}"
+               "p{margin:0 0 10px;font-size:15px;line-height:1.4}.two .new{margin:0}</style><h1>Problem report</h1>"]
+        if text is None:
+            out.append("<p>It is not on the card any more.</p>")
+        else:
+            out.append('<p>It is on the card now, and <b>nothing was sent</b>. Read it below. If you want it to be fixed, copy it to your phone: '
+                       'the page that opens there says where it goes.</p><p><small>ports/webbrowser/reports/%s</small></p>'
+                       '<div class="two"><a class="card new" href="about:phone"><div class="words"><b>Copy to the phone</b></div></a>'
+                       '<a class="card" href="about:report-gone?%s"><div class="words"><b>Delete it</b></div></a></div><pre>%s</pre>' % (name, name, html.escape(text)))
+        if others:
+            out.append("<h4>Earlier ones</h4>" + "".join('<div style="margin:0 0 7px"><a class="card" href="about:report?%s"><div class="words"><b>%s</b></div></a></div>' % (n, n) for n in others))
+        return "".join(out)
+
+    def drop_report(self, name):
+        report.drop(self.reports(), name)
+        self.toast = ("The report is deleted", time.time() + 3)
+        if self.view.url.startswith("about:report?"):
+            if self.history:
+                self.back()
+            else:
+                self.go("about:home", replace=True)
 
     # ------------------------------------------------------------ speed
     def report_speed(self):
@@ -3865,11 +4002,13 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def finish_download(self, job, quiet=False):
         """It ended while the reader was watching: say so, and ask what is left to ask. quiet: a short note will do."""
         self.downloads.told.add(job.number)
+        self.downloads.plan(job)
         self.downloads.start()
         if job.state == "failed":
-            self.message("Download failed", job.error + ("\n\nWhat has come so far is kept. Go on with it under Start > Downloads." if job.kept else ""))
+            self.message("Download failed", job.error + (
+                "\n\nIt tries again by itself." if job.due else "\n\nWhat has come so far is kept. Go on with it under Start > Downloads." if job.kept else ""))
         if job.state != "done":
-            if not job.kept:
+            if not job.kept and not job.due:
                 self.downloads.forget(job)
             return
         self.keep_download(job)
@@ -3933,7 +4072,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 if job.unsorted and self.unplaced(job.path):
                     self.unasked.append(job.path)
             elif job.state == "failed":
-                text = ("Interrupted: " if job.kept else "Failed: ") + job.name
+                text = (("Interrupted, goes on soon: " if job.kept else "Failed, tries again soon: ") if job.due else
+                        "Interrupted: " if job.kept else "Failed: ") + job.name
             else:
                 continue
             self.toast = (text, time.time() + 4)
@@ -4560,6 +4700,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.draw_page()
         if not logo:
             self.scr.show()
+        fell = self.running.begin()
         update.proven()             # if this is a new version, it got this far
         renamed = update.settle_name()
         if logo:
@@ -4573,6 +4714,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.message("Update undone", "The new version did not start, so version %s is back."
                              % update.current())
             self.take_back()
+            if fell:
+                print("the last run ended by itself")
+                self.toast = ("The browser closed by itself last time. Start > Report a problem", time.time() + 9)
             self.look_for_update()
             if url:
                 self.go(url)
@@ -4593,6 +4737,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         self.stop_engine()
         self.goodbye()
         self.stop_painter()
+        self.running.end()
 
     def first_picture(self):
         """Something to look at, before anything takes time. None if it is not wanted, or does not work."""
@@ -4690,6 +4835,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.past.save()
                 self.note_open()
                 self.logins.save()
+            self.mind_memory()
             if self.unheard:
                 self.get_player()
                 dirty = True
@@ -4702,6 +4848,31 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 dirty = False
             else:
                 self.scr.warm()
+
+    def mind_memory(self):
+        """Give some back before the system has to end a program for it, or stands still."""
+        now = time.monotonic()
+        if now - self.looked < 3:
+            return
+        self.looked = now
+        left = memory.available()
+        if left is None or left >= memory.TIGHT:
+            self.tight = 0
+            return
+        if now - self.lightened > 60:
+            self.lightened = now
+            self.spare(True)
+            memory.give_back(LIBC)
+            print("memory is short: %d MB, %d MB after letting go of other pages" % (left >> 20, (memory.available() or 0) >> 20))
+            return
+        self.tight = self.tight + 1 if left < memory.LAST else 0
+        if self.tight >= 2 and self.engine:             # the scripts take most, and the page can still be read
+            self.tight = 0
+            print("memory is short: %d MB, scripts end" % (left >> 20))
+            if not self.engine.family.lighten():
+                self.engine.proc.kill()
+            else:
+                self.toast = ("Parts of this page were stopped: too little memory", time.time() + 5)
 
     def collect(self):
         """Whatever the helpers finished in the meantime. True if the screen changed."""
@@ -4729,6 +4900,7 @@ def main():
     try:
         app.run(args[0] if args else None)
     finally:
+        report.faulthandler.cancel_dump_traceback_later()
         sdl.Quit()
     if app.restart:
         update.restart()

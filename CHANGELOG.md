@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.36.0
+
+- New: **Start > Report a problem** writes down what went wrong, for whoever can fix it. Nothing is sent: you read it on the screen, and can copy it to
+  your phone or delete it. Websites, files, logins and Wi-Fi names are left out, and the address of the page is only in it if you say so
+- If the browser closed by itself, it says so at the next start
+- Fixed: one very large picture could use up the console's memory and close the browser. Such pictures are left out now
+- When memory runs short, pages in the background are let go first, then the scripts of the page. Before, the system could end the whole browser
+- Fixed: bookmarks and settings could be lost when the console was switched off at the wrong moment
+- Downloads that were interrupted, for example because the console slept, go on by themselves once the Wi-Fi is back
+- **Phone: files and saves** shows a new code if the Wi-Fi comes back with another address, instead of one that no longer works
+- Fixed: the browser did not start if the memory card was full or could not be written to
+
 ## 0.35.0
 
 - Lists in a bar at the bottom of the screen scroll by themselves, with the D-pad and the right stick. For example the "Up next" list of a music

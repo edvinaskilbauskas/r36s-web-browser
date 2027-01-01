@@ -128,6 +128,7 @@ def start(file, cookies):
         while time.time() < until and proc.poll() in (None, 0):
             said = _ask(file, {"do": "go", "cookies": cookies}, 10)
             if said:
+                print("the downloads go on, started with", way[0])
                 return True
             time.sleep(0.1)
         print("the downloads did not start with", way[0], proc.poll())
@@ -195,15 +196,19 @@ class Carrier:
         for note in self.jobs.restore_notes():
             if note["note"] == "unpack":
                 self.packs[id(note)] = downloads.Unpacking(note["file"], note["folder"], note["replace"], note["how"])
+        print("going on with %d downloads, %d to unpack" % (len(self.jobs.all), len(self.packs)))
+        self.tell()
         return bool(self.jobs.all or self.packs)        # also one that has ended already: look() sees to it
 
     def look(self):
         """One round. False once everything is done."""
         now = time.monotonic()
         if now - self.looked > 4:
-            self.playing, self.looked = game_runs(), now
+            before, self.playing, self.looked = self.playing, game_runs(), now
+            if before is not self.playing:
+                self.tell()
         for job in self.jobs.collect():
-            print(job.name, job.state, job.error)
+            print("download %d:" % job.number, job.state, net.human(job.got), job.error)
             if job.state == "failed" and job.passing:
                 n = self.tried.get(job.number, 0)
                 self.later[job.number], self.tried[job.number] = now + AGAIN[min(n, len(AGAIN) - 1)], n + 1
@@ -221,13 +226,16 @@ class Carrier:
             if pack and not pack.active:
                 del self.packs[id(note)]
                 self.moved = now
-                print("unpacked", pack.name, pack.error or "")
+                print("unpacking %d:" % pack.number, type(pack.error).__name__ if pack.error else "done")
                 note.update(note="unpacked", written=pack.written, error=net.explain(pack.error) if pack.error else "",
                             clash=pack.error.names if isinstance(pack.error, archive.Clash) else [])
                 self.jobs.save()
         # One may have ended since collect() above. That has to be looked at first, as it may be worth another try.
         going = self.later or any(d.active or d.number not in self.jobs.told for d in self.jobs.all)
         return bool(self.packs) or bool(going) and now - self.moved < PATIENCE
+
+    def tell(self):
+        print("games menu:", "not found, downloads are slow" if self.playing is None else "a game runs, downloads are slow" if self.playing else "no game runs")
 
     def stop(self):
         for pack in self.packs.values():
@@ -273,9 +281,17 @@ def main(file):
             time.sleep(0.1)
     sock.listen(2)
     sock.settimeout(1)
-    log = os.open(os.path.join(os.path.dirname(file), "log-downloads.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        log = os.open(os.path.join(os.path.dirname(file), "log-downloads.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    except OSError:                             # a full card
+        log = os.open(os.devnull, os.O_WRONLY)
     os.dup2(log, 1)
     os.dup2(log, 2)
+    try:
+        import report                           # it knows this file too
+        report.keep_log()
+    except Exception as exc:
+        print("the log is a plain one:", exc)
     try:                                        # games come first, and stay when memory runs out
         os.setpriority(os.PRIO_PROCESS, 0, 15)
     except OSError:

@@ -21,6 +21,7 @@ import urllib.parse
 
 import games
 import net
+import report
 import saves
 
 LONGEST = 4000                      # letters of a text
@@ -49,6 +50,8 @@ FORM = """<div id="gone">The console does not answer. Are both in the same Wi-Fi
 <details id="older" hidden><summary>Saves that were replaced</summary><ul id="olds"></ul></details></section>
 <section><h2>Open on the console</h2><form method="post"><textarea name="text" placeholder="Paste an address, or type words to search for"></textarea>
 <button>Open</button></form></section>
+<section id="problems" hidden><h2>Problem reports</h2><p>To have one looked at: copy it to this phone, then open GitHub, where you need an account, and attach it there. Everybody can read it there.</p>
+<ul id="reports"></ul><a class="go soft" href="GITHUB" target="_blank" rel="noopener noreferrer">Open GitHub</a></section>
 <section id="shots" hidden><h2>Screenshots</h2><p>Tap one to copy it to this phone.</p><div id="pics"></div></section>
 <p>Everything goes straight between phone and console, not over the internet.</p>
 <script nonce="NONCE">SCRIPT</script>"""
@@ -165,7 +168,12 @@ async function pictures() {
   for (const p of names) { const a = make('a', '', $('pics')), i = make('img', '', a); a.download = p.name; a.href = base + '/picture?n=' + p.n + '&copy=1'; i.loading = 'lazy'; i.alt = p.name; i.src = base + '/picture?n=' + p.n; }
   $('shots').hidden = !names.length;
 }
-fill().then(pictures).catch(() => 0);
+async function problems() {
+  const names = await ask('/reports');
+  for (const n of names) { const li = make('li', '', $('reports')), a = make('a', 'Copy', li); a.download = n; a.href = base + '/report?name=' + encodeURIComponent(n); make('span', n, li); }
+  $('problems').hidden = !names.length;
+}
+fill().then(problems).then(pictures).catch(() => 0);
 """
 
 
@@ -345,7 +353,8 @@ class Mailbox:
     folder: where files go, None for none. writing(path): is that name taken by a download? reserved(): bytes that others still need.
     """
 
-    def __init__(self, address, folder=None, roots=(), writing=lambda path: False, reserved=lambda: 0):
+    def __init__(self, address, folder=None, roots=(), writing=lambda path: False, reserved=lambda: 0, reports=None):
+        self.reports, self.moved = reports, False      # the folder of problem reports; does it follow on another one, at a new address?
         self.text, self.seen, self.closed = None, False, False
         self.folder, self.roots, self.writing, self.reserved = folder, list(roots), writing, reserved
         self.rows, self.lock, self.count, self.left = [], threading.RLock(), 0, 0
@@ -397,7 +406,7 @@ class Mailbox:
 
             def form(self):
                 box.seen = True
-                self.reply(200, FORM.replace("BASE", "/" + word).replace("SCRIPT", SCRIPT))
+                self.reply(200, FORM.replace("BASE", "/" + word).replace("GITHUB", report.NEW).replace("SCRIPT", SCRIPT))
 
             def do_GET(self):
                 what = self.allowed()
@@ -414,6 +423,11 @@ class Mailbox:
                 elif what == "older":
                     path = next((p for p in saves.older(box.roots) if os.path.basename(p) == self.fields.get("name")), None)
                     self.file(path, "application/zip", True)
+                elif what == "reports":
+                    self.say(report.shelf(box.reports) if box.reports else [])
+                elif what == "report":
+                    name = self.fields.get("name", "")
+                    self.file(os.path.join(box.reports, name) if box.reports and name in report.shelf(box.reports) else None, "text/plain; charset=utf-8", True)
                 elif what == "pictures":
                     box.shots = games.newest_pictures(box.roots, 30) if box.roots else []
                     self.say([{"n": n, "name": os.path.basename(p)} for n, p in enumerate(box.shots)])
@@ -611,6 +625,10 @@ class Mailbox:
             return time.strftime("Saved games %Y-%m-%d.zip"), [f[:2] for f in found]
         numbers = next((ns for top, name, ns in saves.groups(found) if top + "/" + name == key), [])
         return net.safe_name(key.split("/", 1)[-1] + " (saves).zip"), [found[n][:2] for n in numbers]
+
+    def go_on(self, old):
+        """In the place of one that had another address: what came there is still to be seen to."""
+        self.rows, self.count, self.moved = [row for row in old.rows if row.state != "coming"], old.count, True
 
     def close(self):
         with self.lock:
