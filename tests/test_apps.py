@@ -104,6 +104,9 @@ def installing(base):
     check("the page lists all of them", until(app, lambda: [u for u in urls() if u.startswith("about:apps?")] == ["about:apps?" + a.name for a in apps.APPS]), urls()[:8])
     check("and links to the other places", {p[1] for p in apps.PLACES} <= set(urls()), urls()[-8:])
 
+    app.go("about:apps#places")
+    check("the buttons at the top lead to the sections", "about:apps#places" in urls() and until(app, lambda: app.view.scroll > 500), app.view.scroll)
+
     app.go("about:apps?" + one.name)
     check("A says what it is, and loads nothing yet", one.words in app.questions[-1][2] and app.questions[-1][1][0] == "Install" and not Server.asked, app.questions)
     check("says that PortMaster is missing", "not on this console" in app.questions[-1][2])

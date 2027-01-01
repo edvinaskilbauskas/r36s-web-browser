@@ -8,6 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org).
   without internet, music players, playing the games of your PC over Wi-Fi, a paint program, and games like OpenTTD and SuperTux. One
   question, then the browser downloads and installs them. They need PortMaster, and the browser says so if that is missing
 - The same page links to places with more: PortMaster with its 1,600 ports, a small app store made for the R36S, themes, free books, and Wikipedia files
+- Fixed: the buttons at the top of **Free games** that lead to each console could not be chosen
 
 ## 0.39.0
 

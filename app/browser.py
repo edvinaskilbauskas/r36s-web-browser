@@ -976,7 +976,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.covers = {name: "data:image/png;base64," + base64.b64encode(raw).decode("ascii") for name, raw in homebrew.covers().items()}
         out = ["<title>Free games</title>", self.OWN_CSS, "<h1>Free games</h1><p style=\"margin:0 0 12px\"><small>Made by hobbyists, who allow everybody to pass them on. "
                'A installs one, X tells more. The files come from <a href="https://hh.gbdev.io/"><u>Homebrew Hub</u></a>.</small></p><div class="more" style="margin:0">',
-               " ".join('<a href="#%s">%s</a>' % (c, name.partition(" and ")[0]) for c, name in homebrew.CONSOLES), "</div>"]
+               " ".join('<a href="about:homebrew#%s">%s</a>' % (c, name.partition(" and ")[0]) for c, name in homebrew.CONSOLES), "</div>"]
         there = self.homebrew_there()
         for console, name in homebrew.CONSOLES:
             out.append('<h4 id="%s">%s</h4>' % (console, name))
@@ -1046,7 +1046,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def apps_html(self):
         out = ["<title>Apps and ports</title>", self.OWN_CSS, "<h1>Apps and ports</h1><p style=\"margin:0 0 12px\"><small>Programs that start from the Ports menu of the console. "
                'Press A on one to read more and to install it. They come from <a href="https://portmaster.games/"><u>PortMaster</u></a>.</small></p><div class="more" style="margin:0">',
-               " ".join('<a href="#%s">%s</a>' % k for k in apps.KINDS + (("places", "More places"),)), "</div>"]
+               " ".join('<a href="about:apps#%s">%s</a>' % k for k in apps.KINDS + (("places", "More places"),)), "</div>"]
         there = self.ports_folder()
         for kind, name in apps.KINDS:
             out.append('<h4 id="%s">%s</h4>' % (kind, name))
