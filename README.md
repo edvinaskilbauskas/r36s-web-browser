@@ -183,8 +183,8 @@ browser on a small console, so some things are out of reach:
   360p. **No** signing in, and no other streaming sites
 - **No** browser games
 - **No** big web apps such as Google Docs
-- **No** "are you human" checks (Cloudflare, reCAPTCHA), so sites behind them stay closed. Google
-  often asks for such a check before it shows results; the browser then searches with another engine, if you like without asking each time
+- "Are you human" checks (Cloudflare Turnstile, hCaptcha, reCAPTCHA) show up and you complete them yourself. The browser says honestly what it is,
+  so some sites may still turn it away. When Google asks for a check before it shows results, you can also search with another engine, if you like without asking each time
 - GIF pictures move, and so do things that keep turning, blinking or bouncing, or that fade or slide in once. Very large ones, and animations
   of anything but place, turn, size and opacity, show how they end.
   Drawings on a canvas show, but not in 3D, and one that never rests is slowed down. Headers, bars at the bottom, menus beside the text and larger sticky sections stay on the screen,

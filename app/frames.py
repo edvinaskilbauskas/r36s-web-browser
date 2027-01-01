@@ -22,6 +22,7 @@ APART = {"base", "meta", "embed", "applet", "marquee", "frame", "frameset", "pla
 ADDRESS = {"src", "poster", "background"}
 NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
 OF_CSS = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
+FIXED = re.compile(r"position\s*:\s*fixed", re.I)
 NEEDS_SCRIPTS = re.compile(r"(enable|turn on|requires?|need|without) java ?script|java ?script (is |to be )?(disabled|required|enabled|turned off)", re.I)
 
 
@@ -37,7 +38,8 @@ class Inside:
 
 
 class Rewrite(HTMLParser):
-    def __init__(self, page):
+    def __init__(self, page, numbers=None):
+        self.numbers = numbers              # of a page with scripts: where the numbers of its elements begin, see live.py
         HTMLParser.__init__(self, convert_charrefs=True)
         self.base, self.count = page.base, len(page.targets)
         self.out, self.open, self.skip, self.style, self.body = [], [], None, False, False
@@ -47,6 +49,9 @@ class Rewrite(HTMLParser):
             self.out.append("</%s>" % self.open.pop())
 
     def css(self, text):
+        if self.numbers is not None:            # what stands still in its window does so in its box
+            text = FIXED.sub("position:absolute", text)
+
         def there(m):
             url = next((g for g in m.groups() if g is not None), "")
             if not url.startswith(("data:", "#")):
@@ -59,8 +64,13 @@ class Rewrite(HTMLParser):
         out, seen = [], set()
         for name, value in attrs:
             value = value or ""
-            if name in seen or not re.match(r"[a-z_:@][\w:.@-]*\Z", name) or name.startswith("on") or name in ("data-in", "data-full", "data-drawn", "data-jsn", "data-jsid", "data-scope"):
+            if name in seen or not re.match(r"[a-z_:@][\w:.@-]*\Z", name) or name.startswith("on") or name in ("data-in", "data-full", "data-live", "data-jsid") \
+                    or self.numbers is None and name in ("data-drawn", "data-jsn", "data-scope"):
                 continue
+            if name == "data-jsn":
+                if not value.isdigit() or int(value) >= 10000000:
+                    continue
+                value = str(self.numbers + int(value))
             seen.add(name)
             if name == "data-t":
                 if not (value.isdigit() and int(value) < self.count):
@@ -81,10 +91,10 @@ class Rewrite(HTMLParser):
         if self.skip:
             self.skip[1] += tag == self.skip[0]
             return
-        if tag in WHOLE:
+        if tag in WHOLE and not (tag == "canvas" and self.numbers is not None):
             self.skip = [tag, 1]
             return
-        if tag in APART or not NAME.match(tag) or self.style or self.open and self.open[-1] == "textarea":
+        if tag in APART and not (tag == "image" and self.numbers is not None and "svg" in self.open) or not NAME.match(tag) or self.style or self.open and self.open[-1] == "textarea":
             return
         if tag in ("html", "body"):
             if "x-" + tag in self.open or tag == "html" and self.open:

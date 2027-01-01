@@ -485,7 +485,7 @@ def fetch(url, data=None, referer=None, hint=None, cancelled=lambda: False):
         attached = "attachment" in (resp.headers.get("Content-Disposition") or "").lower()
         if not attached and hint is None:
             if "html" in ctype or not ctype:
-                return Result("html", final, script=True,
+                return Result("html", final, script=True, check=(resp.headers.get("cf-mitigated") or "").lower() == "challenge",
                               text=decode(read_limited(resp, MAX_PAGE, cancelled), ctype))
             if ctype.startswith("image/") and "svg" not in ctype:
                 return Result("image", final, raw=read_limited(resp, MAX_IMAGE, cancelled))

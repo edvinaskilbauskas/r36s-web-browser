@@ -25,7 +25,7 @@ import cache
 import net
 import sockets
 import sound
-from page import Page, clean_url
+from page import CHECKS, Page, clean_url
 
 JS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "js")
 MAX_LINE = 32 * 1024 * 1024
@@ -102,8 +102,14 @@ IN_PAGE = re.compile(r"""<(?:script\b[^>]*?\bsrc|link\b(?=[^>]*\bmodulepreload)[
 class Engine:
     embedded = None             # see frames.py
 
-    def __init__(self, url, html, size=(640, 422), ads=False, dark=False):
-        self.url, self.origin = url, origin(url)
+    def __init__(self, url, html, size=(640, 422), ads=False, dark=False, family=None, frame=None, worker=None, place=None):
+        self.url, self.origin, self.ads = url, origin(url), ads
+        self.family = family(self) if family else None          # its frames that run scripts, see live.py
+        self.place, self.home, about = "", True, None           # what its storage is kept under, besides its origin; may it have cookies?
+        if frame:                       # it is one of them itself
+            self.family, self.home, about = frame
+            self.place = place if place is not None else "" if self.home else " in " + about["above"][-1]
+        self.inner = bool(frame)
         self.files = {}                 # token -> path: what the reader chose for this page, see body()
         self.behind = False             # did it take long to read the last one?
         self.newest = None              # the page as its scripts wrote it last
@@ -146,9 +152,13 @@ class Engine:
             self.ahead(base, ref.replace("&amp;", "&"))
         self.post({"t": "load", "url": url, "html": html, "ua": net.USER_AGENT,
                    "width": size[0], "height": size[1], "ads": ads, "dark": dark,
-                   "cookies": net.page_cookies(url),
-                   "local": STORAGE.get(("local", self.origin), {}),
-                   "session": STORAGE.get(("session", self.origin), {})})
+                   "cookies": self.cookies(), "frame": about, "worker": worker, "live": CHECKS if self.family else None,
+                   "local": STORAGE.get(("local", self.origin + self.place), {}),
+                   "session": STORAGE.get(("session", self.origin + self.place), {})})
+
+    def cookies(self):
+        """Those that scripts may see. A frame of another site has none, so that it cannot follow anybody from site to site."""
+        return net.page_cookies(self.url) if self.home else ""
 
     def post(self, message):
         """Queued and written by a thread: a busy script must not block the screen."""
@@ -170,6 +180,8 @@ class Engine:
 
     def stop(self):
         self.alive = False
+        if self.family and not self.inner:
+            self.family.stop()
         for line in list(self.lines.values()):
             line.close()
         self.sounds.stop()
@@ -223,7 +235,7 @@ class Engine:
             except Exception as exc:            # any site, any failure
                 answer = {"error": str(getattr(exc, "reason", exc))[:200]}
             answer["id"] = m["id"]
-            answer["cookies"] = net.page_cookies(self.url)
+            answer["cookies"] = self.cookies()
             self._write(answer, answer.pop("code", b""))
 
     def reader(self):
@@ -269,21 +281,25 @@ class Engine:
             # Parsed here, off the main thread; only the newest one gets drawn.
             began = time.time()
             url, source = str(m.get("base") or self.url), str(m["html"])[:net.MAX_PAGE * 2]
-            page = Page.follow(self.newest, url, source) if self.newest and not self.embedded else None
+            page = Page.follow(self.newest, url, source) if self.newest and not self.embedded and not self.newest.live and "data-live=" not in source else None
             if not page:
-                page = Page(url, "", js=True, embedded=self.embedded)
+                page = Page(url, "", js=True, embedded=self.inside())
                 page.feed(source)
                 page.close()
             self.newest = page
             page.title = str(m.get("title") or "")[:300]
             page.serial = int(m.get("n") or 0)
-            self.events.put(("dom", page))
+            if self.inner:
+                self.family.heard(self, "dom", page)
+            else:
+                self.events.put(("dom", page))
             took = time.time() - began
             if took > 0.03 or self.behind:      # the page's scripts should not be faster than we are
                 self.behind = took > 0.03
                 self.post({"t": "took", "ms": int(took * 1000)})
         elif kind == "cookie":
-            net.set_page_cookie(self.url, str(m["v"]))
+            if self.home:
+                net.set_page_cookie(self.url, str(m["v"]))
         elif kind == "store":
             self.store(m)
         elif kind == "log":
@@ -294,6 +310,11 @@ class Engine:
             self.loading = False
             print("js: page ready, %.1f s" % (time.time() - self.started))
             self.events.put(("loaded", m))
+            if self.inner:
+                self.family.heard(self, "loaded")
+        elif kind == "frame":
+            if self.family:
+                self.family.receive(self, m)
         elif kind == "done":
             self.finished = max(self.finished, int(m["seq"]))
         elif kind == "choose":
@@ -323,10 +344,14 @@ class Engine:
         elif kind in ("nav", "back"):
             self.events.put((kind, m))
 
+    def inside(self):
+        """What to show in place of the frames in this page."""
+        return dict(self.embedded or {}, **self.family.shown(self)) if self.family else self.embedded
+
     def store(self, m):
         if m.get("kind") not in ("local", "session"):
             return
-        box = STORAGE.setdefault((m["kind"], self.origin), {})
+        box = STORAGE.setdefault((m["kind"], self.origin + self.place), {})
         if m.get("k") is None:
             box.clear()
         elif m.get("v") is None:
@@ -441,7 +466,7 @@ class Engine:
         body = self.body(body) if body is not None and method not in ("GET", "HEAD") else None
         cross = origin(url) != self.origin
         # Like SameSite=Lax cookies: never sent along to an unrelated site.
-        cookies = not cross or (m.get("credentials") == "include" and same_site(self.url, url))
+        cookies = self.home and (not cross or m.get("credentials") == "include" and same_site(self.url, url))
         sent = dict(headers)
         sent.setdefault("accept", "*/*")
         sent["accept-encoding"] = "gzip"

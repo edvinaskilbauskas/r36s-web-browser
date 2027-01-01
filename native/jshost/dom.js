@@ -19,6 +19,7 @@ import { addExtras } from './extras.js';
 import { ReadableStream, addModern, drain, mediaMatches, preferDark, sha256 } from './modern.js';
 import { EVENTS, addMedia } from './media.js';
 import { addNewer, knownProperty, nameThings } from './newer.js';
+import { addFrames } from './frames.js';
 
 const host = globalThis.__host;
 host.symbols(NEXT, VALUE);
@@ -69,7 +70,7 @@ function askSync(message, timeout = 30000) {
   return answer;
 }
 
-const TRACKERS = /(^|\.)(googletagmanager\.com|google-analytics\.com|googlesyndication\.com|googleadservices\.com|doubleclick\.net|adtrafficquality\.google|connect\.facebook\.net|hotjar\.com|clarity\.ms|scorecardresearch\.com|quantserve\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|amazon-adsystem\.com|adnxs\.com|cloudflareinsights\.com|segment\.(com|io)|mixpanel\.com|newrelic\.com|nr-data\.net|sentry-cdn\.com|cookielaw\.org|onetrust\.com|consensu\.org|chartbeat\.com|parsely\.com|bat\.bing\.com|mc\.yandex\.ru|plausible\.io|matomo\.cloud|disqus\.com|recaptcha\.net)$/;
+const TRACKERS = /(^|\.)(googletagmanager\.com|google-analytics\.com|googlesyndication\.com|googleadservices\.com|doubleclick\.net|adtrafficquality\.google|connect\.facebook\.net|hotjar\.com|clarity\.ms|scorecardresearch\.com|quantserve\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|amazon-adsystem\.com|adnxs\.com|cloudflareinsights\.com|segment\.(com|io)|mixpanel\.com|newrelic\.com|nr-data\.net|sentry-cdn\.com|cookielaw\.org|onetrust\.com|consensu\.org|chartbeat\.com|parsely\.com|bat\.bing\.com|mc\.yandex\.ru|plausible\.io|matomo\.cloud|disqus\.com)$/;
 let allowAds = false;
 const blocked = url => { try { return !allowAds && TRACKERS.test(new URL(url).hostname); } catch { return true; } };
 
@@ -308,7 +309,7 @@ let timers = new Map(), timerId = 0;
 function addTimer(f, ms, args, every) {
   ms = +ms || 0;
   // A tiny CPU on batteries: long-lived animation loops get slowed down.
-  const calm = loaded && clock() - Math.max(started, gesture) > 10000;
+  const calm = loaded && clock() - Math.max(started, gesture) > (working || embeds && embeds.any() ? 120000 : 10000);     // a check has work to do
   const least = calm ? 250 : every ? 30 : 0;
   timers.set(++timerId, { f, args, at: clock() + Math.max(ms, least), every: every ? Math.max(ms, 30) : 0 });
   return timerId;
@@ -344,9 +345,20 @@ const listeners = {
     if (type !== 'error' && typeof G['on' + type] === 'function') guard(G['on' + type], G, ev);
   },
 };
+/** Events that did not come from a script, for isTrusted. pretended: a script calls click(). */
+const real = new WeakSet();
+let pretended = false;
+function byScript(f) { const before = pretended; pretended = true; try { f(); } finally { pretended = before; } }
+function messageEvent(data, more) {
+  const e = new G.MessageEvent('message', { data });
+  for (const [k, value] of Object.entries({ origin: '', source: null, ports: [], lastEventId: '', ...more })) Object.defineProperty(e, k, { configurable: true, value });
+  real.add(e);
+  return e;
+}
 function fire(target, type, init = {}, Kind) {
   const ev = new (Kind || window.Event)(type, { bubbles: true, cancelable: true, composed: true, ...init });
   for (const k in init) if (!(k in ev)) try { ev[k] = init[k]; } catch {}
+  if (!pretended) real.add(ev);
   if (target === G) listeners.dispatch(type, ev);
   else {
     target.dispatchEvent(ev);           // patched below: also reaches window
@@ -355,7 +367,7 @@ function fire(target, type, init = {}, Kind) {
 }
 
 // ------------------------------------------------------------------ navigation
-function navigate(to, replace = false) {
+function navigate(to, replace = false, out = false) {         // out: of the frame that this is
   const url = absolute(to);
   if (!url) return;
   if (url.startsWith('javascript:')) return void guard(decodeURIComponent(url.slice(11)));
@@ -369,11 +381,12 @@ function navigate(to, replace = false) {
       const e = new window.Event('hashchange'); e.oldURL = old; e.newURL = url; listeners.dispatch('hashchange', e); }, 0);
     return;
   }
-  send({ t: 'nav', url, replace, user: clock() - gesture < 3000 });
+  send({ t: 'nav', url, replace, out, user: clock() - gesture < 3000 });
 }
+let above = [];
 const location = {
   assign: u => navigate(u), replace: u => navigate(u, true), reload: () => navigate(docURL.href, true),
-  toString: () => docURL.href, get origin() { return docURL.origin; }, get ancestorOrigins() { return []; },
+  toString: () => docURL.href, get origin() { return docURL.origin; }, get ancestorOrigins() { return above; },
 };
 for (const k of ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'])
   Object.defineProperty(location, k, { enumerable: true, get: () => docURL[k], set: v => { if (k === 'href') return navigate(v); const u = new URL(docURL.href); u[k] = v; navigate(u.href); } });
@@ -470,7 +483,7 @@ function runScript(node, sync) {
   const message = { t: 'script', url, module };
   if (sync) finish(askSync(message)); else { pending++; ask(message, a => { pending--; finish(a); }); }
 }
-let pending = 0;
+let pending = 0, referrer = '', embeds = null;     // embeds: see frames.js
 
 let imports = {};
 host.resolve = (from, name) => {
@@ -746,7 +759,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
   method(El, 'focus', function () { active = this; });
   method(El, 'blur', () => { active = null; });
   define(El, 'innerText', { get() { return this.textContent; }, set(v) { this.textContent = v; } });
-  method(El, 'click', function () { activate(this); });
+  method(El, 'click', function () { byScript(() => activate(this)); });
   method(E, 'requestFullscreen', () => Promise.reject(new TypeError('no fullscreen')));
 
   // classList is a Set here. core-js, which very many sites carry, would give it
@@ -890,7 +903,7 @@ function patchDom(wide) {        // wide: the guess, until an element has been m
     own(k, { get() { const l = [...D.querySelectorAll(sel)]; if (k === 'forms' && !naming) nameForms(l); for (const e of l) for (const n of [e.getAttribute('name'), e.id]) if (n && !(n in l)) l[n] = e; l.item = i => l[i] || null; l.namedItem = n => l[n] || null; return l; } });
   own('location', { get: () => location, set: v => navigate(v) });
   own('URL', { get: () => docURL.href }); own('documentURI', { get: () => docURL.href }); own('baseURI', { get: () => base });
-  own('domain', { get: () => docURL.hostname, set() {} }); own('referrer', { value: '' });
+  own('domain', { get: () => docURL.hostname, set() {} }); own('referrer', { value: referrer });
   own('cookie', { get: () => cookies, set(v) { v = String(v); send({ t: 'cookie', v });
     const pair = v.split(';')[0].trim(), k = pair.split('=')[0], gone = /max-age=(0|-)|expires=[^;]*19[67]0/i.test(v);
     cookies = [...cookies.split('; ').filter(c => c && c.split('=')[0] !== k), ...(gone ? [] : [pair])].join('; '); } });
@@ -942,8 +955,11 @@ function bindHandler(node, type) {
 }
 
 // ------------------------------------------------------------------ what the user does
+let pressed = null;             // where the pointer is, in this window, if one was used
 function clickEvent(node) {
-  const init = { button: 0, buttons: 0, detail: 1, clientX: 5, clientY: 5, pointerType: 'mouse', view: G };
+  const p = pressed || !places.has(ids.get(node)) ? pressed : (([x, y, w, h]) => [x + w / 2, y - view.y + h / 2])(places.get(ids.get(node)));
+  const [x, y] = p ? p.map(v => Math.round(v)) : [5, 5];
+  const init = { button: 0, buttons: 0, detail: 1, clientX: x, clientY: y, x, y, pageX: x, pageY: Math.round(y + view.y), screenX: x, screenY: y, pointerType: 'mouse', view: G };
   const Mouse = window.MouseEvent || window.Event;
   for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) fire(node, t, init, Mouse);
   return fire(node, 'click', init, Mouse);
@@ -972,7 +988,7 @@ function activate(node) {
     const href = a.getAttribute('href');
     if (/^\s*javascript:/i.test(href)) guard(decodeURIComponent(href.trim().slice(11)));
     else if (a.hasAttribute('download')) send({ t: 'nav', url: a.href, download: a.getAttribute('download'), user: clock() - gesture < 5000 });
-    else navigate(href);
+    else navigate(href, false, /^_(blank|top|parent)$/i.test(a.getAttribute('target') || ''));
     return;
   }
   const details = node.closest('summary') && node.closest('details');
@@ -1006,7 +1022,7 @@ const VOID = new Set(['br', 'hr', 'img', 'input', 'wbr', 'source', 'area', 'col'
 const LONG = new Set(['style', 'class', 'href', 'src', 'value', 'd', 'points', 'data-src', 'data-original', 'data-lazy_src', 'srcset']);
 const NAMES = new Map(), ATTRIBUTES = new Map();     // is it fit for the page we send?
 const goodName = k => { let v = NAMES.get(k); if (v === undefined) NAMES.set(k, v = !DROP.has(k) && /^[a-zA-Z][\w-]*$/.test(k)); return v; };
-const goodAttribute = k => { let v = ATTRIBUTES.get(k); if (v === undefined) ATTRIBUTES.set(k, v = /^[a-zA-Z_][\w:.-]*$/.test(k) && !/^(on|data-t$|data-js)/.test(k)); return v; };
+const goodAttribute = k => { let v = ATTRIBUTES.get(k); if (v === undefined) ATTRIBUTES.set(k, v = /^[a-zA-Z_][\w:.-]*$/.test(k) && !/^(on|data-t$|data-js|data-live$)/.test(k)); return v; };
 const CONTROL = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary']);
 
 const binary = b => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return s; };
@@ -1091,7 +1107,7 @@ function serialize() {
     const kept = node[WRITTEN];
     if (kept) { out.push(kept[0]); size += kept[0].length; stored += kept[2]; for (const id of kept[1]) { seen.add(id); inOrder.push(id); } return; }
     const from = out.length, before = size, already = odd, ids0 = inOrder.length, outside = stored;
-    if (name === 'canvas' || name === 'slot' || node.shadowRoot || name === 'video' && !node.hasAttribute('src') || name === 'style' && sheets.has(node)) odd++;
+    if (name === 'canvas' || name === 'slot' || rootOf(node) || name === 'video' && !node.hasAttribute('src') || name === 'style' && sheets.has(node)) odd++;
     if (name === 'style') { if (!(node.getRootNode && node.getRootNode().host)) style(sheets.has(node) ? sheets.get(node).css(node.textContent) : node.textContent, node.getAttribute('media')); return; }
     if (name === 'link' && !/\bstylesheet\b/i.test(node.getAttribute('rel') || '')) return;
     if (name === 'dialog' && !node.hasAttribute('open') || node.hasAttribute('popover') && !node.hasAttribute('data-popover-open')) return;
@@ -1103,17 +1119,19 @@ function serialize() {
     eachAttribute(node, (k, v) => {
       if (k === 'style') { v = node.getAttribute(k) || ''; if (v && /display\s*:\s*none/i.test(v)) gone = true; }
       else if (k === 'onclick') listens = true;
-      else if (k === 'role' && /^(button|link|tab|menuitem)$/.test(v)) listens = true;
+      else if (k === 'role' && /^(button|link|tab|menuitem|checkbox|radio|switch|option|menuitemcheckbox|menuitemradio)$/.test(v)) listens = true;
       if (goodAttribute(k) && (v.length < 400 || LONG.has(k) && v.length < (v.startsWith('data:image') ? 400000 : 60000))) s += ` ${k}="${escapeAttribute(v)}"`;
     });
     if (gone) return;
     if (behind) { const own = node.getAttribute('style') || ''; s = s.replace(/ style="[^"]*"/, '') + ` style="${escapeAttribute((own ? own + ';' : '') + behind)}"`; }
     // page.py makes a link of it, which plays full screen.
     if (name === 'video' && !node.hasAttribute('src') && typeof node.src === 'string' && node.src) s += ` src="${escapeAttribute(node.src)}"`;
-    const own = node.shadowRoot ? stylesIn(node.shadowRoot) : [];
+    const shadow = rootOf(node), own = shadow ? stylesIn(shadow) : [];
     if (own.length) s += ` data-scope="${own.map(x => x[0]).join(' ')}"`;
     const control = CONTROL.has(name);
     if (isFile(node) && chosen.has(node) && chosen.get(node).length) s += ` data-files="${escapeAttribute(chosen.get(node).map(f => f.name).join(', ').slice(0, 200))}"`;
+    const live = name === 'iframe' && embeds && embeds.number(node);
+    if (live) s += ` data-live="${live}"`;
     const id = watched.size && ids.get(node);
     if (id && watched.has(id)) { seen.add(id); inOrder.push(id); s += ` data-jsn="${id}"`; }
     // Containers that listen on behalf of what is inside them are not targets.
@@ -1126,7 +1144,7 @@ function serialize() {
     if (name === 'canvas') { if (paints.has(node)) paints.get(node).waits = false; const svg = drawn ? drawn._svg() : ''; out.push(svg, '</canvas>'); size += svg.length; return; }
     for (const [n, css] of own) if (!written.has(n)) { written.add(n); style(scoped(css, n)); }
     if (name === 'details' && !node.hasAttribute('open')) { const sum = node.querySelector('summary'); if (sum) walk(sum, depth + 1); }
-    else if (node.shadowRoot) eachChild(node.shadowRoot, inside);
+    else if (shadow) eachChild(shadow, inside);
     else if (name === 'slot' && node.getRootNode && node.getRootNode().host) {
       const want = node.getAttribute('name'), kids = [...node.getRootNode().host.childNodes].filter(c => (c.getAttribute ? c.getAttribute('slot') : null) == want);
       for (const c of kids.length ? kids : node.childNodes) walk(c, depth + 1);
@@ -1149,6 +1167,8 @@ function serialize() {
 }
 let lastHtml = null, lastTitle = null, cost = 0, reading = 0;     // ms it takes to write a page, and browser.py to read it
 function push(force) {
+  if (working) { dirty = false; return; }
+  if (embeds) embeds.look();
   if (grown) nameForms();
   dirty = grown = false;
   const began = clock(), [html, seen] = serialize(), title = document.title;
@@ -1166,6 +1186,7 @@ function install(o) {
   complete(document);
   window = src.window;
   for (const n of names) { let v; try { v = window[n]; } catch {} if (v !== undefined) G[n] = v; }
+  Object.defineProperty(window.Event.prototype, 'isTrusted', { configurable: true, get() { return real.has(this); } });
   // linkedom takes no null for the options.
   for (const n of ['Event', 'CustomEvent']) if (G[n]) { const K = G[n]; G[n] = new Proxy(K, { construct: (_, [type, init], target) => Reflect.construct(K, [type, init ?? {}], target) }); }
   for (const n of ['MouseEvent', 'PointerEvent', 'KeyboardEvent', 'FocusEvent', 'UIEvent', 'TouchEvent', 'WheelEvent', 'SubmitEvent', 'ErrorEvent', 'PopStateEvent', 'HashChangeEvent', 'MessageEvent', 'ProgressEvent', 'StorageEvent', 'TransitionEvent', 'AnimationEvent', 'PromiseRejectionEvent', 'InputEvent'])
@@ -1199,8 +1220,12 @@ function install(o) {
     alert: m => { askSync({ t: 'dialog', kind: 'alert', text: String(m) }, 120000); },
     confirm: m => askSync({ t: 'dialog', kind: 'confirm', text: String(m) }, 120000).value === true,
     prompt: (m, d = '') => askSync({ t: 'dialog', kind: 'prompt', text: String(m), value: String(d) }, 300000).value ?? null,
-    open: u => { if (u && clock() - gesture < 3000) navigate(u); return null; }, close() {}, print() {}, stop() {}, focus() {}, blur() {},
-    scrollTo: (x, y) => scrollPage(scrollArgs(x, y)), scroll: (x, y) => scrollPage(scrollArgs(x, y)), scrollBy: (x, y) => scrollPage(view.y + (+scrollArgs(x, y) || 0)), moveTo() {}, resizeTo() {}, postMessage: d => G_setTimeout(() => { const e = new G.MessageEvent('message', { data: d, origin: docURL.origin }); e.source = G; listeners.dispatch('message', e); }, 0),
+    open: (u, name) => { if (u && clock() - gesture < 3000) navigate(u, false, name !== '_self'); return null; }, close() {}, print() {}, stop() {}, focus() {}, blur() {},
+    scrollTo: (x, y) => scrollPage(scrollArgs(x, y)), scroll: (x, y) => scrollPage(scrollArgs(x, y)), scrollBy: (x, y) => scrollPage(view.y + (+scrollArgs(x, y) || 0)), moveTo() {}, resizeTo() {}, postMessage(d, to, move) {
+      if (to && typeof to === 'object') { move = to.transfer; to = to.targetOrigin; }
+      if (to && to !== '*' && to !== '/') { let there; try { there = new URL(to).origin; } catch { throw new G.DOMException('Not an origin: ' + to, 'SyntaxError'); } if (there !== docURL.origin) return; }
+      G_setTimeout(() => listeners.dispatch('message', messageEvent(d, { origin: docURL.origin, source: G, ports: [...move || []].filter(p => p instanceof G.MessagePort) })), 0);
+    },
     getSelection: () => ({ rangeCount: 0, isCollapsed: true, toString: () => '', removeAllRanges() {}, addRange() {}, getRangeAt: () => null }),
     getComputedStyle: computedStyle,
     matchMedia: q => ({ matches: mediaMatches(q, G.innerWidth, G.innerHeight), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, onchange: null }),
@@ -1226,8 +1251,6 @@ function install(o) {
   G.IntersectionObserver = IntersectionObserver; G.ResizeObserver = ResizeObserver;
   const observer = () => class { observe() {} disconnect() {} takeRecords() { return []; } };
   G.PerformanceObserver = observer(null); G.PerformanceObserver.supportedEntryTypes = [];
-  G.MessageChannel = class { constructor() { const port = () => ({ onmessage: null, start() {}, close() {}, addEventListener(_, f) { this.onmessage = f; } }); const a = port(), b = port();
-    const link = (x, y) => { x.postMessage = d => G_setTimeout(() => y.onmessage && guard(y.onmessage, y, { data: d, target: y }), 0); }; link(a, b); link(b, a); this.port1 = a; this.port2 = b; } };
   // Present, so that feature checks and top-level references do not blow up, but unusable.
   for (const n of ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'Worker', 'SharedWorker', 'RTCPeerConnection', 'MediaRecorder', 'SpeechSynthesisUtterance', 'Notification', 'MediaSource'])
     if (!(n in G)) { G[n] = class { constructor() { const e = new Error(n + ' is not available'); e.name = 'NotSupportedError'; throw e; } }; Object.defineProperty(G[n], 'name', { value: n }); }
@@ -1275,18 +1298,21 @@ function install(o) {
   patchDom(Math.min(640, o.width || 640));
   speedUpDom(window, document, host.scan);
   speedUpStyles(window, document, knownProperty);
-  addModern(G, window, document, { files: { isFile, filesOf, choose, activate }, parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight });
+  addModern(G, window, document, { files: { isFile, filesOf, choose, activate }, parseHTML, declared, later: G_setTimeout, width: G.innerWidth, height: G.innerHeight, windowOf: el => embeds && embeds.windowOf(el) });
   G.CSSStyleSheet = Sheet;
   addCanvas(G, { canvas: window.HTMLCanvasElement.prototype, define: (o, k, d) => Object.defineProperty(o, k, { configurable: true, ...d }), method: (o, k, value) => Object.defineProperty(o, k, { configurable: true, writable: true, value }), later: G_setTimeout, changed: painted });
   addExtras(G, window, document, { later: G_setTimeout, absolute });
   newer = addNewer(G, window, document, { later: G_setTimeout, fire, sha256, changed: () => { dirty = true; } });
+  embeds = addFrames(G, document, { send, askSync, wanted: o.live ? new RegExp(o.live) : null, frame: o.frame || null, absolute, fire, dispatch: e => listeners.dispatch(e.type, e), later: G_setTimeout, guard, place, touch, log,
+    origin: docURL.origin, message: messageEvent, local, processes: !!o.live, worker: !!o.worker });
   nameThings(G, window, document);
 }
 
 // ------------------------------------------------------------------ life of a page
 let stages = [];
 /** <template shadowrootmode>: components that come ready-made in the page's HTML. */
-const readyMade = new WeakSet();
+const readyMade = new WeakSet(), closed = new WeakMap();
+const rootOf = node => node.shadowRoot || closed.get(node) || null;
 function declared(root) {
   for (const t of root.querySelectorAll('template[shadowrootmode]')) {
     const host = t.parentNode, inside = t.content || t;
@@ -1297,21 +1323,34 @@ function declared(root) {
     declared(shadow);
   }
 }
+/** A worker has everything but the page. */
+let working = false;
+function beginWorker(w) {
+  working = loaded = true;
+  const gone = ['window', 'document', 'parent', 'top', 'frames', 'frameElement', 'localStorage', 'sessionStorage', 'history', 'screen', 'alert', 'confirm', 'prompt', 'open', 'getComputedStyle', 'matchMedia', 'getSelection', 'Image', 'Audio', 'Option', 'DOMParser', 'XMLSerializer', 'Element', 'Node', 'Text', 'Comment', 'Document', 'DocumentFragment', 'ShadowRoot', 'NodeList', 'MutationObserver', 'IntersectionObserver', 'ResizeObserver', 'Range', 'TreeWalker', 'NodeFilter', 'Attr', 'CharacterData', 'DocumentType', 'customElements', 'CustomElementRegistry', 'scrollTo', 'scrollBy', 'scroll', 'innerWidth', 'innerHeight', 'Window', 'visualViewport'];
+  for (const k of [...gone, ...Object.getOwnPropertyNames(G).filter(k => /^(HTML|SVG|CSS\w*Rule|\d+$)/.test(k))]) try { delete G[k]; } catch {}
+  G.name = w.name;
+  for (const n of ['WorkerGlobalScope', 'DedicatedWorkerGlobalScope']) { const K = { [n]: class {} }[n]; Object.defineProperty(K, Symbol.hasInstance, { value: x => x === G }); Object.defineProperty(G, n, { configurable: true, writable: true, value: K }); }
+  G.importScripts = (...urls) => {
+    for (const u of urls) {
+      const url = absolute(u), here = local(url, true);
+      if (here) { evaluate(here.body, url.slice(0, 80), false); continue; }
+      const message = { t: 'script', url }, a = askSync(message);
+      if (a.error || a.status >= 400) throw new G.DOMException('Cannot load ' + url, 'NetworkError');
+      evaluate(sourceOf(a, message), url, false);
+    }
+  };
+  stages = [() => execute(null, w.code, base, w.module)];
+}
 function begin(o) {
   started = clock(); allowAds = !!o.ads; preferDark(!!o.dark);
   docURL = new URL(o.url); base = o.url; states[0][1] = docURL.href; cookies = o.cookies;
+  if (o.frame) { referrer = o.frame.referrer; above = o.frame.above; }
   install(o);
+  if (o.worker) return beginWorker(o.worker);
   nameGlobals();
-  const E = window.Element.prototype, attach = E.attachShadow;
-  E.attachShadow = function (init) {        // a component may start over with what the HTML gave it
-    if (!readyMade.delete(this)) return attach.call(this, init);
-    this.shadowRoot.replaceChildren(); return this.shadowRoot;
-  };
-  Object.defineProperty(window.HTMLTemplateElement.prototype, 'shadowRootMode', { configurable: true, get() { return this.getAttribute('shadowrootmode') || ''; } });
-  declared(document);
-  const b = document.querySelector('base[href]');
-  if (b) base = absolute(b.getAttribute('href')) || base;
-  new G.MutationObserver(records => {
+  const CHANGES = { childList: true, subtree: true, attributes: true, characterData: true };
+  const changes = new G.MutationObserver(records => {
     dirty = true;
     for (const r of records) if (r.type === 'attributes' && r.attributeName === 'src' && r.target.localName === 'audio') media.look(r.target);
     for (const r of records) for (const n of r.addedNodes || []) {
@@ -1322,7 +1361,22 @@ function begin(o) {
       if (sound && sound.localName === 'audio') media.look(sound); else if (n.querySelectorAll) for (const a of n.querySelectorAll('audio')) media.look(a);
       if (n.localName === 'link' && loaded_link(n)) G_setTimeout(() => fire(n, 'load', { bubbles: false }), 0);
     }
-  }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  });
+  const E = window.Element.prototype, attach = E.attachShadow;
+  E.attachShadow = function (init) {        // a component may start over with what the HTML gave it
+    if (!readyMade.delete(this)) {
+      const root = attach.call(this, init);
+      if (init && init.mode === 'closed') closed.set(this, root);
+      changes.observe(root, CHANGES); embeds.root(root); touch(this); dirty = true;
+      return root;
+    }
+    this.shadowRoot.replaceChildren(); return this.shadowRoot;
+  };
+  Object.defineProperty(window.HTMLTemplateElement.prototype, 'shadowRootMode', { configurable: true, get() { return this.getAttribute('shadowrootmode') || ''; } });
+  declared(document);
+  const b = document.querySelector('base[href]');
+  if (b) base = absolute(b.getAttribute('href')) || base;
+  changes.observe(document, CHANGES);
   for (const a of document.querySelectorAll('audio')) media.look(a);
   const all = [...document.querySelectorAll('script')], now = [], later = [];
   for (const s of all) {
@@ -1516,6 +1570,7 @@ function handle(m) {
   if (m.t === 'load') begin(m);
   else if (m.t === 'line') { const line = lines.get(m.n); if (line) line._hear(m); }
   else if (m.t === 'sound') media.hear(m);
+  else if (m.t === 'frame') embeds.hear(m);
   else if (m.t === 'took') reading = m.ms;
   else if (m.t === 'boxes') measured(m);
   else if (m.t === 'scroll') scrolled(m.y);
@@ -1529,7 +1584,7 @@ function handle(m) {
   else if (m.t === 'click' || m.t === 'input') {
     const ref = byId.get(m.node), node = ref && ref.deref();
     gesture = clock(); used++;
-    if (node && node.isConnected) { if (m.t === 'click') guard(activate, null, node); else guard(userInput, null, node, m.value, m.enter); }
+    if (node && node.isConnected) { if (m.t === 'click') { pressed = m.at || null; guard(activate, null, node); pressed = null; } else guard(userInput, null, node, m.value, m.enter); }
     // Promises first, then tell the browser we are through with this one.
     G_setTimeout(() => { push(true); send({ t: 'done', seq: m.seq }); }, 0);
   }

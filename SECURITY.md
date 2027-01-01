@@ -40,6 +40,9 @@ repository's **Security** tab, and not in a public issue. Only the latest releas
   used for these downloads only. Only programs of the same user can talk to it.
 - Embedded pages that show in place are fetched when the page opens, up to three. They get no cookies of other sites, their
   scripts never run, and those that forbid it or ask for a password are not shown in place.
+- The exception are "are you human" checks of Cloudflare, hCaptcha and Google: their scripts run, each in a sandboxed process of its own, apart
+  from the page around it. They get no cookies, and what they store is kept apart for each site and gone on exit. Nothing answers a check but you. Background scripts of
+  pages (workers) run in such processes too. At most eight per page, which end with it.
 - **Send from phone** opens a small web page on the console, in your home network only, while the code is on the screen.
   Its address holds a random word that only the code shows. It accepts one text of up to 4000 letters, which is then treated as if you
   had typed it. The connection is not encrypted, so others in the same network could read the address you send.

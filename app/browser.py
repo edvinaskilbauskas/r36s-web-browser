@@ -45,6 +45,7 @@ import history
 import homebrew
 import icons
 import kept
+import live
 import logins
 import net
 import phone
@@ -1185,7 +1186,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.watch(film, res.url)
                 return
             self.keep_answer(res.url)
-            if self.turned_away(res.url):
+            if self.turned_away(res.url) or self.kept_out(res):
                 return
             visit.page = res.page
             visit.source = res.text if res.script and engine.wanted(res.text) else None
@@ -1281,7 +1282,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.save_data()
 
     def turned_away(self, url):
-        """Google's robot check needs a bigger browser. Offer the same search elsewhere. True if taken."""
+        """Google asks for its robot check. Offer the same search elsewhere. True if taken."""
         parts = urllib.parse.urlsplit(url)
         if not re.search(r"(^|\.)google\.[a-z.]{2,6}$", parts.hostname or "") or not parts.path.startswith("/sorry"):
             return False
@@ -1290,10 +1291,10 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         name = self.data["engine"] if self.data["engine"] != "Google" else ENGINES[0][0]
         always = bool(words) and self.data["elsewhere"]
         if not always:
-            options = [("Search with " + name) if words else "Open " + name] + ["Always do that"] * bool(words) + ["Show Google's page"]
-            pick = self.menu("Google wants a bigger browser", options,
-                             "Google asks this browser to prove that it is not a robot, with a test that does not run here. "
-                             "Later it may work again." + ("\nYour search: " + words if words else ""))
+            options = [("Search with " + name) if words else "Open " + name] + ["Always do that"] * bool(words) + ["Show Google's check"]
+            pick = self.menu("Google asks for a check", options,
+                             "Google wants to know that you are not a robot. You can complete its check, or search elsewhere. "
+                             "It may also turn this browser away." + ("\nYour search: " + words if words else ""))
             if pick is None or pick == len(options) - 1:
                 return False
             if pick == 1:
@@ -1303,6 +1304,24 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         if always:
             self.toast = ("Google turned this away. These results are from %s." % name, time.time() + 4)
         return True
+
+    kept_outs = {}              # host -> how often in a row it answered with a check instead of the page
+
+    def kept_out(self, res):
+        """Cloudflare puts a check before some sites. It shows, and the reader completes it, but it may still come again. True if they leave."""
+        host = urllib.parse.urlsplit(res.url).hostname
+        if not getattr(res, "check", False):
+            self.kept_outs.pop(host, None)
+            return False
+        if not (self.scripts_on(res.url) and engine.available() and self.data["styled"]):
+            self.message("This site asks for a check", "%s wants to know that you are human first. That needs JavaScript and Page style, under Start > Settings." % host)
+            return False
+        times = self.kept_outs[host] = self.kept_outs.get(host, 0) + 1
+        if times < 4:
+            return False
+        del self.kept_outs[host]
+        return self.menu("%s does not let this browser in" % host, ["Back", "Try the check once more"],
+                         "Its check came again after it was done, so Cloudflare does not accept this browser here. Open the site on a phone or computer instead.") != 1
 
     def open_visit(self, visit):
         self.note_place()
@@ -1342,7 +1361,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             try:
                 k = 16.0 / self.size()
                 self.engine = engine.Engine(visit.url, visit.source, (int(self.scr.w * k), int(self.body * k)),
-                                            self.data["ads"], self.data["dark"])
+                                            self.data["ads"], self.data["dark"], live.Family)
                 self.engine.embedded = visit.embedded
             except OSError as exc:
                 print("cannot start JavaScript:", exc)
@@ -1471,7 +1490,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         view.embedded = dict(view.embedded, **new)
         if self.engine:
             self.engine.embedded = view.embedded
-        self.replace_page(view.page.again(view.embedded))
+        self.replace_page(view.page.again(self.engine.inside() if self.engine else view.embedded))
         return True
 
     framed = None
@@ -1481,7 +1500,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
     def find_target(self, wanted):
         """The same link or field in the current layout, or None."""
         def key(t):
-            return (t.jsid, "") if t.jsid else (0, t.url if isinstance(t, Link) else t.name)
+            return (t.jsid, t.owner) if t.jsid else (0, t.url if isinstance(t, Link) else t.name)
         loose = None
         for n, (target, _) in enumerate(self.layout.targets):
             if target is wanted:
@@ -1548,6 +1567,11 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.engine = None
         if newest and eng is self.engine or newest and self.engine is None:
             self.replace_page(newest)
+        if eng and eng is self.engine and eng.family.collect():        # a frame looks different
+            page = self.queued or self.view.page
+            if page.js and "data-live=" in page.html:
+                self.replace_page(page.again(eng.inside()))
+                changed = True
         return changed
 
     def tell_place(self, layout=None):
@@ -1558,6 +1582,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         zoom, width, height, total, boxes = self.layout.measured
         if layout:
             if layout.page.js:
+                if layout.page.live:
+                    boxes = eng.family.measured(layout, boxes)
                 eng.post({"t": "boxes", "n": layout.page.serial, "y": view.scroll / zoom, "w": width, "h": height, "page": total,
                           "b": [[n] + [round(v, 1) for v in box] for n, *box in boxes]})
                 self.told = [view.scroll, view.scroll, now]
@@ -1596,7 +1622,9 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
         user = time.time() - self.acted < 8 and self.auto == 0
         self.auto += 1
         post = m.get("post")
-        if not user and (post is not None or self.auto > 4 or
+        # A check that is through sends the page's form by itself.
+        checked = eng.family and eng.family.frames and engine.same_site(url, self.view.url)
+        if not user and (post is not None and not checked or self.auto > 4 or
                          engine.private(url) and not engine.private(self.view.url)):
             print("js: ignored navigation to", url)
             return
@@ -1635,18 +1663,18 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.times["asked"] = self.times.get("asked", 0) + time.time() - asked      # nobody worked meanwhile
         eng.post({"id": m["id"], "value": value})
 
-    def tell_page(self, message, fallback=None):
-        """Pass a user action to the scripts and wait briefly for the result."""
+    def tell_page(self, message, fallback=None, owner=None):
+        """Pass a user action to the scripts and wait briefly for the result. owner: of the frame it is in, see live.py"""
         self.waiting = True
         try:
-            self._tell_page(self.engine, message, fallback)
+            self._tell_page(owner or self.engine, message, fallback)
         finally:
             self.waiting = False
 
     def _tell_page(self, eng, message, fallback):
-        seq = eng.user(message)
+        seq, top = eng.user(message), self.engine
         began = time.time()
-        while eng is self.engine and eng.finished < seq:
+        while top is self.engine and eng.alive and eng.finished < seq:
             if time.time() - began > 5:         # a script is hogging the page
                 if fallback:
                     fallback()
@@ -2676,7 +2704,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.watch(target.url)
         elif self.engine and target.jsid and (isinstance(target, Link) or target.kind in ("submit", "image", "checkbox", "radio", "file")):
             direct = isinstance(target, Link) and target.url and (lambda: self.go(target.url, referer=self.view.url))
-            self.tell_page({"t": "click", "node": target.jsid}, direct or None)
+            self.tell_page({"t": "click", "node": target.jsid, "at": self.place_of_press(target)}, direct or None, target.owner)
             self.wanted_files()
         elif isinstance(target, Link):
             if not target.url:
@@ -2687,6 +2715,20 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             self.go(target.url, referer=self.view.url, hint=target.download, frame=bool(target.frame))
         elif isinstance(target, Field):
             self.use_field(target)
+
+    def place_of_press(self, target):
+        """Where the pointer is, in CSS pixels of the window the target is in; None if the reader does not use it."""
+        if not self.pointed or not self.layout.measured:
+            return None
+        zoom, *_, boxes = self.layout.measured
+        x, y = self.pointer[0] / zoom, (self.pointer[1] - TOP) / zoom
+        if target.owner:
+            number = next((n for inside, n in self.layout.page.live if inside.kid is target.owner), 0)
+            box = next((b for n, *b in boxes if n == number), None)
+            if not box:
+                return None
+            x, y = x - box[0], y + self.view.scroll / zoom - box[1]
+        return [round(x, 1), round(y, 1)]
 
     # ------------------------------------------------------------ YouTube
     def ours(self):
@@ -2820,7 +2862,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
             f.value = value
             if self.engine and f.jsid:
                 self.show_field(f)
-                self.tell_page({"t": "input", "node": f.jsid, "value": f.value})
+                self.tell_page({"t": "input", "node": f.jsid, "value": f.value}, owner=f.owner)
                 return
         elif f.kind == "select":
             if f.options:
@@ -2831,7 +2873,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                     f.value = values[pick]
                     if self.engine and f.jsid:
                         self.show_field(f)
-                        self.tell_page({"t": "input", "node": f.jsid, "value": f.value})
+                        self.tell_page({"t": "input", "node": f.jsid, "value": f.value}, owner=f.owner)
                         return
         else:
             searching = f.kind == "search" or f.kind == "text" and f.name.lower() in ("q", "query", "search", "s")
@@ -2851,7 +2893,7 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.show_field(f)
                 self.tell_page({"t": "input", "node": f.jsid, "value": text,
                                 "enter": f.kind != "textarea" and bool(text) and
-                                (len(entries) == 1 or f.kind == "search")})
+                                (len(entries) == 1 or f.kind == "search")}, owner=f.owner)
                 return
             if len(entries) == 1 and f.kind != "textarea" and text:
                 self.submit(f.form, None)

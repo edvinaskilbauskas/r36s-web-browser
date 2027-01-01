@@ -6454,7 +6454,7 @@ index f6bc45d..ce5afda 100644
              return false;
          }
 diff --git a/src/html_tag.cpp b/src/html_tag.cpp
-index 24b701e..4404030 100644
+index 24b701e..ca06c51 100644
 --- a/src/html_tag.cpp
 +++ b/src/html_tag.cpp
 @@ -4,6 +4,7 @@
@@ -7019,7 +7019,32 @@ index 24b701e..4404030 100644
  
          const element::ptr el_parent = parent();
          m_in_display_none_subtree =
-@@ -619,6 +1116,12 @@ namespace litehtml
+@@ -505,6 +1002,13 @@ namespace litehtml
+         return select(sel, true);
+     }
+ 
++    /// The style sheets of an embedded page see nothing around its <html>, such as the box that it is in.
++    static bool ends_inside(const element::ptr& el, const css_selector& selector)
++    {
++        return selector.m_inside > 0 && el && el->inside() == selector.m_inside &&
++               (!el->parent() || el->parent()->inside() != selector.m_inside);
++    }
++
+     int litehtml::html_tag::select(const css_selector& selector, bool apply_pseudo)
+     {
+         int right_res = select(selector.m_right, apply_pseudo);
+@@ -515,6 +1019,10 @@ namespace litehtml
+         element::ptr el_parent = parent();
+         if(selector.m_left)
+         {
++            if(ends_inside(el_parent, selector))
++            {
++                return select_no_match;
++            }
+             if(!el_parent)
+             {
+                 return select_no_match;
+@@ -619,6 +1127,12 @@ namespace litehtml
                  }
                  break;
              case select_pseudo_element:
@@ -7032,7 +7057,7 @@ index 24b701e..4404030 100644
                  if(attr.name == _after_)
                  {
                      if(selector.m_attrs.size() == 1 && selector.m_tag == star_id && m_tag != __tag_after_)
-@@ -682,6 +1185,47 @@ namespace litehtml
+@@ -682,6 +1196,47 @@ namespace litehtml
  
          switch(sel.name)
          {
@@ -7080,7 +7105,7 @@ index 24b701e..4404030 100644
          case _only_child_:
              if(!el_parent || !el_parent->is_only_child(shared_from_this(), false))
              {
-@@ -785,7 +1329,7 @@ namespace litehtml
+@@ -785,7 +1340,7 @@ namespace litehtml
                  append_descendants = [&](const element::ptr& source, std::vector<element::ptr>& result) {
                      for(const auto& child : source->children())
                      {
@@ -7089,7 +7114,7 @@ index 24b701e..4404030 100644
                          {
                              continue;
                          }
-@@ -803,7 +1347,7 @@ namespace litehtml
+@@ -803,7 +1358,7 @@ namespace litehtml
                      {
                          for(const auto& child : source->children())
                          {
@@ -7098,7 +7123,7 @@ index 24b701e..4404030 100644
                              {
                                  result.push_back(child);
                              }
-@@ -819,7 +1363,7 @@ namespace litehtml
+@@ -819,7 +1374,7 @@ namespace litehtml
                          bool found_source = false;
                          for(const auto& sibling : sibling_parent->children())
                          {
@@ -7107,7 +7132,16 @@ index 24b701e..4404030 100644
                              {
                                  continue;
                              }
-@@ -1057,6 +1601,25 @@ namespace litehtml
+@@ -1025,7 +1580,7 @@ namespace litehtml
+     element::ptr html_tag::find_ancestor(const css_selector& selector, bool apply_pseudo, bool* is_pseudo)
+     {
+         element::ptr el_parent = parent();
+-        if(!el_parent)
++        if(!el_parent || ends_inside(el_parent, selector))
+         {
+             return nullptr;
+         }
+@@ -1057,6 +1612,25 @@ namespace litehtml
                  add_attr_property(_direction_, {css_token(IDENT, value)});
              }
          }
@@ -7133,7 +7167,7 @@ index 24b701e..4404030 100644
          for(auto& el : m_children)
          {
              el->parse_attributes();
-@@ -1315,7 +1878,8 @@ namespace litehtml
+@@ -1315,7 +1889,8 @@ namespace litehtml
          const pixel_t reach      = box_shadow_reach(m_css->get_box_shadows());
          position      reach_box  = border_box_in;
          reach_box               += margins{reach, reach, reach, reach};
@@ -7143,7 +7177,7 @@ index 24b701e..4404030 100644
          {
              return;
          }
-@@ -1462,6 +2026,13 @@ namespace litehtml
+@@ -1462,6 +2037,13 @@ namespace litehtml
          if(bg)
          {
              int num_layers = bg->get_layers_number();
@@ -7157,7 +7191,7 @@ index 24b701e..4404030 100644
              for(int i = num_layers - 1; i >= 0; i--)
              {
                  background_layer layer;
-@@ -1492,6 +2063,12 @@ namespace litehtml
+@@ -1492,6 +2074,12 @@ namespace litehtml
  
                  bg->draw_layer(hdc, i, layer, get_document()->container(), clip_chain);
              }
@@ -7170,7 +7204,7 @@ index 24b701e..4404030 100644
          }
          position padding_box  = shadow_box;
          padding_box          -= border_widths;
-@@ -1587,9 +2164,42 @@ namespace litehtml
+@@ -1587,9 +2175,42 @@ namespace litehtml
          }
      }
  
@@ -7213,7 +7247,7 @@ index 24b701e..4404030 100644
          // In the collapsing border model the borders of the internal table boxes are resolved and
          // painted by the table grid, and the table's own border is replaced by the outer collapsed
          // ones (CSS 2.1 17.6.2).
-@@ -1715,6 +2325,8 @@ namespace litehtml
+@@ -1715,6 +2336,8 @@ namespace litehtml
                                                            const position* clip, const clipping* clip_chain,
                                                            const std::shared_ptr<render_item>& ri)
      {
@@ -7222,7 +7256,7 @@ index 24b701e..4404030 100644
          const bool paint_own_borders =
              m_css->get_border_collapse() != border_collapse_collapse ||
              !(is_one_of(m_css->get_display(), display_table_row, display_table_row_group, display_table_header_group,
-@@ -2096,35 +2708,24 @@ namespace litehtml
+@@ -2096,35 +2719,24 @@ namespace litehtml
                                                                       bool                apply_pseudo /*= true*/,
                                                                       bool*               is_pseudo /*= 0*/)
      {
@@ -7259,7 +7293,7 @@ index 24b701e..4404030 100644
 -                }
 -                ret = e;
 +                continue;
-+            }
+             }
 +            const int res = e->select(selector, apply_pseudo);
 +            if(res == select_no_match)
 +            {
@@ -7268,12 +7302,12 @@ index 24b701e..4404030 100644
 +            if(is_pseudo)
 +            {
 +                *is_pseudo = (res & select_match_pseudo_class) != 0;
-             }
++            }
 +            return e;
          }
          return nullptr;
      }
-@@ -2132,33 +2733,22 @@ namespace litehtml
+@@ -2132,33 +2744,22 @@ namespace litehtml
      litehtml::element::ptr litehtml::html_tag::find_sibling(const element::ptr& el, const css_selector& selector,
                                                              bool apply_pseudo /*= true*/, bool* is_pseudo /*= 0*/)
      {
@@ -7285,19 +7319,19 @@ index 24b701e..4404030 100644
 -            if(e->css().get_display() != display_inline_text)
 +            const element::ptr& e = m_children[i];
 +            if(e->css().get_display() == display_inline_text)
-             {
--                if(e == el)
--                {
--                    return ret;
--                }
--                if(!ret)
++            {
 +                continue;
 +            }
 +            const int res = e->select(selector, apply_pseudo);
 +            if(res != select_no_match)
-+            {
+             {
+-                if(e == el)
 +                if(is_pseudo)
                  {
+-                    return ret;
+-                }
+-                if(!ret)
+-                {
 -                    int res = e->select(selector, apply_pseudo);
 -                    if(res != select_no_match)
 -                    {
@@ -7319,7 +7353,7 @@ index 24b701e..4404030 100644
              }
          }
          return nullptr;
-@@ -2219,27 +2809,43 @@ namespace litehtml
+@@ -2219,27 +2820,43 @@ namespace litehtml
  
      void litehtml::html_tag::handle_counter_properties()
      {
@@ -7370,7 +7404,7 @@ index 24b701e..4404030 100644
      }
  
      bool litehtml::html_tag::apply_selection_rule(const css_selector& selector)
-@@ -2295,7 +2901,9 @@ namespace litehtml
+@@ -2295,7 +2912,9 @@ namespace litehtml
  
              usel.m_used = false;
  
@@ -8513,7 +8547,7 @@ index 165b2ff..135b0df 100644
      }
  
 diff --git a/src/stylesheet.cpp b/src/stylesheet.cpp
-index 3873c64..5ed66c6 100644
+index 3873c64..6e76d99 100644
 --- a/src/stylesheet.cpp
 +++ b/src/stylesheet.cpp
 @@ -1,3 +1,4 @@
@@ -8957,7 +8991,7 @@ index 3873c64..5ed66c6 100644
                  continue;
              }
              parse_style_rule(nested, baseurl, doc, media, layer, &selector_tokens);
-@@ -622,6 +956,373 @@ namespace litehtml
+@@ -622,6 +956,376 @@ namespace litehtml
          return true;
      }
  
@@ -9323,7 +9357,10 @@ index 3873c64..5ed66c6 100644
 +        {
 +            const auto& selector = parsed->sheet.m_selectors[i];
 +            selector->m_layer    = map[parsed->layers[i]];
-+            selector->m_inside   = inside;
++            for(css_selector* part = selector.get(); part; part = part->m_left.get())
++            {
++                part->m_inside = inside;
++            }
 +            add_selector(selector);
 +        }
 +    }
@@ -9331,7 +9368,7 @@ index 3873c64..5ed66c6 100644
      void css::sort_selectors()
      {
          // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the
-@@ -712,6 +1413,28 @@ namespace litehtml
+@@ -712,6 +1416,28 @@ namespace litehtml
          }
      } // namespace
  
@@ -9360,7 +9397,7 @@ index 3873c64..5ed66c6 100644
      void selector_lookup::build(const css_selector::vector& selectors)
      {
          m_by_id.clear();
-@@ -725,6 +1448,39 @@ namespace litehtml
+@@ -725,6 +1451,39 @@ namespace litehtml
          for(std::uint32_t index = 0; index < static_cast<std::uint32_t>(selectors.size()); ++index)
          {
              const css_selector& selector = *selectors[index];

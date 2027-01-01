@@ -1840,8 +1840,10 @@ struct Rects
     {
         if(depth > 500 || el->is_text()) return;
         const auto& css = el->css();
-        if(css.get_display() == lh::display_none || css.get_opacity() < 0.02f) return;
-        const char *id = el->get_attr("id"), *t = el->get_attr("data-t"), *name = el->get_attr("name");
+        const char *id = el->get_attr("id"), *t = el->get_attr("data-t"), *name = el->get_attr("name"), *type = t ? el->get_attr("type") : nullptr;
+        // Many a page draws its own box to tick, and lays the real one over it, unseen.
+        const bool ticks = type && !strcmp(el->get_tagName(), "input") && (!strcmp(type, "checkbox") || !strcmp(type, "radio"));
+        if(css.get_display() == lh::display_none || (css.get_opacity() < 0.02f && !ticks)) return;
         if(css.get_visibility() == lh::visibility_visible)
         {
             bool h1 = !strcmp(el->get_tagName(), "h1"), main = !strcmp(el->get_tagName(), "main");
@@ -1881,7 +1883,7 @@ struct Rects
                 }
             }
             const Frame* frame = t ? dynamic_cast<const Frame*>(el.get()) : nullptr;
-            if(t && count < 5000 && !(frame && frame->is_full()))
+            if(t && count < 5000 && !(frame && (frame->is_full() || frame->get_attr("data-live"))))
             {
                 std::vector<lh::position> l;
                 boxes(el, l);
@@ -2881,7 +2883,7 @@ int main(int argc, char** argv)
         "input[type=range]{width:130px;height:16px;border:0;padding:0;margin:2px;color:transparent;vertical-align:middle}"
         "pre{white-space:pre-wrap}video,audio,iframe,canvas,object,embed{display:none}"
         "iframe[data-t]{display:inline-block;width:300px;height:150px;overflow:hidden;box-sizing:border-box;max-width:100%;vertical-align:bottom;text-indent:0}canvas[data-drawn]{display:inline-block}"
-        "iframe[data-full]{width:100%}"
+        "iframe[data-full]{width:100%}iframe[data-live]{border:2px inset;box-sizing:content-box;max-width:none}iframe[data-live]>object{position:relative;width:100%;height:100%;overflow:hidden}iframe[data-live]>object>html{height:100%}iframe[data-live]>object>html>body{min-height:100%;box-sizing:border-box}"
         "object[data-in]{display:block;color:#000;font:16px/normal serif;letter-spacing:normal;word-spacing:normal;text-align:start;text-transform:none;"
         "white-space:normal;direction:ltr;list-style:disc outside;visibility:visible;-webkit-text-fill-color:currentcolor;text-shadow:none}";
     bool stale = false, moved = false, restyle = false;

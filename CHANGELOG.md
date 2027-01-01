@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.33.0
+
+- "Are you human" checks of Cloudflare, hCaptcha and reCAPTCHA show up in the page, and you can complete them: press the box, choose the pictures.
+  Some sites may still turn this browser away; if a check comes again and again, the browser says so
+- When Google asks for its check before a search, you can now try it, or search elsewhere as before
+- Websites can use background scripts (workers)
+- Boxes to tick that a website draws itself can be pressed in many more places
+- Fixed: what some websites show in closed components stayed invisible
+- Fixed: after an update the old launcher stays in place even if the first start is cut off
+
 ## 0.32.0
 
 - Downloads go on while you play: close the browser during a download and choose "Close, and go on in the background". Open it again to see

@@ -228,7 +228,7 @@ export function sha256(bytes) {
 }
 
 // ------------------------------------------------------------------ putting it in place
-export function addModern(G, window, document, { parseHTML, declared, later, width, height, files }) {
+export function addModern(G, window, document, { parseHTML, declared, later, width, height, files, windowOf }) {
   const add = (name, value) => { if (G[name] === undefined) Object.defineProperty(G, name, { configurable: true, writable: true, value }); };
   const E = window.Element.prototype;
   const onto = (o, name, d) => { if (o && !(name in o)) try { Object.defineProperty(o, name, { configurable: true, ...d }); } catch {} };
@@ -362,6 +362,8 @@ export function addModern(G, window, document, { parseHTML, declared, later, wid
   const frames = new WeakMap();
   const inside = el => {
     if (!el.isConnected) return null;
+    const live = windowOf(el);
+    if (live) return { view: live, doc: null };
     if (!frames.has(el)) {
       const src = el.getAttribute('src') || '', own = !src || src.startsWith('about:') || src.startsWith('javascript:');
       const doc = own ? parseHTML(el.getAttribute('srcdoc') || '<!DOCTYPE html><html><head></head><body></body></html>').document : null;

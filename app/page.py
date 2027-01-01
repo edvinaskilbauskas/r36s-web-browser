@@ -48,6 +48,7 @@ class Link:
     frame = None                # what a page has embedded: (name, does it work here)
     kind = None                 # of what is embedded: "Map", ... if it is something known
     inner = False               # part of an embedded page that is shown in place
+    owner = None                # the engine of that page, if it has one, see live.py
 
     def __init__(self, url, download=None, jsid=0):
         self.url, self.download, self.jsid = url, download, jsid
@@ -72,6 +73,8 @@ def decimal(text, other):
 class Field:
     inner = False
     scale = (0.0, 100.0, 1.0)   # of kind "range": from, to, step
+
+    owner = None                # as in Link
 
     def __init__(self, form, kind, name, value):
         self.form, self.kind, self.name, self.value = form, kind, name, value
@@ -220,7 +223,10 @@ def video_link(match):
             'sans-serif;color:#ffffff">\u25b6 Play video</span></a>' % (say(files[0][0]), say(a.get("class", "")), wide, poster))
 
 
-# Frames nobody wants to open: advertising, counters, checks for robots, buttons to share.
+# "Are you human" checks. Their frames run in place, see live.py. dom.js reads this too, so keep to what both know.
+CHECKS = r"^https://(challenges\.cloudflare\.com/|([\w-]+\.)?hcaptcha\.com/|(www\.)?google\.com/recaptcha/|(www\.)?recaptcha\.net/recaptcha/)"
+
+# Frames nobody wants to open: advertising, counters, checks for robots without scripts, buttons to share.
 NO_FRAME = re.compile(r"""(^|\.)(googletagmanager\.com|google-analytics\.com|googlesyndication\.com|googleadservices\.com|doubleclick\.net|adtrafficquality\.google
     |hotjar\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|amazon-adsystem\.com|adnxs\.com|hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com
     |platform\.twitter\.com|addthis\.com|sharethis\.com)$""", re.X)
@@ -324,6 +330,7 @@ class Page(HTMLParser):
         self.embedded = embedded or {}      # address of a frame -> frames.Inside, to be shown in place
         self.shown = 0          # how many of them are
         self.serial = 0         # its number, if scripts made it
+        self.live = []          # (frames.Inside, number of its frame) for those with scripts
         self.scripts = scripts  # they will run, so <noscript> does not apply
         self.html = ""
         self.targets = []       # every Link and Field, in reading order
@@ -645,6 +652,9 @@ class Page(HTMLParser):
         if not url or "hidden" in a or any(re.match(r"\s*[01](px)?\s*$", a.get(k, "")) for k in ("width", "height")) \
                 or re.search(r"(display\s*:\s*none|visibility\s*:\s*hidden|(^|[;\s])(width|height)\s*:\s*[01](px)?\s*(;|$))", a.get("style", ""), re.I):
             return
+        if self.js and a.get("data-live"):
+            self._live(at, a, end)
+            return
         named = frame_name(url, a.get("title", ""))
         if not named:
             return
@@ -675,6 +685,28 @@ class Page(HTMLParser):
         self._push("\0frame", link=link)
         self.handle_data("%s (%s)" % (name, host))
         self._pop("\0frame")
+        self._break(6)
+
+    def _live(self, at, a, end):
+        """A frame whose scripts run, see live.py: what it shows, or that it is on its way."""
+        kept = "".join(' %s="%s"' % (k, html.escape(a[k])) for k in ("id", "class", "style", "width", "height", "data-jsn", "data-scope") if a.get(k))
+        inside = self.embedded.get("live:" + a["data-live"])
+        if hasattr(inside, "markup"):
+            self.shown += 1
+            first = len(self.targets) + 1
+            self._marks.append((at, (end,), '<x-frame%s data-live="1" data-t="%d">%s</x-frame>' % (kept, first - 1, inside.markup(self.shown, first))))
+            self.targets.append(Link(None))
+            self.targets.extend(inside.targets)
+            self.live.append((inside, int(a.get("data-jsn") or 0)))
+            self._break(6)
+            self.handle_data("(A check that only shows when Page style is on.)")        # for the simple view
+            self._break(6)
+            return
+        words = "This check does not run here." if getattr(inside, "failed", None) else "Loading the check ..."
+        self._marks.append((at, (end,), '<x-frame%s data-live="1" data-t="%d"><span style="display:block;padding:8px;font:14px/1.3 sans-serif;color:#444;background:#eee">%s</span></x-frame>' % (kept, len(self.targets), words)))
+        self.targets.append(Link(None))
+        self._break(6)
+        self.handle_data(words)
         self._break(6)
 
     def _break(self, gap=0):

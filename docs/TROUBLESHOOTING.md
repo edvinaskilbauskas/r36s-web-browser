@@ -14,8 +14,8 @@
 | **A site is slow or looks broken** | Its line starting with `speed:` in `log.txt` shows where the time went. Under **Start > Settings**, set **Page style** to simple text, or turn **JavaScript** off. |
 | **A page makes everything slow** | Its scripts never pause. **Start > Scripts on ...** switches them off for that site; it can still be read, and links work. |
 | **"Please allow ads" or "failed to load"** | This browser cannot show ads, even with **Ads and trackers** set to allowed, and some sites notice. If the message has a Cancel button, press it. Otherwise turn **JavaScript** off under **Start > Settings**; many sites work without it. |
-| **"Are you human" check** | These need a full desktop browser. Download the file on a computer instead. |
-| **"Google wants a bigger browser"** | Google asks for a robot check after many searches in a short time. Search with another engine for now, and try Google again later. |
+| **"Are you human" check** | Press it and follow what it says; pictures to choose may be further down the page. It needs **JavaScript** and **Page style** on. Some sites still do not accept this browser: open those on a phone or computer. |
+| **"Google asks for a check"** | Google asks for a robot check after many searches in a short time. Complete the check, or search with another engine for now. |
 | **"The file was kept"** | It could not be unpacked, and the message says why. Files with a password, or in several parts (`.part1.rar`, `.7z.001`), have to be unpacked on a computer. |
 | **The phone cannot open the code's page** | Phone and console have to be in the same Wi-Fi, not a guest network, and the code has to stay on the screen. Mobile data on the phone can get in the way: turn it off for a moment. |
 | **The games menu lists the browser twice** | It has a new name since version 0.13.0. Open **EddieKBrowser**, and the old entry is gone after the next restart of the console. |
