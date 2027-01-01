@@ -10,7 +10,7 @@ import hashlib
 import os
 
 RELEASES = "https://github.com/PortsMaster/PortMaster-New/releases/download/"
-ABOUT = "https://github.com/PortsMaster/PortMaster-New/tree/main/ports/"
+ABOUT = "https://portmaster.games/port/?name="
 KINDS = (("apps", "Apps"), ("games", "Games"))
 
 
@@ -89,7 +89,7 @@ APPS = [App(*a) for a in (
 
 # (title, address, what is there)
 PLACES = (
-    ("PortMaster", "https://portmaster.games/", "More than 1,600 ports. Some need files of the original game, and say so"),
+    ("PortMaster", "https://portmaster.games/games/", "More than 1,600 ports. Some need files of the original game, and say so"),
     ("R36S Store", "https://github.com/JostenSyon/r36s-store", "A small, new app store made for this console, by another hobbyist"),
     ("Themes", "https://github.com/Jetup13/Emulationstation-OGA-Theme-Gallery", "Other looks for the game menu, with pictures"),
     ("Books", "https://www.gutenberg.org/", "Project Gutenberg: free books for KOReader and mReader"),
