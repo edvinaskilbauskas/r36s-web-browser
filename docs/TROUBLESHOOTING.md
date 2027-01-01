@@ -18,6 +18,7 @@ If the browser does not start at all: `ports/webbrowser/log.txt` on the card has
 | **A picture is missing** | Pictures of more than about 30 megapixels are left out, as they would use up the memory. |
 | **Every secure site fails** | The console has no clock battery, so the date may be wrong right after a start. Wait a minute with Wi-Fi connected, or set the time in Options. |
 | **An update fails** | Check Wi-Fi and try again; nothing changes until a download is complete and checked. Running the [installer](INSTALL.md) again always works too. |
+| **YouTube "needs a newer system"** | The helper for YouTube, yt-dlp, needs Python 3.11 or newer, which comes with the console's system. A newer system image may have it; everything else in the browser works without. |
 | **"Update undone"** | The new version did not start, so the previous one was put back. Please open an issue with `log.txt`. |
 | **A site is slow or looks broken** | Its line starting with `speed:` in `log.txt` shows where the time went. Under **Start > Settings**, set **Page style** to simple text, or turn **JavaScript** off. |
 | **A page makes everything slow** | Its scripts never pause. **Start > Scripts on ...** switches them off for that site; it can still be read, and links work. |

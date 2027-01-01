@@ -33,7 +33,7 @@
 </p>
 
 EddieKBrowser is a real web browser for a pocket-sized retro console. It shows websites with their own layout, fonts and
-scripts, turns the left stick into a mouse, and knows which folder a downloaded game belongs in. The download is about 5 MB,
+scripts, turns the left stick into a mouse, and knows which folder a downloaded game belongs in. The download is about 6 MB,
 and it is built for 1 GB of memory.
 
 ## Features
@@ -104,7 +104,7 @@ Choose **Start > Phone: files and saves** and scan the code. Nothing to install,
 | :---: | :---: |
 | <img src="docs/images/homebrew-hub.png" alt="Homebrew Hub, a website with free Game Boy games, in EddieKBrowser on the R36S screen size" width="400"><br>Homebrew Hub | <img src="docs/images/react.png" alt="The website of React, which is itself made with JavaScript" width="400"><br>React |
 | <img src="docs/images/download.png" alt="Dialog that suggests saving a Game Boy Color game in /roms/gbc" width="400"><br>Downloads | <img src="docs/images/keyboard.png" alt="On-screen keyboard" width="400"><br>Keyboard |
-| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, and pictures of recently visited sites" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with bookmarks, history, downloads, zoom, settings and updates" width="400"><br>Menu |
+| <img src="docs/images/start-page.png" alt="Start page with search, the last page to continue, pictures of recently visited sites, and free games" width="400"><br>Start page | <img src="docs/images/menu.png" alt="Menu with open pages, files and saves from the phone, history, downloads, radio and podcasts, free games, zoom and settings" width="400"><br>Menu |
 
 <sub>Real captures of the app at the console's 640×480, taken on a PC with <a href="scripts/screenshot.py">this script</a>, which shows its test folder as <code>/roms</code>.</sub>
 
@@ -172,10 +172,13 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | Right stick click | top or end of the page |
 | B | back, cancel; on the start page: close the browser |
 | Y | type an address or search words |
-| X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website |
+| X | menu of the link under the pointer: open it in a new page, bookmark it; for a bookmark also rename, move to the front, remove; for a free game its license and website; for a video keep it for later or follow its channel; for a podcast episode download it |
 | Select | skip past the site's menus |
-| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, free games, games on this card, zoom, settings, updates, report a problem, ... |
+| Start | menu: bookmarks, keep a page offline, find on this page, reading view, open pages, phone, history, downloads, radio and podcasts, free games, games on this card, zoom, settings, updates, report a problem, ... |
 | Start + Select | exit |
+
+While a video plays: A pauses, left and right jump 10 seconds, down and up a minute, Y goes back to the start, L1 and R1 go to the
+previous and next video of a list, and B ends it.
 
 ## Works on
 
@@ -184,7 +187,7 @@ about you or your console, and you can turn it off under **Start > Updates**.
 | R36S | dArkOS | Runs, including page styling and online updates |
 | Other RK3326 / RK3566 handhelds | ArkOS, dArkOS | Should work, untested |
 
-It needs a 64-bit ARM system with Python 3.7 or newer and SDL2, and Wi-Fi (built in or a USB adapter).
+It needs a 64-bit ARM system with Python 3.7 or newer (3.11 for YouTube) and SDL2, and Wi-Fi (built in or a USB adapter).
 [Tell us how it runs on yours](https://github.com/edvinaskilbauskas/r36s-web-browser/issues/new?template=console.yml).
 
 ## What works and what does not
@@ -197,7 +200,7 @@ browser on a small console, so some things are out of reach:
 - Videos play full screen if they are MP4 or WebM files or HLS streams, best at 480p or less. The first video or song installs
   `ffmpeg` on the console, which needs Wi-Fi and 300 MB of free system space
 - YouTube works through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the browser offers to download, with films up to
-  360p. **No** signing in, and no other streaming sites
+  360p. It needs a system with Python 3.11 or newer; the rest of the browser does not. **No** signing in, and no other streaming sites
 - **No** browser games
 - **No** big web apps such as Google Docs
 - "Are you human" checks (Cloudflare Turnstile, hCaptcha, reCAPTCHA) show up and you complete them yourself. The browser says honestly what it is,
@@ -232,7 +235,7 @@ Many models have none built in, and need a USB Wi-Fi adapter in the OTG port.
 
 **Can I watch YouTube on the R36S?**
 Yes, up to 360p and without signing in. It needs two free programs, yt-dlp and ffmpeg, which the browser gets over Wi-Fi the
-first time.
+first time, and a system with Python 3.11 or newer. If yours is older, the browser says so.
 
 **Do I need PortMaster?**
 Not for the browser. Some ports that you download with it do, and the browser says so.

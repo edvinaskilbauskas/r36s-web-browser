@@ -37,6 +37,11 @@ flowchart LR
     B -.->|when it closes| Q["background.py<br>downloads while games run"]
     Q --> L
     N --- C["cache.py<br>files kept on the card"]
+    B --> AC["archive.py<br>zip, 7z, rar, tar"]
+    AC --> AB["games.py, ports.py<br>which folder a game or port belongs in"]
+    AC <-->|pipe| AD["unpackhost (sandboxed)<br>libarchive"]
+    B --> AE["history.py, icons.py<br>visited pages, their icons and pictures"]
+    B --> AF["kept.py<br>pages to read offline"]
     B --> G["homebrew.py<br>free games"]
     B --> E["engine.py<br>rules for scripts"]
     B --> S["styled.py<br>CSS pages"]
@@ -55,7 +60,7 @@ flowchart LR
     E --> W["sockets.py<br>WebSocket, EventSource"]
     B --> Y["phone.py<br>the page for the phone"]
     Y --> Z["saves.py<br>finds saved games, puts them back"]
-    B --> M["report.py<br>the log, problem reports"]
+    B --> AA["report.py<br>the log, problem reports"]
     B --> F["memory.py<br>what to do when it runs short"]
     B --> D["sdl.py<br>SDL2 through ctypes"]
     E <-->|pipe| J["jshost (sandboxed)<br>QuickJS-ng + dom.bin"]
@@ -68,7 +73,8 @@ flowchart LR
 | `native/jshost/` | the JavaScript process and the DOM it offers to pages |
 | `native/pagehost/` | the layout and painting process |
 | `native/unpackhost/` | reads 7z and RAR files, locked in like the other two |
-| `native/sandbox.h` | takes away both processes' rights at start |
+| `native/sandbox.h` | takes away the rights of these processes at start |
+| `scripts/` | packaging, releasing, screenshots |
 | `tests/` | see below |
 
 Pages are painted in strips as you scroll, so memory use does not grow with page length.
@@ -95,6 +101,7 @@ If a helper is missing or fails, the browser carries on without it.
 | `test_kept.py` | pages kept on the card and opened without a network, connections made before a link is pressed |
 | `test_ports.py` | ports recognised in archives and as single files, installed, replaced, listed and deleted |
 | `test_listen.py` | music that goes on after its page was left, radio stations and podcasts, against a stand-in for both directories; only if ffmpeg is there |
+| `test_games.py` | unpacking, finding the console a game is for, playlists, moving and renaming with the saves |
 | `test_homebrew.py` | the page "Free games": its list, installing with one press, files that are not what was promised |
 | `test_background.py` | downloads that go on while the browser is closed: handed over, slowed down by a made-up game, taken back |
 | `test_uploads.py` | files sent by forms and by scripts, and what a page may not get at |
