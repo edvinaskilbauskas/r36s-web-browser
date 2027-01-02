@@ -403,6 +403,44 @@ def playing(app, here):
         video.CERTIFICATES = known
 
 
+def smooth():
+    """The speaker takes its sound in large pieces; no picture may be left out because of that. With a made-up speaker and clock."""
+    class Made:
+        fed = 0
+    real = {n: getattr(video.sdl, n) for n in ("QueuedAudio", "PauseAudio", "QueueAudio")}
+    clock, usual = [1000.0], video.time
+    player = video.Player.__new__(video.Player)
+    player.speaker, player.paused, player.waiting, player.silent, player.sounding = 1, False, False, False, True
+    player.decoder, player.next, player.place, player.ticked = Made(), None, 0.0, clock[0]
+    player.decoder.start, player.decoder.sound = 0.0, video.queue.Queue()
+    player.fed = 10 * video.SECOND
+    began, piece = clock[0], 2048 * 4
+
+    def queued(_):
+        return player.fed - min(player.fed, int((clock[0] - began) * video.SECOND) // piece * piece)
+    video.sdl.QueuedAudio, video.sdl.PauseAudio, video.sdl.QueueAudio = queued, lambda *a: None, lambda *a: None
+    video.time = type("Clock", (), {"time": staticmethod(lambda: clock[0])})
+    places = []
+    try:
+        for _ in range(200):
+            clock[0] += 0.016
+            player.tick()
+            places.append(player.place)
+        player.paused, stood = True, player.place
+        began += 1.0                    # the speaker takes nothing meanwhile
+        for _ in range(50):
+            clock[0] += 0.016
+            player.tick()
+        check("the time stands still in a pause", player.place == stood, (stood, player.place))
+    finally:
+        video.time = usual
+        for name, value in real.items():
+            setattr(video.sdl, name, value)
+    steps = [b - a for a, b in zip(places, places[1:])]
+    check("the time of a film goes on evenly", 0 <= min(steps) and max(steps) < 1 / 30.0, (min(steps), max(steps)))
+    check("and stays with the sound", all(abs(p - 0.016 * (n + 1)) < 0.06 for n, p in enumerate(places)), places[-1])
+
+
 def asked_watch(app):
     def watch(url):
         watch.urls.append(url)
@@ -416,6 +454,7 @@ def main():
     if "links" in parts:
         links()
         commands()
+        smooth()
     if "install" in parts:
         installing()
     if "gifs" in parts or "play" in parts:

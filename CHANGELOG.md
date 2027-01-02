@@ -2,6 +2,15 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.42.0
+
+Measured on a real R36S, with the games menu waiting in the background as it always does.
+
+- Videos with sound are smooth: about 29 pictures a second are shown where it was 21. The time of the film only moved on 21 times a second, and the
+  pictures in between were left out
+- The first video after switching the console on opens several seconds sooner: the player is read from the card while you look at the page with the video
+- Large websites with many nested boxes are laid out faster, GitHub's pages by about a fifth
+
 ## 0.41.0
 
 - New main menu: **Start** fills the screen with everything at once, without scrolling. On top is what can be done with the page you are on, for example

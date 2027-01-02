@@ -25,6 +25,7 @@ SECOND = RATE * 4               # its bytes
 AHEAD = 12                      # decoded pictures to keep ready
 FASTEST = 30.0                  # pictures a second
 STEP, LEAP = 10, 60             # seconds that left and right jump, and up and down
+HANDED = 2048.0 / RATE          # seconds that the speaker takes at once, see sdl.open_audio
 NOTED = 20                      # seconds after which the place is noted: these consoles are often just switched off
 
 
@@ -33,6 +34,27 @@ JUMPS = {"left": -STEP, "right": STEP, "down": -LEAP, "up": LEAP}
 
 def ffmpeg():
     return os.environ.get("BROWSER_FFMPEG") or shutil.which("ffmpeg")
+
+
+warmed = False
+
+
+def warm(wait=2):
+    """The card needs several seconds to read ffmpeg and its two hundred libraries the first time. Done early, before anybody presses play."""
+    global warmed
+    if warmed or not ffmpeg() or memory.short(memory.FILM):
+        return
+    warmed = True
+
+    def go():
+        try:
+            subprocess.Popen(["nice", "-n", "19", ffmpeg(), "-version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, cwd="/").wait()
+        except OSError:
+            pass
+    timer = threading.Timer(wait, go)
+    timer.daemon = True
+    timer.start()
 
 
 # ---------------------------------------------------------------- getting ffmpeg
@@ -303,7 +325,9 @@ class Player:
                 self.sounding = run
             left = sdl.QueuedAudio(self.speaker)
             if self.fed and (left or not self.silent):
-                self.place = max(self.place, self.decoder.start + (self.fed - left) / float(SECOND))
+                # The speaker takes its sound in large pieces. Between two of them the clock goes on, or pictures would be left out.
+                taken = self.decoder.start + (self.fed - left) / float(SECOND)
+                self.place = max(self.place, taken, min(self.place + passed, taken + HANDED) if run else 0.0)
                 return
         if not self.paused and not self.waiting and (self.next or self.silent and not self.speaker):
             self.place += min(passed, 0.2)

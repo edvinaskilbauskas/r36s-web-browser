@@ -1634,6 +1634,8 @@ ul{list-style:none;margin:0;padding:0}li{margin:0 0 7px}
                 self.painter = None
         if not self.painter:
             self.show_plain()
+        if visit.url.startswith("about:listen") or self.is_tube(visit.url) or any(isinstance(t, Link) and t.video for t in visit.page.targets):
+            video.warm()                        # a film or a station will follow
         if self.comes_back(visit):
             self.engine, self.music = self.music.eng, None
             self.engine.embedded = visit.embedded
